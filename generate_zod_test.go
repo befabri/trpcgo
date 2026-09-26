@@ -142,7 +142,7 @@ func goDecodingNested(depth int) string {
 // fields. Exported object schemas stay plain objects with the full object API,
 // and raw JSON is decoded by decodeGoJSON before any schema sees it.
 func TestZodGoDecodingKeepsPlainObjectSchemas(t *testing.T) {
-	// The contract's nesting limit is Go's: 10000 levels decode, 10001 do not.
+	// The contract below assumes encoding/json's nesting limit.
 	for depth, valid := range map[int]bool{10000: true, 10001: false} {
 		var input GoDecodingInput
 		if err := json.Unmarshal([]byte(goDecodingNested(depth)), &input); (err == nil) != valid {
@@ -445,7 +445,6 @@ func TestGenerateZodOptional(t *testing.T) {
 		t.Error("expected ZodOptionalInputSchema")
 	}
 
-	// query has omitempty → optional
 	if !strings.Contains(zod, ".optional()") {
 		t.Error("expected .optional() for optional fields")
 	}
@@ -485,7 +484,6 @@ func TestGenerateZodGoKind(t *testing.T) {
 func TestGenerateZodVoidInputProducesNothing(t *testing.T) {
 	r := trpcgo.NewRouter()
 
-	// VoidQuery registers with nil inputType → InputTS = "void".
 	trpcgo.VoidQuery(r, "hello", func(_ context.Context) (string, error) {
 		return "hi", nil
 	})
@@ -496,7 +494,6 @@ func TestGenerateZodVoidInputProducesNothing(t *testing.T) {
 		t.Fatalf("GenerateZod: %v", err)
 	}
 
-	// File should not exist since WriteZodSchemas returns nil for no input types.
 	if _, err := os.Stat(out); err == nil {
 		data, _ := os.ReadFile(out)
 		t.Logf("Unexpected zod output:\n%s", string(data))
@@ -538,22 +535,18 @@ func TestGenerateZodMini(t *testing.T) {
 	zod := generateZod(t, r)
 	t.Log("Generated Zod (mini):\n" + zod)
 
-	// Must use zod/mini import.
 	if !strings.Contains(zod, `import * as z from "zod/mini"`) {
 		t.Error("expected zod/mini import")
 	}
 
-	// Optional fields should use z.optional() wrapper style.
 	if !strings.Contains(zod, "z.optional(") {
 		t.Error("expected z.optional() wrapper for mini style")
 	}
 
-	// Constraints should use z.check() style.
 	if !strings.Contains(zod, ".check(") {
 		t.Error("expected .check() for mini style constraints")
 	}
 
-	// Should NOT have .optional() chain style.
 	if strings.Contains(zod, ".optional()") {
 		t.Error("mini style should not use .optional() chaining")
 	}
@@ -568,7 +561,6 @@ func TestGenerateZodExtends(t *testing.T) {
 		zod := generateZod(t, r)
 		t.Log(zod)
 
-		// Base schema must be emitted.
 		if !strings.Contains(zod, "export const ZodBaseSchema = z.strictObject({") {
 			t.Error("missing ZodBaseSchema")
 		}
@@ -593,7 +585,6 @@ func TestGenerateZodExtends(t *testing.T) {
 		zod := generateZod(t, r)
 		t.Log(zod)
 
-		// Must emit both base schemas.
 		if !strings.Contains(zod, "ZodBaseSchema") {
 			t.Error("missing ZodBaseSchema")
 		}
@@ -624,9 +615,8 @@ func TestGenerateZodExtends(t *testing.T) {
 	})
 
 	t.Run("base type reachable only through extends", func(t *testing.T) {
-		// ZodDerived.Fields has no reference to ZodBase — the ONLY
-		// link is through Extends. If transitiveReachable doesn't
-		// walk Extends, ZodBaseSchema won't be emitted.
+		// ZodDerived reaches ZodBase only through Extends, which
+		// transitiveReachable must walk.
 		r := trpcgo.NewRouter()
 		trpcgo.Mutation(r, "create", func(_ context.Context, input ZodDerived) (string, error) {
 			return "", nil
@@ -646,20 +636,19 @@ func TestGenerateZodExtends(t *testing.T) {
 		zod := generateZod(t, r)
 		t.Log(zod)
 
-		// The exact expected output for the cyclic+extends case. Children has no
-		// dive, so validator never enters the elements and they use the private
-		// rule-free variant of the same recursive schema.
+		// Children has no dive, so validator never enters the elements, and
+		// they use the private rule-free variant of the recursive schema.
 		want := `export const ZodCyclicNodeSchema = z.strictObject({
   id: z.string().min(1),
-  children: z.lazy((): z.ZodType<$ZodCyclicNode["children"], $ZodCyclicNode["children"]> => z.array($goUnvalidatedZodCyclicNodeSchema)),
+  children: z.lazy((): z.ZodType<$ZodCyclicNode["children"], $ZodCyclicNode["children"]> => z.array($goUnvalidated$ZodCyclicNodeSchema)),
 }).meta({ id: "ZodCyclicNode" });`
 		if !strings.Contains(zod, want) {
 			t.Errorf("cyclic+extends output mismatch.\nwant:\n%s\n\ngot:\n%s", want, zod)
 		}
-		variant := `export const $goUnvalidatedZodCyclicNodeSchema = z.strictObject({
+		variant := `export const $goUnvalidated$ZodCyclicNodeSchema = z.strictObject({
   id: z.string(),
-  children: z.lazy((): z.ZodType<$$goUnvalidatedZodCyclicNode["children"], $$goUnvalidatedZodCyclicNode["children"]> => z.array($goUnvalidatedZodCyclicNodeSchema)),
-}).meta({ id: "$goUnvalidatedZodCyclicNode" });`
+  children: z.lazy((): z.ZodType<$$goUnvalidated$ZodCyclicNode["children"], $$goUnvalidated$ZodCyclicNode["children"]> => z.array($goUnvalidated$ZodCyclicNodeSchema)),
+}).meta({ id: "$goUnvalidated$ZodCyclicNode" });`
 		if !strings.Contains(zod, variant) {
 			t.Errorf("rule-free element variant mismatch.\nwant:\n%s\n\ngot:\n%s", variant, zod)
 		}
@@ -671,7 +660,6 @@ func TestGenerateZodStaleFileCleanup(t *testing.T) {
 	dir := t.TempDir()
 	zodOut := filepath.Join(dir, "zod.ts")
 
-	// Step 1: Generate with input types → file exists.
 	r1 := trpcgo.NewRouter()
 	trpcgo.Mutation(r1, "login", func(_ context.Context, input ZodLoginInput) (string, error) {
 		return "", nil
@@ -683,7 +671,6 @@ func TestGenerateZodStaleFileCleanup(t *testing.T) {
 		t.Fatalf("Zod file should exist after generation with inputs: %v", err)
 	}
 
-	// Step 2: Generate with NO input types → stale file should be removed.
 	r2 := trpcgo.NewRouter()
 	trpcgo.VoidQuery(r2, "ping", func(_ context.Context) (string, error) {
 		return "pong", nil
@@ -705,17 +692,14 @@ func TestGenerateZodUnsupportedComment(t *testing.T) {
 	zod := generateZod(t, r)
 	t.Log(zod)
 
-	// minVal has only supported tags — no comment.
 	if strings.Contains(zod, "minVal: z.float64().gte(0), /*") {
 		t.Error("minVal should not have unsupported comment")
 	}
 
-	// maxVal should NOT have unsupported comment — gtefield is now supported via .refine().
 	if strings.Contains(zod, "/* unsupported: gtefield") {
 		t.Error("gtefield should not be flagged as unsupported (it generates .refine())")
 	}
 
-	// maxVal should generate .refine() for gtefield.
 	if !strings.Contains(zod, ".refine(") {
 		t.Errorf("expected .refine() for gtefield.\nOutput:\n%s", zod)
 	}
@@ -723,7 +707,6 @@ func TestGenerateZodUnsupportedComment(t *testing.T) {
 		t.Errorf("expected refine callback with correct field names.\nOutput:\n%s", zod)
 	}
 
-	// label should flag custom_check (truly unsupported custom tag).
 	if !strings.Contains(zod, "/* unsupported: custom_check */") {
 		t.Errorf("label should have unsupported comment.\nOutput:\n%s", zod)
 	}
@@ -737,12 +720,10 @@ func TestGenerateZodCrossField(t *testing.T) {
 	zod := generateZod(t, r)
 	t.Log(zod)
 
-	// Should have two .refine() calls for gtefield.
 	if strings.Count(zod, ".refine(") != 2 {
 		t.Errorf("expected exactly 2 .refine() calls, got %d.\nOutput:\n%s", strings.Count(zod, ".refine("), zod)
 	}
 
-	// Check correct JSON field names (snake_case, not Go PascalCase).
 	if !strings.Contains(zod, "data.max_val >= data.min_val") {
 		t.Errorf("expected refine with JSON field names max_val >= min_val.\nOutput:\n%s", zod)
 	}
@@ -750,7 +731,6 @@ func TestGenerateZodCrossField(t *testing.T) {
 		t.Errorf("expected refine with JSON field names end_val >= start_val.\nOutput:\n%s", zod)
 	}
 
-	// No unsupported comments for gtefield.
 	if strings.Contains(zod, "/* unsupported") {
 		t.Errorf("no unsupported comments expected.\nOutput:\n%s", zod)
 	}
@@ -864,7 +844,6 @@ func TestZodRuntimeValidation(t *testing.T) {
 
 	t.Run("standard", func(t *testing.T) {
 		r := trpcgo.NewRouter()
-		// Register diverse types exercising all constraint categories.
 		trpcgo.Mutation(r, "auth.login", func(_ context.Context, input ZodLoginInput) (string, error) {
 			return "", nil
 		})
@@ -1112,8 +1091,8 @@ console.log("All " + passed + " tests passed");
 		zod := generateZod(t, r)
 		t.Log(zod)
 
-		// zod/mini is not compatible with @traversable/zod-test fuzz
-		// (fuzz imports from "zod" internally), so manual tests only.
+		// @traversable/zod-test imports "zod" internally, so zod/mini gets only
+		// hand-written cases.
 		script := `import * as z from "zod/mini";
 import * as schemas from "./schemas.js";
 
@@ -1194,7 +1173,6 @@ func TestGenerateZodDescribeAndMeta(t *testing.T) {
 	zod := generateZod(t, r)
 	t.Log(zod)
 
-	// Fields with ts_doc should have .describe().
 	if !strings.Contains(zod, `.describe("The hostname to connect to")`) {
 		t.Errorf("host field should have .describe().\nOutput:\n%s", zod)
 	}
@@ -1202,13 +1180,10 @@ func TestGenerateZodDescribeAndMeta(t *testing.T) {
 		t.Errorf("port field should have .describe().\nOutput:\n%s", zod)
 	}
 
-	// Field without ts_doc should NOT have .describe().
-	// "name" has no ts_doc, so its line should be just "z.string()," with no .describe.
 	if strings.Contains(zod, "name: z.string().describe(") {
 		t.Error("name field should not have .describe()")
 	}
 
-	// Schema should have .meta({ id: "..." }).
 	if !strings.Contains(zod, `.meta({ id: "WithTSDoc" })`) {
 		t.Errorf("schema should have .meta() with type name.\nOutput:\n%s", zod)
 	}
@@ -1221,13 +1196,11 @@ func TestGenerateZodOmit(t *testing.T) {
 			return "", nil
 		})
 
-		// TS interface should have all fields including id.
 		ts := generateTS(t, r)
 		if !strings.Contains(ts, "id: string") {
 			t.Errorf("TS interface should include omitted field.\nOutput:\n%s", ts)
 		}
 
-		// Known omitted fields are accepted without client validation.
 		zod := generateZod(t, r)
 		t.Log(zod)
 		if !strings.Contains(zod, "id: z.custom<string>().optional(),") {
@@ -1249,17 +1222,14 @@ func TestGenerateZodOmit(t *testing.T) {
 		zod := generateZod(t, r)
 		t.Log(zod)
 
-		// id remains an optional field without validation.
 		if !strings.Contains(zod, "id: z.custom<number>().optional(),") {
 			t.Errorf("omitted field 'id' should be optional and unvalidated.\nOutput:\n%s", zod)
 		}
 
-		// Refinement for max_val >= min_val should still exist.
 		if !strings.Contains(zod, "data.max_val >= data.min_val") {
 			t.Errorf("expected refinement for non-omitted fields.\nOutput:\n%s", zod)
 		}
 
-		// Only 1 refine (no refinement referencing id).
 		if strings.Count(zod, ".refine(") != 1 {
 			t.Errorf("expected exactly 1 .refine(), got %d.\nOutput:\n%s",
 				strings.Count(zod, ".refine("), zod)
@@ -1710,8 +1680,8 @@ export const version = { major: %d, minor: %d, patch: 0 } as const;
 	})
 }
 
-// The floor is promised in several places; each must state the one the
-// generator enforces, so bumping ZodMinimumVersion fails until they agree.
+// Bumping ZodMinimumVersion fails until every place that states the Zod floor
+// agrees.
 func TestZodMinimumVersionIsStatedConsistently(t *testing.T) {
 	m := codegen.ZodMinimumVersion
 	floor := fmt.Sprintf("%d.%d.%d", m[0], m[1], m[2])

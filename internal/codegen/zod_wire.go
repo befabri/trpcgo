@@ -11,6 +11,20 @@ import (
 	"github.com/befabri/trpcgo/internal/typemap"
 )
 
+// Names derived from a definition join a family prefix and the definition's
+// name with $. Definition names never contain $, so a derived name cannot
+// meet a fixed helper of the same family, such as $goWireKind, or a name of
+// another family.
+const (
+	zodWirePrefix        = "$goWire$"
+	zodMergePrefix       = "$goMerge$"
+	zodZeroPrefix        = "$goZero$"
+	zodIsZeroPrefix      = "$goIsZero$"
+	zodArrayPrefix       = "$goArray$"
+	zodArrayWirePrefix   = "$goArrayWire$"
+	zodUnvalidatedPrefix = "$goUnvalidated$"
+)
+
 // writeZodJSONHelpers preserves the information JSON.parse discards when
 // multiple JSON property names decode to the same Go field or map key. The
 // metadata symbol is private to the module, so only decodeGoJSON can attach
@@ -169,7 +183,7 @@ func writeZodJSONDecoder(ew *errWriter, order []string, defs map[string]typemap.
 	ew.println("const $goJSONDecoders = /* @__PURE__ */ new Map<unknown, readonly [$GoWire, $GoJSONDecoder]>([")
 	for _, name := range order {
 		if _, ok := defs[name]; ok {
-			ew.printf("  [%sSchema, [$goWire%s, $goMerge%s]],\n", name, name, name)
+			ew.printf("  [%sSchema, [%s, %s]],\n", name, zodWirePrefix+name, zodMergePrefix+name)
 			schemas = append(schemas, "typeof "+name+"Schema")
 		}
 	}
@@ -296,7 +310,7 @@ function $goWireArray(value: unknown, path: readonly PropertyKey[], length: numb
 		default:
 			check = "undefined"
 		}
-		ew.printf("function $goWire%s(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return %s; }\n", name, check)
+		ew.printf("function %s(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return %s; }\n", zodWirePrefix+name, check)
 	}
 	ew.println("")
 }
@@ -343,7 +357,7 @@ func zodWireCheck(f typemap.Field, value, path string, style typemap.ZodStyle, c
 		} else if fields, ok := inlineTypeFields(f.Type); ok {
 			check = zodWireObjectCheck(fields, value, path, style, checks)
 		} else {
-			check = "$goWire" + f.Type + "(" + value + ", " + path + ")"
+			check = zodWirePrefix + f.Type + "(" + value + ", " + path + ")"
 		}
 	}
 	return "(" + value + " == null ? undefined : " + check + ")"
@@ -486,7 +500,7 @@ function $goMergeArray(raw: unknown, previous: unknown, decode: $GoJSONDecoder):
 		default:
 			expression = "value === null && previous !== undefined ? previous : value"
 		}
-		ew.printf("function $goMerge%s(value: unknown, previous: unknown): unknown { return %s; }\n", name, expression)
+		ew.printf("function %s(value: unknown, previous: unknown): unknown { return %s; }\n", zodMergePrefix+name, expression)
 	}
 	ew.println("")
 }
@@ -528,7 +542,7 @@ func zodMergePredicate(field typemap.Field, value, previous string) string {
 		} else if fields, ok := inlineTypeFields(ts); ok {
 			expression = zodMergeObjectExpression(typemap.TypeDef{Fields: fields}, value, previous)
 		} else {
-			expression = "$goMerge" + ts + "(" + value + ", " + previous + ")"
+			expression = zodMergePrefix + ts + "(" + value + ", " + previous + ")"
 		}
 	}
 	// Without a previous value, null has nothing to retain or reset.

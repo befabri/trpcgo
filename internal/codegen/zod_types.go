@@ -103,12 +103,12 @@ func writeZodShapeTypes(ew *errWriter, plan EmitPlan, defs map[string]typemap.Ty
 			if _, ok := defs[name]; ok {
 				return "$" + name
 			}
-			for _, prefix := range []string{"$goArrayWire", "$goArray"} {
+			for _, prefix := range []string{zodArrayWirePrefix, zodArrayPrefix} {
 				if original, ok := strings.CutPrefix(name, prefix); ok && variants.contexts[original] {
 					return "$" + name
 				}
 			}
-			if original, ok := strings.CutPrefix(name, "$goUnvalidated"); ok && variants.unvalidated[original] {
+			if original, ok := strings.CutPrefix(name, zodUnvalidatedPrefix); ok && variants.unvalidated[original] {
 				return "$" + name
 			}
 			return "unknown"
@@ -133,10 +133,10 @@ func writeZodShapeTypes(ew *errWriter, plan EmitPlan, defs map[string]typemap.Ty
 		}
 		modes := []shapeVariant{{}}
 		if variants.contexts[name] {
-			modes = append(modes, shapeVariant{context: true, prefix: "$goArray"}, shapeVariant{context: true, wireOnly: true, prefix: "$goArrayWire"})
+			modes = append(modes, shapeVariant{context: true, prefix: zodArrayPrefix}, shapeVariant{context: true, wireOnly: true, prefix: zodArrayWirePrefix})
 		}
 		if variants.unvalidated[name] {
-			modes = append(modes, shapeVariant{wireOnly: true, prefix: "$goUnvalidated"})
+			modes = append(modes, shapeVariant{wireOnly: true, prefix: zodUnvalidatedPrefix})
 		}
 		for _, mode := range modes {
 			context, wireOnly := mode.context, mode.wireOnly

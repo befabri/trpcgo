@@ -253,12 +253,12 @@ function $goWireArray(value: unknown, path: readonly PropertyKey[], length: numb
   }
   return undefined;
 }
-function $goWireEmail(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return (value == null ? undefined : $goWireValue($goCheck0, value, path)); }
-function $goWireRole(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return (value == null ? undefined : $goWireValue($goCheck0, value, path)); }
-function $goWireCreateUserInput(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return value == null ? undefined : $goWireObject(value, path, {["name"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path)), ["email"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path)), ["role"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path)), ["bio"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path))}); }
-function $goWireDeleteUserInput(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return value == null ? undefined : $goWireObject(value, path, {["id"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path))}); }
-function $goWireGetUserInput(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return value == null ? undefined : $goWireObject(value, path, {["id"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path))}); }
-function $goWireListUsersInput(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return value == null ? undefined : $goWireObject(value, path, {["page"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck1, item, path)), ["perPage"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck1, item, path))}); }
+function $goWire$Email(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return (value == null ? undefined : $goWireValue($goCheck0, value, path)); }
+function $goWire$Role(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return (value == null ? undefined : $goWireValue($goCheck0, value, path)); }
+function $goWire$CreateUserInput(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return value == null ? undefined : $goWireObject(value, path, {["name"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path)), ["email"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path)), ["role"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path)), ["bio"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path))}); }
+function $goWire$DeleteUserInput(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return value == null ? undefined : $goWireObject(value, path, {["id"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path))}); }
+function $goWire$GetUserInput(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return value == null ? undefined : $goWireObject(value, path, {["id"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path))}); }
+function $goWire$ListUsersInput(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return value == null ? undefined : $goWireObject(value, path, {["page"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck1, item, path)), ["perPage"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck1, item, path))}); }
 
 type $GoJSONDecoder = (value: unknown, previous: unknown) => unknown;
 
@@ -351,12 +351,12 @@ function $goMergeArray(raw: unknown, previous: unknown, decode: $GoJSONDecoder):
   return result;
 }
 
-function $goMergeEmail(value: unknown, previous: unknown): unknown { return (value === null && previous !== undefined ? previous : value); }
-function $goMergeRole(value: unknown, previous: unknown): unknown { return value === null && previous !== undefined ? previous : value; }
-function $goMergeCreateUserInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["name", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)], ["email", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : $goMergeEmail(item, prior))], ["role", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : $goMergeRole(item, prior))], ["bio", (item: unknown, prior: unknown) => (item === null ? item : item)]]); }
-function $goMergeDeleteUserInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["id", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)]]); }
-function $goMergeGetUserInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["id", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)]]); }
-function $goMergeListUsersInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["page", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)], ["perPage", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)]]); }
+function $goMerge$Email(value: unknown, previous: unknown): unknown { return (value === null && previous !== undefined ? previous : value); }
+function $goMerge$Role(value: unknown, previous: unknown): unknown { return value === null && previous !== undefined ? previous : value; }
+function $goMerge$CreateUserInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["name", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)], ["email", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : $goMerge$Email(item, prior))], ["role", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : $goMerge$Role(item, prior))], ["bio", (item: unknown, prior: unknown) => (item === null ? item : item)]]); }
+function $goMerge$DeleteUserInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["id", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)]]); }
+function $goMerge$GetUserInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["id", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)]]); }
+function $goMerge$ListUsersInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["page", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)], ["perPage", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)]]); }
 
 export const EmailSchema = z.string().meta({ id: "Email" });
 
@@ -383,12 +383,12 @@ export const ListUsersInputSchema = z.strictObject({
 }).meta({ id: "ListUsersInput" });
 
 const $goJSONDecoders = /* @__PURE__ */ new Map<unknown, readonly [$GoWire, $GoJSONDecoder]>([
-  [EmailSchema, [$goWireEmail, $goMergeEmail]],
-  [RoleSchema, [$goWireRole, $goMergeRole]],
-  [CreateUserInputSchema, [$goWireCreateUserInput, $goMergeCreateUserInput]],
-  [DeleteUserInputSchema, [$goWireDeleteUserInput, $goMergeDeleteUserInput]],
-  [GetUserInputSchema, [$goWireGetUserInput, $goMergeGetUserInput]],
-  [ListUsersInputSchema, [$goWireListUsersInput, $goMergeListUsersInput]],
+  [EmailSchema, [$goWire$Email, $goMerge$Email]],
+  [RoleSchema, [$goWire$Role, $goMerge$Role]],
+  [CreateUserInputSchema, [$goWire$CreateUserInput, $goMerge$CreateUserInput]],
+  [DeleteUserInputSchema, [$goWire$DeleteUserInput, $goMerge$DeleteUserInput]],
+  [GetUserInputSchema, [$goWire$GetUserInput, $goMerge$GetUserInput]],
+  [ListUsersInputSchema, [$goWire$ListUsersInput, $goMerge$ListUsersInput]],
 ]);
 
 // Raw JSON that never reaches the schema fails through this one, which

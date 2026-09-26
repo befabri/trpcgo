@@ -73,7 +73,7 @@ function $goMergeFixedArray(raw: unknown, previous: unknown, length: number, zer
 				expression = zodZeroValue(typemap.Field{Type: def.AliasOf})
 			}
 		}
-		ew.printf("function $goZero%s(): unknown { return %s; }\n", name, expression)
+		ew.printf("function %s(): unknown { return %s; }\n", zodZeroPrefix+name, expression)
 	}
 	ew.println("")
 }
@@ -176,7 +176,7 @@ func zodZeroValue(field typemap.Field) string {
 	case "unknown":
 		return "null"
 	}
-	return "$goZero" + ts + "()"
+	return zodZeroPrefix + ts + "()"
 }
 
 func zodWrapFixedArray(schema string, field, element typemap.Field) string {
@@ -231,12 +231,12 @@ func zodArrayContexts(defs map[string]typemap.TypeDef, reachable map[string]bool
 func (e zodSchemaEmitter) schemaName(name string) string {
 	if e.arrayContext && e.arrayContexts[name] {
 		if e.skipValidation {
-			return "$goArrayWire" + name
+			return zodArrayWirePrefix + name
 		}
-		return "$goArray" + name
+		return zodArrayPrefix + name
 	}
 	if e.unvalidated && e.unvalidatedTypes[name] {
-		return "$goUnvalidated" + name
+		return zodUnvalidatedPrefix + name
 	}
 	return name
 }
@@ -326,12 +326,12 @@ func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, con
 		}
 	} else if context && variants.contexts[ts] {
 		if wireOnly {
-			ts = "$goArrayWire" + ts
+			ts = zodArrayWirePrefix + ts
 		} else {
-			ts = "$goArray" + ts
+			ts = zodArrayPrefix + ts
 		}
 	} else if (wireOnly || variants.collections[ts] && scope.Element == nil) && variants.unvalidated[ts] {
-		ts = "$goUnvalidated" + ts
+		ts = zodUnvalidatedPrefix + ts
 	}
 	if context && ts != "unknown" && zodArrayNilPredicate(field) != "false" {
 		ts += " | null"
@@ -433,7 +433,7 @@ function $goOmitZeroArray<S extends z.core.$ZodType, W extends z.core.$ZodType>(
 			}
 			expression = zodArrayIsZero(field, "value")
 		}
-		ew.printf("function $goIsZero%s(value: unknown): boolean { return %s; }\n", name, expression)
+		ew.printf("function %s(value: unknown): boolean { return %s; }\n", zodIsZeroPrefix+name, expression)
 	}
 	ew.println("")
 }
@@ -521,7 +521,7 @@ func zodArrayZeroExpr(field typemap.Field, value string) string {
 	if ts == "unknown" {
 		return "(" + value + " == null)"
 	}
-	return "$goIsZero" + ts + "(" + value + ")"
+	return zodIsZeroPrefix + ts + "(" + value + ")"
 }
 
 func validateZodArrayRules(field typemap.Field) error {
