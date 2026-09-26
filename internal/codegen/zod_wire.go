@@ -39,12 +39,6 @@ func writeZodWireChecks(m *zodModule, order []string, defs map[string]typemap.Ty
 type $GoWireFailure = { path: readonly PropertyKey[]; issues: readonly object[] };
 type $GoWire = (value: unknown, path: readonly PropertyKey[]) => $GoWireFailure | undefined;
 
-// Issues keep the codes and fields Zod gives them, so a failure reads like
-// Zod's own validation error at the failing value's path.
-function $goWireIssues(failure: $GoWireFailure): z.core.$ZodRawIssue[] {
-  return failure.issues.map((issue) => ({ ...issue, path: [...failure.path, ...((issue as { path?: PropertyKey[] }).path ?? [])] }) as z.core.$ZodRawIssue);
-}
-
 function $goWireValue(check: $GoCheck, value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined {
   return check(value) ? undefined : { path, issues: check.issues(value) };
 }
@@ -286,40 +280,4 @@ func zodMergePredicate(field typemap.Field, value, previous string) string {
 		return "(" + null + " ? " + value + " : " + expression + ")"
 	}
 	return "(" + null + " && " + previous + " !== undefined ? " + previous + " : " + expression + ")"
-}
-
-func writeZodIntegerMapHelpers(m *zodModule) {
-	m.addSource(`// Go decodes map keys before validator sees the map. Keys such as "01" and
-// "1" name one entry, and Go keeps whichever comes last in the JSON text; an
-// object has lost that order, so it may hold only one of them.
-function $goIntegerMap<S extends z.core.$ZodType>(schema: S, key: z.core.$ZodType, wireValue: $GoWire) {
-  // Keep the public input type; the normalized object still needs schema
-  // validation before it can claim any particular output type.
-  return z.pipe(z.transform<z.core.input<S>, unknown>((input, ctx) => {
-    if (input === null || typeof input !== "object" || Array.isArray(input)) return input;
-    const result: Record<string, unknown> = {};
-    const seen = new Map<string, string>();
-    for (const [name, value] of Object.entries(input)) {
-      const keyResult = z.safeParse(key, name);
-      if (!keyResult.success) {
-        ctx.issues.push({ code: "invalid_key", origin: "record", issues: keyResult.error.issues, input: name, path: [name] } as z.core.$ZodRawIssue);
-        return input;
-      }
-      const failure = wireValue(value, [name]);
-      if (failure) {
-        ctx.issues.push(...$goWireIssues(failure));
-        return input;
-      }
-      const canonical = BigInt(name).toString();
-      const alias = seen.get(canonical);
-      if (alias !== undefined) {
-        ctx.issues.push({ code: "custom", input, path: [name], message: "Keys " + JSON.stringify(alias) + " and " + JSON.stringify(name) + " both decode to map key " + canonical });
-        return input;
-      }
-      seen.set(canonical, name);
-      result[canonical] = value;
-    }
-    return result;
-  }), schema);
-}`)
 }

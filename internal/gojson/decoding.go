@@ -1,6 +1,6 @@
 // Package gojson describes how this binary's encoding/json reads JSON: the
-// inputs on which Go releases disagree, the struct fields it decodes, and the
-// members of an object in the order it reads them.
+// inputs on which Go releases disagree, the struct fields and map keys it
+// decodes, and the members of an object in the order it reads them.
 //
 // Go 1.27 implements encoding/json on encoding/json/v2 unless built with
 // GOEXPERIMENT=nojsonv2. Each variable probes the decoder rather than the Go
@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"encoding"
 	"encoding/json"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -77,6 +78,11 @@ var (
 		var v hiddenEmbedProbe
 		return json.Unmarshal([]byte(`{"v":{"v":1}}`), &v) != nil || v.hiddenValue.V != 1
 	}()
+
+	// FloatMapKeys reports that the decoder parses an object key into a map
+	// key of a floating-point kind, with strconv.ParseFloat's syntax.
+	// Otherwise it cannot decode such a map.
+	FloatMapKeys = decodes[map[float64]int](`{"1.0":1}`)
 )
 
 type embedProbe struct {
@@ -136,6 +142,107 @@ func DecodesByMethod(t reflect.Type, pointed bool) bool {
 		return hasUnmarshaler(t)
 	}
 	return !pointed && t.Name() != "" && hasUnmarshaler(reflect.PointerTo(t))
+}
+
+// ParsesMapKey reports whether encoding/json parses an object key into a map
+// key of type t as a number, by t's integer or floating-point kind, rather
+// than keeping the key's text or calling UnmarshalText. Distinct keys such as
+// "1" and "01" then name one entry.
+func ParsesMapKey(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+	case reflect.Float32, reflect.Float64:
+		if !FloatMapKeys {
+			return false
+		}
+	default:
+		return false
+	}
+	return !reflect.PointerTo(t).Implements(textUnmarshaler)
+}
+
+// IsNumberKey reports whether key, which the decoder has parsed into a map
+// key of type t (see ParsesMapKey), is spelled as JavaScript and encoding/json
+// write that number, so that no other key names the same entry.
+func IsNumberKey(t reflect.Type, key string) bool {
+	switch t.Kind() {
+	case reflect.Float32, reflect.Float64:
+		f, err := strconv.ParseFloat(key, t.Bits())
+		if err != nil {
+			return false
+		}
+		var buf [32]byte
+		spelled, ok := appendFloatKey(buf[:0], f, t.Bits())
+		return ok && string(spelled) == key
+	}
+	// The decoder accepted the key, so its value is in range and only its
+	// spelling needs checking.
+	digits := strings.TrimPrefix(key, "-")
+	if digits == "" || digits[0] == '0' && (len(digits) > 1 || len(digits) < len(key)) {
+		return false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// NumberKeySpelling returns how JavaScript and encoding/json write the number
+// that the decoder parses key into as a map key of type t, a type
+// ParsesMapKey reports. ok is false when the decoder rejects key, or when the
+// number has no spelling: NaN and the infinities.
+func NumberKeySpelling(t reflect.Type, key string) (spelling string, ok bool) {
+	// The decoder parses the key itself, with its own syntax, such as Go
+	// 1.27's default decoder reading "null" as zero.
+	data, err := json.Marshal(map[string]struct{}{key: {}})
+	if err != nil {
+		return "", false
+	}
+	m := reflect.New(reflect.MapOf(t, reflect.TypeFor[struct{}]()))
+	if json.Unmarshal(data, m.Interface()) != nil || m.Elem().Len() != 1 {
+		return "", false
+	}
+	v := m.Elem().MapKeys()[0]
+	switch {
+	case v.CanInt():
+		return strconv.FormatInt(v.Int(), 10), true
+	case v.CanUint():
+		return strconv.FormatUint(v.Uint(), 10), true
+	case v.CanFloat():
+		b, ok := appendFloatKey(nil, v.Float(), t.Bits())
+		return string(b), ok
+	}
+	return "", false
+}
+
+// appendFloatKey appends f as JavaScript and encoding/json write a number:
+// the shortest digits that read back as f at the given bit size, in fixed
+// notation from 1e-6 up to 1e21 and exponent notation outside that range.
+// Zero is written 0 whatever its sign, as JavaScript writes it; NaN and the
+// infinities have no spelling.
+func appendFloatKey(b []byte, f float64, bits int) ([]byte, bool) {
+	switch {
+	case math.IsNaN(f) || math.IsInf(f, 0):
+		return b, false
+	case f == 0:
+		return append(b, '0'), true
+	}
+	abs, format := math.Abs(f), byte('f')
+	if bits == 64 && (abs < 1e-6 || abs >= 1e21) || bits == 32 && (float32(abs) < 1e-6 || float32(abs) >= 1e21) {
+		format = 'e'
+	}
+	b = strconv.AppendFloat(b, f, format, -1, bits)
+	if format == 'e' {
+		// JavaScript writes an exponent without a leading zero: e-7, not e-07.
+		if n := len(b); n >= 4 && b[n-4] == 'e' && b[n-3] == '-' && b[n-2] == '0' {
+			b[n-2] = b[n-1]
+			b = b[:n-1]
+		}
+	}
+	return b, true
 }
 
 // QuoteKey returns key quoted for an error message. A key longer than 64

@@ -139,8 +139,8 @@ type GoDecodingInput struct {
 	Extra   any               `json:"extra,omitempty"`
 }
 
-// Integer maps and fixed arrays need Go decoding, but only for their own
-// fields. Exported object schemas stay plain objects with the full object API.
+// Fixed arrays need Go decoding, but only for their own fields. Exported
+// object schemas stay plain objects with the full object API.
 func TestZodGoDecodingKeepsPlainObjectSchemas(t *testing.T) {
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -171,7 +171,7 @@ assert(JSON.stringify(picked.parse({ name: 'x' })) === '{"name":"x"}', 'pick cha
 void name;
 
 // Objects keep the per-field Go decoding.
-const ordinary = input.parse({ profile: { name: 'x', email: 'a@example.com' }, scores: { '01': 1 }, slots: ['a'] });
+const ordinary = input.parse({ profile: { name: 'x', email: 'a@example.com' }, scores: { '1': 1 }, slots: ['a'] });
 assert(JSON.stringify(ordinary) === '{"profile":{"name":"x","email":"a@example.com"},"scores":{"1":1},"slots":["a",""]}', 'ordinary object lost field decoding: ' + JSON.stringify(ordinary));
 const invalid = input.safeParse({ profile: { name: '', email: 'a@example.com' }, scores: {}, slots: [] });
 assert(!invalid.success && invalid.error.issues.length === 1, 'invalid value was accepted or reported twice');
@@ -184,10 +184,12 @@ function failure(value: unknown) {
   const issue = result.error.issues[0] as { code: string; path: PropertyKey[] };
   return { code: issue.code, path: issue.path.join('.') };
 }
-const entry = failure({ profile: { name: 'x', email: 'a@example.com' }, scores: { '1': 'bad', '02': 2 }, slots: [] });
+const entry = failure({ profile: { name: 'x', email: 'a@example.com' }, scores: { '1': 'bad', '2': 2 }, slots: [] });
 assert(entry.code === 'invalid_type' && entry.path === 'scores.1', 'map entry lost its issue: ' + JSON.stringify(entry));
-const key = failure({ profile: { name: 'x', email: 'a@example.com' }, scores: { x: 1 }, slots: [] });
-assert(key.code === 'invalid_key' && key.path === 'scores.x', 'invalid map key lost its issue: ' + JSON.stringify(key));
+for (const name of ['x', '01']) {
+  const key = failure({ profile: { name: 'x', email: 'a@example.com' }, scores: { [name]: 1 }, slots: [] });
+  assert(key.code === 'invalid_key' && key.path === 'scores.' + name, 'invalid map key lost its issue: ' + JSON.stringify(key));
+}
 `)
 	})
 }

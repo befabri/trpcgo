@@ -1378,6 +1378,7 @@ const record: ReservednamesRecord = {
   meta: { depth: 1 },
   errors: [{ message: "late" }],
   ranks: { 1: "first" },
+  slots: [1, 2],
 };
 const input: RouterInputs["record"]["save"] = record;
 const saved: RouterOutputs["record"]["save"] = { records: {} };
@@ -1385,7 +1386,8 @@ const labels: Record<string, string> = input.labels;
 if (!(new Error("built-in") instanceof Error) || labels.env !== "test" || Object.keys(saved.records).length) throw new Error("built-ins shadowed");
 ReservednamesRecordSchema.parse(record);
 ReservednamesGoWireSchema.parse({ next: { next: {} } });
-for (const invalid of [{ ...record, id: "" }, { ...record, errors: [{ message: "" }] }]) {
+ReservednamesRecordSchema.parse({ ...record, slots: [0, 0] });
+for (const invalid of [{ ...record, id: "" }, { ...record, errors: [{ message: "" }] }, { ...record, slots: [0, 1] }]) {
   if (ReservednamesRecordSchema.safeParse(invalid).success) throw new Error("accepted " + JSON.stringify(invalid));
 }
 `,

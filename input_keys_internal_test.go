@@ -89,6 +89,14 @@ func (*keysHiddenB) UnmarshalJSON([]byte) error { return nil }
 
 func (*keysCustom) UnmarshalJSON([]byte) error { return nil }
 
+// keysTextKey decodes a map key by its text, so "1" and "01" stay apart.
+type keysTextKey int
+
+func (k *keysTextKey) UnmarshalText(text []byte) error {
+	*k = keysTextKey(len(text))
+	return nil
+}
+
 type strictKeyCase struct {
 	name    string
 	typ     reflect.Type
@@ -104,6 +112,10 @@ type jsonv2Difference uint8
 
 const (
 	sameAsJSONv2 jsonv2Difference = iota
+	// jsonv2AcceptsNumberSpelling: json/v2 accepts a number map key that
+	// JavaScript writes differently, such as "01", when no other key names
+	// its entry. Strict input rejects it.
+	jsonv2AcceptsNumberSpelling
 	// jsonv2ChecksMethodValues: json/v2 also checks the names inside a value
 	// a method decodes, which strict input leaves to the method.
 	jsonv2ChecksMethodValues
@@ -146,6 +158,15 @@ var strictKeyCases = []strictKeyCase{
 	{"repeated non-ASCII key", reflect.TypeFor[map[string]int](), `{"é":1,"é":2}`, nil, `duplicate key "é" in input`, sameAsJSONv2},
 	{"escaped key repeating a non-ASCII key", reflect.TypeFor[map[string]int](), `{"é":1,"\u00e9":2}`, nil, `duplicate key "é" in input`, sameAsJSONv2},
 	{"keys differing in normalization", reflect.TypeFor[map[string]int](), `{"é":1,"e\u0301":2}`, nil, "", sameAsJSONv2},
+	{"integer map keys naming one entry", reflect.TypeFor[keysNested](), `{"ids":{"1":{"role":"a"},"01":{"role":"b"}}}`, nil, `key "01" must be spelled "1"`, sameAsJSONv2},
+	{"signed zero keys", reflect.TypeFor[map[int]int](), `{"-0":1,"+0":2}`, nil, `key "-0" must be spelled "0"`, sameAsJSONv2},
+	{"escaped integer key", reflect.TypeFor[map[int8]int](), `{"1":1,"\u0030\u0031":2}`, nil, `key "01" must be spelled "1"`, sameAsJSONv2},
+	{"unsigned integer keys", reflect.TypeFor[map[uint16]int](), `{"2":0,"7":1,"007":2}`, nil, `key "007" must be spelled "7"`, sameAsJSONv2},
+	{"integer keys as JavaScript writes them", reflect.TypeFor[map[int]int](), `{"0":1,"-1":2,"10":3,"-9223372036854775808":4}`, nil, "", sameAsJSONv2},
+	{"integer key with a leading zero", reflect.TypeFor[map[int]int](), `{"01":1,"2":2}`, nil, `key "01" must be spelled "1"`, jsonv2AcceptsNumberSpelling},
+	{"integer key with a plus sign", reflect.TypeFor[map[int]int](), `{"+1":1}`, nil, `key "+1" must be spelled "1"`, jsonv2AcceptsNumberSpelling},
+	{"long integer key", reflect.TypeFor[map[int]int](), `{"` + strings.Repeat("0", 100) + `1":1}`, nil, `key "` + strings.Repeat("0", 64) + `"... must be spelled "1"`, jsonv2AcceptsNumberSpelling},
+	{"keys decoded by a method", reflect.TypeFor[map[keysTextKey]int](), `{"1":1,"01":2}`, nil, "", sameAsJSONv2},
 	{"map input", reflect.TypeFor[map[string]int](), `{"a":1,"A":2}`, nil, "", sameAsJSONv2},
 	{"repeated key in a map input", reflect.TypeFor[map[string]int](), `{"a":1,"a":2}`, nil, `duplicate key "a" in input`, sameAsJSONv2},
 	{"slice input", reflect.TypeFor[[]keysRole](), `[{"role":"a"},{"Role":"b"}]`, nil, `key "Role" must be spelled "role"`, sameAsJSONv2},
@@ -265,6 +286,47 @@ func TestCheckInputKeysRejectsUnexpectedJSON(t *testing.T) {
 		err := checkInputKeys(inputKeyPlan(reflect.TypeFor[map[string]any]()), []byte(raw))
 		if trpcErr, ok := errors.AsType[*Error](err); !ok || trpcErr.Code != CodeParseError {
 			t.Errorf("checkInputKeys(%q) = %v, want PARSE_ERROR", raw, err)
+		}
+	}
+}
+
+// Go 1.27's default decoder parses the map key "null" as 0, as it parses a
+// quoted null integer; the original decoder rejects it.
+func TestStrictInputKeysNullIntegerKey(t *testing.T) {
+	want := strictKeyCase{typ: reflect.TypeFor[map[int]int](), raw: `{"null":1}`, want: "invalid input type"}
+	if json.Unmarshal([]byte(`{"null":1}`), new(map[int]int)) == nil {
+		want.want = `key "null" must be spelled "0"`
+	}
+	assertStrictKeys(t, NewRouter(), want)
+}
+
+// Go 1.27's default decoder parses float map keys with strconv's syntax, so
+// many spellings name one entry; the original decoder rejects such maps.
+func TestStrictInputKeysFloatKeys(t *testing.T) {
+	r := NewRouter()
+	for raw, want := range map[string]string{
+		`{"1":1,"0.5":2,"-2.5":3,"1e+21":4,"1e-7":5,"0.000001":6}`: "",
+		`{"1.0":1}`:        `key "1.0" must be spelled "1"`,
+		`{"1":1,"1e0":2}`:  `key "1e0" must be spelled "1"`,
+		`{"1e21":1}`:       `key "1e21" must be spelled "1e+21"`,
+		`{"0.0000001":1}`:  `key "0.0000001" must be spelled "1e-7"`,
+		`{"-0":1}`:         `key "-0" must be spelled "0"`,
+		`{"0x1p-2":1}`:     `key "0x1p-2" must be spelled "0.25"`,
+		`{"NaN":1}`:        `key "NaN" must be a finite number`,
+		`{"-Infinity":1}`:  `key "-Infinity" must be a finite number`,
+		`{"1.00000001":1}`: `key "1.00000001" must be spelled "1.00000001"`,
+	} {
+		for _, typ := range []reflect.Type{reflect.TypeFor[map[float64]int](), reflect.TypeFor[map[float32]int]()} {
+			tt := strictKeyCase{typ: typ, raw: raw, want: want}
+			switch {
+			case !gojson.FloatMapKeys:
+				tt.want = "invalid input type"
+			case typ.Key().Kind() == reflect.Float32 && raw == `{"1.00000001":1}`:
+				tt.want = `key "1.00000001" must be spelled "1"`
+			case typ.Key().Kind() == reflect.Float64 && raw == `{"1.00000001":1}`:
+				tt.want = ""
+			}
+			t.Run(typ.String()+raw, func(t *testing.T) { assertStrictKeys(t, r, tt) })
 		}
 	}
 }

@@ -16,8 +16,9 @@ import (
 // a key repeated in one object, whose last copy wins in Go but not in every
 // parser, and a key that selects a struct field only because Go ignores its
 // case, which a JavaScript layer in front of the server reads as a different
-// key. A proxy or gateway that inspects the body would otherwise judge a
-// different input from the one the handler receives.
+// key. A number map key must be spelled as JavaScript writes the number, so
+// "01" never names entry 1. A proxy or gateway that inspects the body would
+// otherwise judge a different input from the one the handler receives.
 //
 // Only struct fields fold case, so the check walks the JSON alongside the
 // input type: map keys that differ only in case stay distinct entries.
@@ -31,6 +32,7 @@ type keyPlan struct {
 	length   int                 // a fixed array's length, or -1 for a slice
 	fields   map[string]*keyPlan // struct members by exact key
 	spelling map[string]string   // struct field names by gojson.FoldName, case:strict fields left out
+	numbers  reflect.Type        // a map's key type when the decoder parses its keys as numbers, or nil
 }
 
 type planKind uint8
@@ -104,6 +106,9 @@ func (b *planBuilder) shape(t reflect.Type) *keyPlan {
 		}
 	case reflect.Map:
 		plan = &keyPlan{kind: planMap}
+		if gojson.ParsesMapKey(t.Key()) {
+			plan.numbers = t.Key()
+		}
 		b.plans[t] = plan
 		plan.elem = b.value(t.Elem(), false)
 	case reflect.Struct:
@@ -137,9 +142,10 @@ func (b *planBuilder) shape(t reflect.Type) *keyPlan {
 	return plan
 }
 
-// checkInputKeys rejects a repeated key in any object of raw and a key that
-// selects a struct field of the input only by folding case, following plan,
-// the input type's inputKeyPlan. raw must be JSON the strict decoder has accepted,
+// checkInputKeys rejects a repeated key in any object of raw, a number map
+// key that JavaScript would write differently, and a key that selects a
+// struct field of the input only by folding case, following plan, the input
+// type's inputKeyPlan. raw must be JSON the strict decoder has accepted,
 // apart from reserved keys it dropped, so the walk can skip over it without
 // validating it and stays within the decoder's nesting limit. A value decoded
 // by a method is not inspected.
@@ -252,6 +258,10 @@ func (w *keyWalker) object(plan *keyPlan) error {
 			}
 			// Otherwise the decoder accepted an unknown key: a reserved key
 			// it never saw, or a member the struct's fallback collects.
+		case planMap:
+			if plan.numbers != nil && !gojson.IsNumberKey(plan.numbers, string(key)) {
+				return numberKeyError(plan.numbers, key)
+			}
 		}
 		if w.space(); w.next() != ':' {
 			return errUnexpectedJSON
@@ -273,6 +283,16 @@ func (w *keyWalker) object(plan *keyPlan) error {
 
 func duplicateKeyError(key []byte) error {
 	return NewError(CodeBadRequest, fmt.Sprintf("duplicate key %s in input", gojson.QuoteKey(string(key))))
+}
+
+// numberKeyError returns the error for key, a number map key of type t that
+// JavaScript would spell differently, naming that spelling.
+func numberKeyError(t reflect.Type, key []byte) error {
+	spelling, ok := gojson.NumberKeySpelling(t, string(key))
+	if !ok {
+		return NewError(CodeBadRequest, fmt.Sprintf("key %s must be a finite number", gojson.QuoteKey(string(key))))
+	}
+	return NewError(CodeBadRequest, fmt.Sprintf("key %s must be spelled %s", gojson.QuoteKey(string(key)), gojson.QuoteKey(spelling)))
 }
 
 // key reads an object key as the decoder unquotes it. A key with an escape

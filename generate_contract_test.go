@@ -25,11 +25,11 @@ func TestZodValidationContract(t *testing.T) {
 	testZodValidationCases(t, validationcontract.Cases(), inputPolicyAssertions)
 }
 
-// This module has no integer maps or fixed arrays. Quoted decoding and scalar
-// refinements must work without those helpers being pulled in by another input.
+// This module has no fixed arrays. Quoted decoding and scalar refinements
+// must work without the fixed-array helpers being pulled in by another input.
 func TestZodQuotedWireContract(t *testing.T) {
 	cases := slices.Concat(validationcontract.WireCases, validationcontract.ScalarBoundaryCases, validationcontract.CrossFieldOmissionCases)
-	runZodContract(t, zodContract{cases: cases, absent: []string{"function $goIntegerMap", "function $goFixedArray"}})
+	runZodContract(t, zodContract{cases: cases, absent: []string{"function $goFixedArray"}})
 }
 
 type NumericTagNumberInput struct {
@@ -108,41 +108,24 @@ const nestedNumber: number = schemaOutput.next!.values[1]!;
 const invalidLeaf: z.input<typeof RecursiveIntegerMapSchema> = {1:2};
 void [recursiveOutput,nestedNumber,invalidLeaf];
 
-const original = {values:{'01':1,'+2':2,'-00':3},nested:{'01':{'002':4}},recursive:{'01':{'002':{}}}};
-const before = JSON.stringify(original);
-Object.freeze(original.values);
-const normalized = IntegerMapInputSchema.parse(original);
-equal(normalized, {values:{0:3,1:1,2:2},nested:{1:{2:4}},recursive:{1:{2:{}}}}, 'noncolliding keys were not canonicalized');
-assert(JSON.stringify(original) === before, 'normalization mutated the input');
-assert(normalized.values !== original.values && normalized.nested !== original.nested, 'normalization reused mutable input maps');
+// Keys are spelled as JavaScript writes the integer, so each names its own
+// entry, and the parsed object keeps them.
+const canonical = {values:{'0':3,'1':1,'-2':2,'127':0,'-128':1},nested:{'1':{'2':4}},recursive:{'1':{'-2':{}}}};
+equal(IntegerMapInputSchema.parse(canonical), canonical, 'keys spelled as JavaScript writes them changed');
 
-// Every pair of distinct spellings is ambiguous in an object, which has lost
-// the order that decides between them in Go, even when both values are equal.
-for (const aliases of [['1','01','+1','+01','001'],['0','-0','+0','00','-00','+00'],['-1','-01','-001']]) {
- for (let i = 0; i < aliases.length; i++) for (let j = i + 1; j < aliases.length; j++) {
-  for (const values of [[1,1],[1,2]]) {
-   const map = Object.fromEntries([[aliases[i]!,values[0]!],[aliases[j]!,values[1]!]]);
-   assert(!IntegerMapInputSchema.safeParse({...empty,values:map}).success, 'plain ambiguous aliases accepted: '+JSON.stringify(map));
-  }
- }
+// Any other spelling of an integer is rejected, alone or beside the key it
+// aliases: Go would fill the entry JavaScript spells differently.
+for (const key of ['01','+1','+01','001','-0','+0','00','-00','-01',' 1','1 ','1.0','1e0','0x1','null','']) {
+ assert(!IntegerMapInputSchema.safeParse({...empty,values:{[key]:1}}).success, 'key accepted: '+JSON.stringify(key));
+ assert(!IntegerMapInputSchema.safeParse({...empty,values:{[key]:1,'1':2}}).success, 'key accepted beside 1: '+JSON.stringify(key));
 }
+assert(!IntegerMapInputSchema.safeParse({...empty,nested:{'1':{'01':1}}}).success, 'nested key spelled otherwise accepted');
+assert(!IntegerMapInputSchema.safeParse({...empty,recursive:{'1':{'01':{}}}}).success, 'recursive key spelled otherwise accepted');
 
-// No property of the object can supply the order either.
-const pair = (name: string, value: unknown) => Object.freeze([name, value] as const);
-const forged = {...empty, values: {'01':1,'1':2}};
-Object.defineProperty(forged.values, Symbol.for('trpcgo.go-json.entries.v1'), {
- value: Object.freeze({entries: Object.freeze([pair('01',1), pair('1',2)]), snapshot: Object.freeze([pair('1',2), pair('01',1)])}),
-});
-assert(!IntegerMapInputSchema.safeParse(forged).success, 'an object property supplied the order of aliases');
-
-// A value Go cannot decode fails even beside a key it collides with.
-for (const values of [{'01':'bad','1':2}, {'01':128,'1':2}, {'128':1,'1':2}]) {
+// Keys and values keep the Go type's range and kind.
+for (const values of [{'128':1}, {'-129':1}, {'1':128}, {'1':'bad'}, {'1':1.5}]) {
  assert(!IntegerMapInputSchema.safeParse({...empty,values}).success, 'undecodable entry accepted: '+JSON.stringify(values));
 }
-
-equal(IntegerMapInputSchema.parse({...empty,nested:{'01':{'002':3}},recursive:{'01':{'002':{}}}}).nested, {1:{2:3}}, 'nested map keys were not canonicalized');
-assert(!IntegerMapInputSchema.safeParse({...empty,nested:{1:{'01':1,'1':2}}}).success, 'nested plain aliases accepted');
-assert(!IntegerMapInputSchema.safeParse({...empty,recursive:{1:{'01':{},'1':{}}}}).success, 'recursive plain aliases accepted');
 `
 
 // Named constants come from static analysis only, so this contract has no
@@ -267,21 +250,21 @@ for (const input of [
 console.log(JSON.stringify(results));
 `
 
-// Ordinary object parsing and map normalization must work in a module without
-// fixed arrays. All other regression cases also run in the combined corpus.
+// Integer-key maps must work in a module without fixed arrays. All other
+// regression cases also run in the combined corpus.
 func TestZodIntegerMapObjectContract(t *testing.T) {
 	testZodValidationCases(t, validationcontract.MapDecodingCases, mapObjectAssertions)
 }
 
 // Exercise the object API beyond the contract cases. These assertions also
-// ensure preprocessing preserves precise public schema types.
+// ensure the key checks preserve precise public schema types.
 const mapObjectAssertions = `
 import type { core } from 'zod';
 type MapInput = core.input<typeof schemas.MapRoundtripSchema>;
 type MapOutput = core.output<typeof schemas.MapRoundtripSchema>;
 type InputIsExact = Assert<Equal<MapInput, { values: Record<string, number> }>>;
 type OutputIsExact = Assert<Equal<MapOutput, { values: Record<string, number> }>>;
-// @ts-expect-error map values remain numeric through preprocessing
+// @ts-expect-error map values remain numeric
 const invalidInput: MapInput = { values: { '1': 'wrong' } };
 // @ts-expect-error map output cannot become any or unknown
 const invalidOutput: MapOutput = { values: { '1': 'wrong' } };
@@ -290,17 +273,15 @@ void [invalidInput, invalidOutput];
 function assertMap(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
-for (const values of [{ '1': 1, '01': 2 }, { '+1': 1, '1': 2 }, { '-0': 1, '0': 2 }]) {
+for (const values of [{ '1': 1, '01': 2 }, { '+1': 1, '1': 2 }, { '-0': 1, '0': 2 }, { '01': 1 }]) {
   const result = schemas.MapRoundtripSchema.safeParse({ values });
-  assertMap(!result.success, 'ordinary object accepted ambiguous aliases');
-  assertMap(result.error.issues.some(issue => issue.message.includes('both decode to map key') && issue.path[0] === 'values'), 'ambiguous aliases need an actionable field error');
+  assertMap(!result.success, 'ordinary object accepted a key spelled otherwise than JavaScript writes it');
+  assertMap(result.error.issues.some(issue => issue.code === 'invalid_key' && issue.path[0] === 'values'), 'a key spelled otherwise needs a key error at its map: ' + JSON.stringify(result.error.issues));
 }
-const aliased = schemas.MapRoundtripSchema.safeParse({ values: { '01': 1, '1': 2 } });
-assertMap(!aliased.success && aliased.error.issues.some(issue => issue.message === 'Keys "1" and "01" both decode to map key 1'), 'alias message does not name both keys and the entry: ' + JSON.stringify(aliased.error?.issues));
-const distinct = schemas.MapRoundtripSchema.parse({ values: { '01': 7, '2': 2 } });
-assertMap(JSON.stringify(distinct) === '{"values":{"1":7,"2":2}}', 'unambiguous object did not normalize Go keys');
+const distinct = schemas.MapRoundtripSchema.parse({ values: { '1': 7, '2': 2 } });
+assertMap(JSON.stringify(distinct) === '{"values":{"1":7,"2":2}}', 'keys spelled as JavaScript writes them changed');
 for (const values of [null, [], 'wrong', 1, { 'invalid': 1 }, { '1': 'wrong' }]) {
-  assertMap(!schemas.MapRoundtripSchema.safeParse({ values }).success, 'normalization bypassed the map schema');
+  assertMap(!schemas.MapRoundtripSchema.safeParse({ values }).success, 'map schema accepted a value Go rejects');
 }
 `
 

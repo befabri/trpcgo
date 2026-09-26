@@ -43,8 +43,7 @@ type Tagged[T any] struct {
 	Name string `json:"name"`
 }
 
-// Value and Issues share their names with fixed Zod helpers, $goWireValue
-// and $goWireIssues.
+// Value shares its name with a fixed Zod helper, $goWireValue.
 type Value string
 
 const ValueOn Value = "on"

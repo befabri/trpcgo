@@ -50,6 +50,92 @@ func testValidationCasesMatchGo(t *testing.T, cases []validationcontract.Case) {
 	}
 }
 
+// Through the router, strict input handles each case as the contract says Go
+// does, or rejects it for its keys: a repeated key, a key that matches a field
+// only by case, or a number map key spelled otherwise than JavaScript writes
+// it. It rejects every case whose meaning only raw JSON text carries, so the
+// generated schemas' safeParse of JSON.parse output never accepts less than
+// the server; a raw case that Go's decoding and validator accept must fail on
+// its keys. Any other case may fail on its keys only when its JSON repeats a
+// key, which JSON.parse drops before safeParse sees it.
+func TestValidationContractMatchesStrictRouter(t *testing.T) {
+	cases := validationcontract.Cases()
+	r := trpcgo.NewRouter(trpcgo.WithValidator(trpcgo.StructValidator(validator.New().Struct)))
+	validationcontract.RegisterCases(r, cases)
+	keyError := func(err error) bool {
+		trpcErr, ok := errors.AsType[*trpcgo.Error](err)
+		return ok && trpcErr.Code == trpcgo.CodeBadRequest &&
+			(strings.HasPrefix(trpcErr.Message, "duplicate key ") || strings.Contains(trpcErr.Message, " must be spelled ") || strings.HasSuffix(trpcErr.Message, " must be a finite number"))
+	}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			_, err := r.RawCall(t.Context(), tc.Type, json.RawMessage(tc.JSON))
+			switch {
+			case tc.Raw && err == nil:
+				t.Fatalf("router accepted raw-only JSON: type=%s, JSON=%s", tc.Type, tc.JSON)
+			case tc.Raw && tc.Valid && !keyError(err):
+				t.Fatalf("raw-only JSON Go accepts failed on something other than its keys: type=%s, JSON=%s, error=%v", tc.Type, tc.JSON, err)
+			case !tc.Raw && (err == nil) != tc.Valid && !(keyError(err) && repeatsKey(tc.JSON)):
+				t.Fatalf("router accepted = %v, want %v; type=%s, JSON=%s, error=%v", err == nil, tc.Valid, tc.Type, tc.JSON, err)
+			}
+		})
+	}
+}
+
+// repeatsKey reports whether an object in raw holds one key twice. It reads
+// raw with a token decoder, independently of strict input's walk.
+func repeatsKey(raw string) bool {
+	dec := json.NewDecoder(strings.NewReader(raw))
+	var open []map[string]bool // keys of each open object; nil for an open array
+	expectKey := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		switch tok {
+		case json.Delim('{'):
+			open, expectKey = append(open, map[string]bool{}), true
+			continue
+		case json.Delim('['):
+			open, expectKey = append(open, nil), false
+			continue
+		case json.Delim('}'), json.Delim(']'):
+			open = open[:len(open)-1]
+		default:
+			if key, ok := tok.(string); ok && expectKey {
+				if open[len(open)-1][key] {
+					return true
+				}
+				open[len(open)-1][key], expectKey = true, false
+				continue
+			}
+		}
+		// A value ended, so an enclosing object expects a key next.
+		expectKey = len(open) > 0 && open[len(open)-1] != nil
+	}
+}
+
+func TestRepeatsKey(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`{"a":1,"a":2}`:                 true,
+		`{"a":{"b":1,"b":2}}`:           true,
+		`{"a":[{"b":1},{"b":2}]}`:       false,
+		`{"a":"a","b":["a","a"]}`:       false,
+		`{"a":{"x":1},"b":{"x":1}}`:     false,
+		`{"a":1,"\u0061":2}`:            true,
+		`[{"k":1,"k":2}]`:               true,
+		`{"a":[1,{"a":2}],"b":{"a":3}}`: false,
+		`{"a":[[],{}],"b":1,"a":null}`:  true,
+		`{"values":[1,2],"values":[3]}`: true,
+		`{"values":{"01":1,"1":2}}`:     false,
+	} {
+		if got := repeatsKey(raw); got != want {
+			t.Errorf("repeatsKey(%s) = %v, want %v", raw, got, want)
+		}
+	}
+}
+
 // Every supported tag needs a rejection that the Go validator attributes to
 // that tag. A rejected case that fails on a sibling rule proves nothing about
 // the tag under test, so this is stricter than the static gate in the library.

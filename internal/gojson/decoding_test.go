@@ -3,6 +3,7 @@ package gojson
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -209,6 +210,194 @@ func TestDecodesByMethodDescribesDecoder(t *testing.T) {
 				t.Errorf("as the root: decodedByMethod = %v, decoder called a method = %v (error: %v)", got, err == nil, err)
 			}
 		})
+	}
+}
+
+// lengthKey decodes a map key by its text.
+type lengthKey int
+
+func (k *lengthKey) UnmarshalText(text []byte) error {
+	*k = lengthKey(len(text))
+	return nil
+}
+
+// jsonKey counts the bytes UnmarshalJSON receives, which no decoder calls
+// for a map key.
+type jsonKey int
+
+func (k *jsonKey) UnmarshalJSON(data []byte) error {
+	*k = jsonKey(len(data))
+	return nil
+}
+
+// Keys "1" and "01" name one entry exactly when ParsesMapKey reports it, and a
+// map whose keys the decoder cannot parse fails to decode.
+func TestParsesMapKeyDescribesDecoder(t *testing.T) {
+	for _, key := range []reflect.Type{
+		reflect.TypeFor[int](),
+		reflect.TypeFor[int8](),
+		reflect.TypeFor[uint64](),
+		reflect.TypeFor[uintptr](),
+		reflect.TypeFor[float32](),
+		reflect.TypeFor[float64](),
+		reflect.TypeFor[FieldsInt](),
+		reflect.TypeFor[jsonKey](),
+		reflect.TypeFor[lengthKey](),
+		reflect.TypeFor[string](),
+		reflect.TypeFor[bool](),
+	} {
+		m := reflect.New(reflect.MapOf(key, reflect.TypeFor[int]()))
+		err := json.Unmarshal([]byte(`{"1":1,"01":2}`), m.Interface())
+		if got := err == nil && m.Elem().Len() == 1; got != ParsesMapKey(key) {
+			t.Errorf("map[%v]int: keys named one entry = %v, ParsesMapKey = %v (error: %v)", key, got, ParsesMapKey(key), err)
+		}
+	}
+	for _, key := range []reflect.Type{reflect.TypeFor[float32](), reflect.TypeFor[float64]()} {
+		m := reflect.New(reflect.MapOf(key, reflect.TypeFor[int]()))
+		err := json.Unmarshal([]byte(`{"1.5":1,"0x1p-2":2,"-Inf":3,"nan":4}`), m.Interface())
+		if got := err == nil && m.Elem().Len() == 4; got != FloatMapKeys {
+			t.Errorf("map[%v]int decoded strconv float syntax = %v, FloatMapKeys = %v (error: %v)", key, got, FloatMapKeys, err)
+		}
+	}
+}
+
+// numberKeys holds keys the running decoder may parse into numeric map keys,
+// canonical or not.
+var numberKeys = []string{
+	"0", "-0", "+0", "00", "1", "01", "+1", "-1", "-01", "10", "127", "128", "-128", "-129", "255", "256",
+	"9223372036854775807", "9223372036854775808", "-9223372036854775808", "18446744073709551615",
+	"null", "true", " 1", "1 ", "1_0", "0x10", "1e0", "1e2", "1.0", "1.5", "0.5", ".5", "5.", "1e21", "1e+21",
+	"1e20", "100000000000000000000", "1e-6", "0.000001", "1e-7", "1e-07", "123456789012345678",
+	"123456789012345680", "5e-324", "1.7976931348623157e+308", "1e309", "Inf", "-Infinity", "NaN", "nan",
+	"0.30000000000000004", "1.00000001", "1.0000001", "3.4028235e+38", "1.4e-45", "-1.5e-10",
+}
+
+// IsNumberKey accepts a key the decoder parses exactly when it equals
+// NumberKeySpelling, the key encoding/json writes for the entry, so no two
+// keys the decoder accepts for one entry both pass.
+func TestNumberKeysDescribeDecoder(t *testing.T) {
+	for _, key := range []reflect.Type{
+		reflect.TypeFor[int](),
+		reflect.TypeFor[int8](),
+		reflect.TypeFor[uint8](),
+		reflect.TypeFor[uint64](),
+		reflect.TypeFor[FieldsInt](),
+		reflect.TypeFor[float32](),
+		reflect.TypeFor[float64](),
+	} {
+		if !ParsesMapKey(key) {
+			continue
+		}
+		t.Run(key.String(), func(t *testing.T) {
+			mapType := reflect.MapOf(key, reflect.TypeFor[string]())
+			entries := map[any]string{} // entry → the key spelled as its number
+			for _, text := range numberKeys {
+				data, err := json.Marshal(map[string]string{text: text})
+				if err != nil {
+					t.Fatal(err)
+				}
+				m := reflect.New(mapType)
+				if json.Unmarshal(data, m.Interface()) != nil {
+					continue
+				}
+				entry := m.Elem().MapKeys()[0]
+				spelling, ok := NumberKeySpelling(key, text)
+				single := reflect.MakeMap(reflect.MapOf(key, reflect.TypeFor[int]()))
+				single.SetMapIndex(entry, reflect.ValueOf(0))
+				written, err := json.Marshal(single.Interface())
+				switch {
+				case entry.CanFloat() && (math.IsNaN(entry.Float()) || math.IsInf(entry.Float(), 0)):
+					if ok || IsNumberKey(key, text) {
+						t.Errorf("key %q names %v, which has no spelling, yet NumberKeySpelling = %q, %v", text, entry, spelling, ok)
+					}
+					continue
+				case err != nil || !ok:
+					t.Fatalf("key %q: spelling %q, %v; encoding/json wrote %s, %v", text, spelling, ok, written, err)
+				case entry.CanFloat() && entry.Float() == 0:
+					// JavaScript writes negative zero as 0, where Go writes -0.
+					if spelling != "0" {
+						t.Errorf("key %q names zero, spelled %q, want 0", text, spelling)
+					}
+				case string(written) != `{"`+spelling+`":0}`:
+					t.Errorf("key %q: spelling %q, but encoding/json writes the entry as %s", text, spelling, written)
+				}
+				if got := IsNumberKey(key, text); got != (spelling == text) {
+					t.Errorf("IsNumberKey(%q) = %v, but it names the entry spelled %q", text, got, spelling)
+				}
+				mapKey := entry.Interface()
+				if entry.CanFloat() && entry.Float() == 0 {
+					mapKey = 0.0 // negative zero names the zero entry
+				}
+				if IsNumberKey(key, text) {
+					if other, ok := entries[mapKey]; ok {
+						t.Errorf("keys %q and %q both name entry %v and both count as spelled", other, text, entry)
+					}
+					entries[mapKey] = text
+				}
+			}
+		})
+	}
+}
+
+// The expected spellings are JavaScript's Number.prototype.toString, which
+// JSON.stringify uses for keys.
+func TestAppendFloatKeyWritesJavaScriptNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		f    float64
+		bits int
+		want string
+	}{
+		{1, 64, "1"},
+		{-1.5, 64, "-1.5"},
+		{math.Float64frombits(0x3fd3333333333334), 64, "0.30000000000000004"}, // 0.1 + 0.2
+		{1e21, 64, "1e+21"},
+		{1e20, 64, "100000000000000000000"},
+		{123456789012345678, 64, "123456789012345680"},
+		{0.000001, 64, "0.000001"},
+		{1e-7, 64, "1e-7"},
+		{-1.5e-10, 64, "-1.5e-10"},
+		{5e-324, 64, "5e-324"},
+		{math.MaxFloat64, 64, "1.7976931348623157e+308"},
+		{math.Copysign(0, -1), 64, "0"},
+		{float64(float32(1.0000001)), 32, "1.0000001"},
+		{float64(float32(1e-7)), 32, "1e-7"},
+	} {
+		got, ok := appendFloatKey(nil, tc.f, tc.bits)
+		if !ok || string(got) != tc.want {
+			t.Errorf("appendFloatKey(%v, %d) = %q, %v, want %q", tc.f, tc.bits, got, ok, tc.want)
+		}
+	}
+	for _, f := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		if got, ok := appendFloatKey(nil, f, 64); ok {
+			t.Errorf("appendFloatKey(%v) = %q, want no spelling", f, got)
+		}
+	}
+	// Beyond these, encoding/json writes every nonzero finite float the same way.
+	values := []float64{1e-6, 1e21, math.SmallestNonzeroFloat64, math.MaxFloat32, 0.1, 2.5e-8, 9.999999e20}
+	for i := range 2000 {
+		values = append(values, math.Float64frombits(uint64(i)*0x9e3779b97f4a7c15))
+	}
+	for _, f := range values {
+		if f == 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+			continue
+		}
+		for _, bits := range []int{32, 64} {
+			var value any = f
+			if bits == 32 {
+				if f32 := float32(f); f32 != 0 && !math.IsInf(float64(f32), 0) {
+					value = f32
+				} else {
+					continue
+				}
+			}
+			want, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := appendFloatKey(nil, reflect.ValueOf(value).Float(), bits); string(got) != string(want) {
+				t.Errorf("appendFloatKey(%v, %d) = %s, encoding/json writes %s", value, bits, got, want)
+			}
+		}
 	}
 }
 

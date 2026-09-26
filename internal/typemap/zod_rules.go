@@ -781,14 +781,21 @@ func zodJSONString(f Field, inner string, style ZodStyle) string {
 	parsed := "JSON.parse(value)"
 	switch {
 	case isSignedIntegerKind(f.GoKind) || isUnsignedIntegerKind(f.GoKind):
-		// strconv, which decodes map keys, takes a leading plus sign. A quoted
-		// field takes it too unless the decoder requires a minus sign or digit.
-		pattern := `/^[+-]?[0-9]+$(?![\s\S])/`
-		if !f.MapKey && gojson.QuotedNumberPrefix {
-			pattern = `/^-?[0-9]+$(?![\s\S])/`
-		}
-		if isUnsignedIntegerKind(f.GoKind) {
+		// A map key must be spelled as JavaScript writes the integer, as
+		// strict input requires. A quoted field takes strconv's syntax, with a
+		// leading plus sign unless the decoder requires a minus sign or digit.
+		var pattern string
+		switch {
+		case f.MapKey && isUnsignedIntegerKind(f.GoKind):
+			pattern = `/^(?:0|[1-9][0-9]*)$(?![\s\S])/`
+		case f.MapKey:
+			pattern = `/^(?:0|-?[1-9][0-9]*)$(?![\s\S])/`
+		case isUnsignedIntegerKind(f.GoKind):
 			pattern = `/^[0-9]+$(?![\s\S])/`
+		case gojson.QuotedNumberPrefix:
+			pattern = `/^-?[0-9]+$(?![\s\S])/`
+		default:
+			pattern = `/^[+-]?[0-9]+$(?![\s\S])/`
 		}
 		lo, hi := "-9223372036854775808", "9223372036854775807"
 		if isUnsignedIntegerKind(f.GoKind) {

@@ -140,7 +140,7 @@ var RepeatedFieldCases = []Case{
 	{Name: "duplicate-fields/map-fields-merge-range-boundary", Type: "DuplicateMap", JSON: `{"values":{"1":127},"values":{"2":1}}`, Valid: true, Raw: true},
 	{Name: "duplicate-fields/map-fields-distinct-control", Type: "DuplicateMap", JSON: `{"values":{"1":1,"2":2}}`, Valid: true},
 	{Name: "duplicate-fields/map-fields-still-too-small", Type: "DuplicateMap", JSON: `{"values":{"1":1},"values":{"01":2}}`, Valid: false},
-	{Name: "duplicate-fields/map-fields-overwritten-rule", Type: "DuplicateMap", JSON: `{"values":{"1":0},"values":{"01":1,"2":2}}`, Valid: true},
+	{Name: "duplicate-fields/map-fields-overwritten-rule", Type: "DuplicateMap", JSON: `{"values":{"1":0},"values":{"01":1,"2":2}}`, Valid: true, Raw: true},
 	{Name: "duplicate-fields/map-fields-unoverwritten-rule", Type: "DuplicateMap", JSON: `{"values":{"1":0},"values":{"2":2}}`, Valid: false},
 	{Name: "duplicate-fields/map-fields-overwritten-type-error", Type: "DuplicateMap", JSON: `{"values":{"1":"bad"},"values":{"1":1,"2":2}}`, Valid: false, Raw: true},
 	{Name: "duplicate-fields/map-fields-overwritten-overflow", Type: "DuplicateMap", JSON: `{"values":{"1":128},"values":{"1":1,"2":2}}`, Valid: false, Raw: true},

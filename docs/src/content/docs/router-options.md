@@ -41,7 +41,7 @@ The base path is stripped before procedure lookup. With base path `/trpc`, `/trp
 
 Strict input uses Go's `json.Decoder.DisallowUnknownFields` and is enabled by default. Unknown object fields and values that do not match the Go input type return `BAD_REQUEST`; malformed JSON and trailing JSON tokens return `PARSE_ERROR`. Ambiguous keys also return `BAD_REQUEST`, with a message such as `duplicate key "role" in input`. See [Reject Ambiguous Keys](/security-production/#reject-ambiguous-keys).
 
-Set `WithStrictInput(false)` for Go's normal `json.Unmarshal` behavior: unknown object fields are ignored, the last repeated key wins, and field names match in any case. The first copy of a repeated query parameter is used. Malformed JSON and trailing tokens are still rejected.
+Set `WithStrictInput(false)` for Go's normal `json.Unmarshal` behavior: unknown object fields are ignored, field names match in any case, number map keys take any spelling Go parses, and the last of several keys for one field or map entry wins. The first copy of a repeated query parameter is used. Malformed JSON and trailing tokens are still rejected.
 
 Keys that tRPC clients add on their own are not rejected. Infinite queries send `direction` to a query whose input declares `cursor`, and a reconnecting subscription sends `lastEventId`. When the input struct does not declare them, strict input drops them before decoding. To receive one, declare a field with that exact JSON key, such as `json:"lastEventId"`; registration fails when a field matches one only by case. See [Infinite Queries](/frontend-setup/#infinite-queries) and [Reconnect Input](/subscriptions/#reconnect-input).
 

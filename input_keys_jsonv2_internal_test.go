@@ -45,12 +45,16 @@ var jsonv2KeyCases = []strictKeyCase{
 	{"repeated fallback member", reflect.TypeFor[keysFallback](), `{"zz":1,"zz":2}`, nil, `duplicate key "zz" in input`, sameAsJSONv2},
 	{"repeated key inside a fallback member", reflect.TypeFor[keysFallback](), `{"zz":{"a":1,"a":2}}`, nil, `duplicate key "a" in input`, sameAsJSONv2},
 	{"field beside a fallback", reflect.TypeFor[keysFallback](), `{"kind":{"KIND":"a"}}`, nil, `key "KIND" must be spelled "kind"`, sameAsJSONv2},
+	{"float keys naming one entry", reflect.TypeFor[map[float64]int](), `{"1":1,"1.0":2}`, nil, `key "1.0" must be spelled "1"`, sameAsJSONv2},
+	{"float keys as JavaScript writes them", reflect.TypeFor[map[float64]int](), `{"1":1,"0.5":2,"1e+21":3}`, nil, "", sameAsJSONv2},
+	{"float key with a fraction of zero", reflect.TypeFor[map[float64]int](), `{"1.0":1}`, nil, `key "1.0" must be spelled "1"`, jsonv2AcceptsNumberSpelling},
 	{"case:strict key collected by a fallback", reflect.TypeFor[keysCaseStrictFallback](), `{"ROLE":"x"}`, nil, "", sameAsJSONv2},
 }
 
 // Strict input accepts exactly what json/v2 accepts with exact, unique names,
-// which also rejects a repeated key in the elements past a fixed array's
-// length. Reserved keys are a tRPC rule json/v2 does not know.
+// which also rejects two keys naming one map entry and a repeated key in the
+// elements past a fixed array's length. Reserved keys are a tRPC rule json/v2
+// does not know.
 func TestStrictInputKeysMatchJSONv2(t *testing.T) {
 	r := NewRouter()
 	for _, tt := range append(strictKeyCases, jsonv2KeyCases...) {
@@ -65,6 +69,11 @@ func TestStrictInputKeysMatchJSONv2(t *testing.T) {
 			case jsonv2ChecksMethodValues:
 				if strictErr != nil || v2Err == nil {
 					t.Fatalf("strict input error = %v, json/v2 error = %v; want only json/v2 to reject %s", strictErr, v2Err, tt.raw)
+				}
+				return
+			case jsonv2AcceptsNumberSpelling:
+				if strictErr == nil || v2Err != nil {
+					t.Fatalf("strict input error = %v, json/v2 error = %v; want only strict input to reject %s", strictErr, v2Err, tt.raw)
 				}
 				return
 			}
@@ -88,4 +97,16 @@ func TestStrictInputKeysFallbackCaseVariant(t *testing.T) {
 		t.Fatalf("the v1 decoder did not bind KIND to kind: %+v, %v", got, err)
 	}
 	assertStrictKeys(t, NewRouter(), strictKeyCase{typ: reflect.TypeFor[keysFallback](), raw: raw, want: `key "KIND" must be spelled "kind"`})
+}
+
+// json/v2 parses the map key "null" as 0 and rejects it beside "0".
+func TestStrictInputKeysNullIntegerKeyMatchesJSONv2(t *testing.T) {
+	raw := `{"null":1,"0":2}`
+	if err := decodeJSONv2(raw, reflect.TypeFor[map[int]int]()); err == nil {
+		t.Fatalf("json/v2 accepted %s", raw)
+	}
+	typ := reflect.TypeFor[map[int]int]()
+	if err := NewRouter().decodeRawInput(reflect.New(typ), jsonv1.RawMessage(raw), nil, inputKeyPlan(typ)); err == nil {
+		t.Fatalf("strict input accepted %s", raw)
+	}
 }

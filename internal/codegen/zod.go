@@ -131,7 +131,6 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, sty
 	// schemas validate them.
 	writeZodWireChecks(&body, plan.Order, defsByName, style, emitter.checks, emitter.allowUnknownFields)
 	writeZodMergeHelpers(&body, plan.Order, defsByName, style)
-	writeZodIntegerMapHelpers(&body)
 	writeZodArrayHelpers(&body, plan.Order, defsByName)
 	writeZodArrayRuleHelpers(&body, plan.Order, defsByName)
 	writeZodRefinementHelpers(&body)
@@ -670,7 +669,6 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		nested.skipValidation, nested.unvalidated = true, true
 	}
 	var base string
-	var integerKey, wireValue string
 	switch {
 	case f.Inline != nil:
 		var out strings.Builder
@@ -704,7 +702,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		} else if key, value, ok := zodRecordTypes(f.Type); ok {
 			keyField := zodElementField(key, f.Key)
 			// Manually supplied TypeDefs may omit Go metadata. Numeric JSON map
-			// keys still need an integer decoder before BigInt normalization.
+			// keys are still Go integers.
 			if keyField.Type == "number" && keyField.GoKind == "" {
 				keyField.GoKind = "int"
 			}
@@ -712,18 +710,13 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			if scope.Keys != nil {
 				keyScope = *scope.Keys
 			}
-			// Decode integer aliases before key/value and container validators.
+			// Object keys are strings, so an integer key is checked as the
+			// quoted integer it spells, and key rules see its value.
 			if zodIntegerKind(keyField.GoKind) {
 				keyField.Type, keyField.JSONString, keyField.MapKey = "string", true, true
-				wireKey := keyField
-				wireKey.Validate, wireKey.EnumValues = nil, nil
-				integerKey = typemap.ZodType(wireKey, style)
 			}
 			keyZod := e.scopedFieldToZod(keyField, keyScope)
 			child := zodElementField(value, f.Element)
-			if integerKey != "" {
-				wireValue = zodWireElement(child, style, e.checks)
-			}
 			childScope := typemap.ValidationScope{}
 			if scope.Element != nil {
 				childScope = *scope.Element
@@ -791,9 +784,6 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 	if f.ArrayLen != nil && strings.HasSuffix(f.Type, "[]") {
 		child := zodElementField(unwrapZodParentheses(strings.TrimSuffix(f.Type, "[]")), f.Element)
 		base = zodWrapFixedArray(base, f, child)
-	}
-	if integerKey != "" {
-		base = "$goIntegerMap(" + base + ", " + integerKey + ", " + wireValue + ")"
 	}
 	return wrap(base)
 }

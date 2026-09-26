@@ -32,8 +32,7 @@ Format checks are tested against Go 1.26, Go 1.27, and validator v10.30.4. Email
 
 - A slice or map of structs validates its elements only after `dive`. Without it, elements are checked for JSON shape only. Struct fields and pointers to structs are always validated.
 - The exported schema of a named slice, array, or map type validates every struct its elements reach, as `StructValidator` does for a procedure input. A struct field of that type still validates its elements only after `dive`.
-- Integer map keys must fit the Go key type. `"01"`, `"+1"`, and `"1"` name the same entry: keys are normalized to decimal before length, `unique`, key rules, and `dive` run. Parsed output uses the normalized keys and leaves the input unchanged.
-- An object holding two keys for one integer map entry, such as `"01"` and `"1"`, is rejected. Go keeps whichever comes last in the JSON text, and the object has lost that order.
+- Integer map keys must be written as JavaScript writes the integer and fit the Go key type. `"01"` and `"+1"` are rejected, as strict input rejects them, so no two keys name one entry.
 - Map keys of a named scalar type accept any value of that type. Declared constants neither require entries nor restrict keys.
 - `[]byte` fields are Base64 in JSON. Size rules count decoded bytes, and element rules validate those bytes.
 - `unique` works on comparable values, and `unique=Field` on struct elements.
