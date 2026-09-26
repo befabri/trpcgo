@@ -19,6 +19,7 @@ import (
 
 	"github.com/befabri/trpcgo"
 	"github.com/befabri/trpcgo/internal/codegen"
+	"github.com/befabri/trpcgo/internal/tstest"
 	"github.com/befabri/trpcgo/internal/typemap"
 	"github.com/befabri/trpcgo/testdata/typegraph"
 	"github.com/befabri/trpcgo/testdata/validationcontract"
@@ -131,8 +132,8 @@ const results = cases.map(test => {
 					}
 				}
 				writeTestSources(t, dir, map[string]string{"validate.ts": script})
-				// Check both independently: a compile failure should not hide a
-				// runtime exception or acceptance mismatch in the same module.
+				// Separate subtests, so a compile failure does not hide a runtime
+				// mismatch in the same module.
 				t.Run("compile", func(t *testing.T) {
 					assertTypeScriptCompiles(t, dir, "schemas.ts", "validate.ts")
 				})
@@ -264,12 +265,11 @@ func sameGoValue(a, b reflect.Value) bool {
 	}
 }
 
-// assertValidationBuildsNoSchemas checks that validating an input never builds
-// a schema: a check that tests a value against a schema binds it once. After a
-// first pass over the cases has built the lazily bound schemas, a second pass
-// through safeParse and decodeGoJSON, including malformed JSON, must call no
-// Zod factory. A copy of schemas.ts takes z from a proxy that counts the calls.
-// Only the runtime runs it, since the proxy is not a type namespace.
+// assertValidationBuildsNoSchemas checks that once a first pass over the cases
+// has bound the lazily built schemas, a second pass through safeParse and
+// decodeGoJSON, including malformed JSON, calls no Zod factory. It runs a copy
+// of schemas.ts whose z is a counting proxy, without type-checking it, since
+// the proxy is not a type namespace.
 func assertValidationBuildsNoSchemas(t *testing.T, dir string, mini bool, cases []byte) {
 	t.Helper()
 	source, err := os.ReadFile(filepath.Join(dir, "schemas.ts"))
@@ -328,8 +328,8 @@ if (calls.size > 0) throw new Error('validation built schemas: ' + JSON.stringif
 	runTypeScript(t, dir, "construction.ts")
 }
 
-// validationContractTypes type-checks the fixture declarations alone. The
-// *_cases.go files import the router and stay out of the static mapper's view.
+// validationContractTypes type-checks the fixture declarations without the
+// *_cases.go files, which import the router.
 func validationContractTypes(t *testing.T) *types.Package {
 	t.Helper()
 	paths, err := filepath.Glob("testdata/validationcontract/*_types.go")
@@ -483,9 +483,8 @@ func mapperName(static bool) string {
 	return "reflection"
 }
 
-// typeScriptCompiler keeps compiler checks independent of the example app's
-// compiler version. TRPCGO_TSC can point at another compiler, including a build
-// from .reference/typescript-go, without changing either package's dependencies.
+// typeScriptCompiler returns the compiler TRPCGO_TSC names, such as a build
+// from .reference/typescript-go, or else the one locked in testdata/zodruntime.
 func typeScriptCompiler(t *testing.T) string {
 	t.Helper()
 	compiler := os.Getenv("TRPCGO_TSC")
@@ -505,24 +504,25 @@ func typeScriptCompiler(t *testing.T) string {
 	return path
 }
 
+// assertTypeScriptCompiles type-checks files in strict mode. Generated files
+// must also declare nothing they leave unused; see [tstest.Errors].
 func assertTypeScriptCompiles(t *testing.T, dir string, files ...string) {
 	t.Helper()
 	args := append([]string{
 		"--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022",
 		"--allowImportingTsExtensions",
 		"--module", "ES2022", "--moduleResolution", "bundler",
-	}, files...)
-	cmd := exec.CommandContext(t.Context(), typeScriptCompiler(t), args...)
+	}, tstest.UnusedFlags...)
+	cmd := exec.CommandContext(t.Context(), typeScriptCompiler(t), append(args, files...)...)
 	cmd.Dir = dir
-	if output, err := cmd.CombinedOutput(); err != nil {
+	if output, err := cmd.CombinedOutput(); err != nil && len(tstest.Errors(output, dir)) > 0 {
 		t.Fatalf("generated TypeScript does not compile: %v\n%s", err, output)
 	}
 }
 
-// zodRuntime locates the one locked Node tree that every generated-code
-// contract resolves against: zod, tsx, the TypeScript compiler, and the tRPC
-// packages the generated router imports. The example app's dependencies never
-// take part in library tests.
+// zodRuntime returns the locked node_modules directory every generated-code
+// contract resolves against, and the tsx binary in it. The example app's
+// dependencies never take part in library tests.
 func zodRuntime(t *testing.T) (modules, tsx string) {
 	t.Helper()
 	modules, err := filepath.Abs("testdata/zodruntime/node_modules")

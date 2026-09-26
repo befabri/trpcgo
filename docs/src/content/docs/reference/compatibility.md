@@ -36,6 +36,8 @@ If your generated subscription types describe `TrackedEvent[T]` as `T`, regenera
 
 The CLI preserves generic declarations such as `Page<T>`. Reflection generates a separate concrete type for each instantiation.
 
+Generated files compile with or without `strict`, `noUnusedLocals`, and `noUnusedParameters`, so projects that enable them, such as Vite templates, need no exceptions for generated code. A Zod module declares only the helpers, checks, and types its schemas use. Zod itself recommends `strict`.
+
 If you use `GenerateTS` or `GenerateZod`, regenerate both files after upgrading and update imports of older generic type names. Use `RouterInputs` and `RouterOutputs` to refer to procedure types without importing the generated interfaces directly.
 
 ## Zod

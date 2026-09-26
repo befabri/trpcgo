@@ -36,8 +36,6 @@ func TestHoistZodRuntimeHelpers(t *testing.T) {
 		}
 	})
 	t.Run("exact expression only", func(t *testing.T) {
-		// A similar handwritten function must not be treated as our generated
-		// helper. Hoisting has no heuristic matching or JavaScript rewriting.
 		source := "(" + strings.Replace(goQuotedFloatDecoder, "return 0;", "return 1;", 1) + ")(input, 64)"
 		declarations, body := HoistZodRuntimeHelpers(source)
 		if declarations != "" || body != source {
@@ -46,8 +44,8 @@ func TestHoistZodRuntimeHelpers(t *testing.T) {
 	})
 }
 
-// Test the wire decoder against encoding/json, including exact float bits. A
-// schema acceptance test alone cannot detect a one-ULP error away from a bound.
+// The wire decoder agrees with encoding/json on exact float bits, since a
+// one-ULP error away from a bound passes every schema acceptance test.
 func TestQuotedFloatDecoderMatchesGo(t *testing.T) {
 	inputs := []string{
 		"", "null", "null\n", "NaN", "nan", "-NaN", "+NaN", "Inf", "+Inf", "-Inf", "-iNfiNitY", "-Inf\n",
@@ -156,5 +154,24 @@ func TestUniqueSelectsQuotedJSONNumberOnly(t *testing.T) {
 				t.Fatalf("selected = %+v, want the quoted Amount field", selected)
 			}
 		})
+	}
+}
+
+// A parameter its body never reads keeps its position under an underscore,
+// which noUnusedParameters accepts.
+func TestZodParameters(t *testing.T) {
+	for _, tc := range []struct {
+		params []string
+		body   string
+		want   string
+	}{
+		{[]string{"value: unknown", "previous: unknown"}, "value === null ? previous : value", "(value: unknown, previous: unknown)"},
+		{[]string{"item: unknown", "prior: unknown"}, `$goWire$A(item, ["prior"])`, "(item: unknown, _prior: unknown)"},
+		{[]string{"data"}, "true", "(_data)"},
+		{[]string{"element: unknown", "index: number"}, "index", "(_element: unknown, index: number)"},
+	} {
+		if got := ZodParameters(tc.params, tc.body); got != tc.want {
+			t.Errorf("ZodParameters(%v, %q) = %q, want %q", tc.params, tc.body, got, tc.want)
+		}
 	}
 }

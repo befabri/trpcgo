@@ -1,7 +1,6 @@
 package codegen
 
 import (
-	"bytes"
 	"strings"
 	"testing"
 
@@ -57,22 +56,6 @@ func TestRefinementMissingTargetDoesNotBindJSONNames(t *testing.T) {
 		if got := zodRefinementPredicate(ref, fields, newZodSchemaChecks()); got != want {
 			t.Errorf("missing target %s: got %q, want %q", op, got, want)
 		}
-	}
-}
-
-func TestRefinementHelpersIncludeNestedTimesOnce(t *testing.T) {
-	inner := &typemap.TypeDef{Fields: []typemap.Field{{Name: "a", GoKind: "time.Time"}, {Name: "b", GoKind: "time.Time"}},
-		Refinements: []typemap.Refinement{{Field: "a", OtherField: "b", Op: "==="}}}
-	defs := map[string]typemap.TypeDef{"Input": {Fields: []typemap.Field{{Name: "one", Inline: inner}, {Name: "many", Element: &typemap.ElementType{Inline: inner}}}}}
-	var output bytes.Buffer
-	writeZodRefinementHelpers(newErrWriter(&output), defs, map[string]bool{"Input": true})
-	if count := strings.Count(output.String(), "function $goTimeCompare("); count != 1 {
-		t.Fatalf("time helper defined %d times:\n%s", count, &output)
-	}
-	output.Reset()
-	writeZodRefinementHelpers(newErrWriter(&output), defs, nil)
-	if output.Len() != 0 {
-		t.Fatal("unreachable schemas should not emit runtime helpers")
 	}
 }
 

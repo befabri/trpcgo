@@ -6,11 +6,14 @@ import { z } from "zod";
 // points in string length checks, as validator counts runes. An older Zod
 // fails to type-check here.
 type $ZodOutdated = typeof z.core.version extends { major: 4; minor: 0 | 1 | 2 | 3 | 4 } ? "trpcgo: generated schemas need zod 4.5.4 or newer" : never;
+
 type $ZodSupported<Outdated extends never> = Outdated;
+
 export type $ZodVersionCheck = $ZodSupported<$ZodOutdated>;
 
 const $trpcgoIssue = (valid: (value: any) => boolean, issue: Record<string, unknown>) => z.superRefine((value: any, ctx) => { if (!valid(value)) ctx.addIssue({ ...issue, input: value } as z.core.$ZodRawIssue); });
 const $trpcgoValid = (schema: () => z.core.$ZodType) => { let built: z.core.$ZodType | undefined; const parse = (value: unknown) => { if (built === undefined) built = schema(); return z.safeParse(built, value); }; return Object.assign((value: unknown): boolean => parse(value).success, { issues: (value: unknown): readonly object[] => parse(value).error?.issues ?? [] }); };
+
 const $trpcgoEmail = (value: string): boolean => {
   const at = value.lastIndexOf("@");
   if (at <= 0) return false;
@@ -62,11 +65,10 @@ const $trpcgoEmail = (value: string): boolean => {
   }
   return Array.from(active).some((index) => machine[index]![0] === 4);
  };
-const $goFolds: ReadonlyMap<number, number> = /* @__PURE__ */ new Map();
 
+const $goFolds: ReadonlyMap<number, number> = /* @__PURE__ */ new Map();
 const $goCheck0 = /* @__PURE__ */ $trpcgoValid(() => z.string());
 const $goCheck1 = /* @__PURE__ */ $trpcgoValid(() => z.int());
-
 const $goJSONMetadataKey = /* @__PURE__ */ Symbol("trpcgo.go-json.entries");
 
 type $GoJSONEntries = readonly (readonly [string, unknown])[];
@@ -218,12 +220,15 @@ type $GoWire = (value: unknown, path: readonly PropertyKey[]) => $GoWireFailure 
 function $goWireIssues(failure: $GoWireFailure): z.core.$ZodRawIssue[] {
   return failure.issues.map((issue) => ({ ...issue, path: [...failure.path, ...((issue as { path?: PropertyKey[] }).path ?? [])] }) as z.core.$ZodRawIssue);
 }
+
 function $goWireValue(check: $GoCheck, value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined {
   return check(value) ? undefined : { path, issues: check.issues(value) };
 }
+
 function $goWireKind(expected: string, value: unknown, path: readonly PropertyKey[]): $GoWireFailure {
   return { path, issues: [{ code: "invalid_type", expected, input: value }] };
 }
+
 function $goWireObject(value: unknown, path: readonly PropertyKey[], fields: Record<string, $GoWire>): $GoWireFailure | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return $goWireKind("object", value, path);
   for (const [name, item] of $goJSONEntries(value) ?? Object.entries(value)) {
@@ -234,25 +239,7 @@ function $goWireObject(value: unknown, path: readonly PropertyKey[], fields: Rec
   }
   return undefined;
 }
-function $goWireMap(value: unknown, path: readonly PropertyKey[], key: $GoCheck | undefined, element: $GoWire): $GoWireFailure | undefined {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return $goWireKind("record", value, path);
-  for (const [name, item] of $goJSONEntries(value) ?? Object.entries(value)) {
-    if (key !== undefined && !key(name)) return { path: [...path, name], issues: [{ code: "invalid_key", origin: "record", issues: key.issues(name), input: name }] };
-    const failure = element(item, [...path, name]);
-    if (failure) return failure;
-  }
-  return undefined;
-}
-// encoding/json skips the elements beyond a fixed array's length.
-function $goWireArray(value: unknown, path: readonly PropertyKey[], length: number | undefined, element: $GoWire): $GoWireFailure | undefined {
-  if (!Array.isArray(value)) return $goWireKind("array", value, path);
-  const count = length === undefined ? value.length : Math.min(length, value.length);
-  for (let index = 0; index < count; index++) {
-    const failure = element(value[index], [...path, index]);
-    if (failure) return failure;
-  }
-  return undefined;
-}
+
 function $goWire$Email(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return (value == null ? undefined : $goWireValue($goCheck0, value, path)); }
 function $goWire$Role(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return (value == null ? undefined : $goWireValue($goCheck0, value, path)); }
 function $goWire$CreateUserInput(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return value == null ? undefined : $goWireObject(value, path, {["name"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path)), ["email"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path)), ["role"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path)), ["bio"]: (item: unknown, path: readonly PropertyKey[]) => (item == null ? undefined : $goWireValue($goCheck0, item, path))}); }
@@ -283,20 +270,6 @@ function $goFoldName(name: string): string {
   return folded;
 }
 
-// A fixed-array element decodes into its Go zero value, so an element object
-// is merged onto that value before its schema validates it.
-function $goDecodeStruct<S extends z.core.$ZodType>(schema: S, wire: $GoWire, decode: (value: unknown) => unknown) {
-  return z.pipe(z.transform<z.core.input<S>, unknown>((input, ctx) => {
-    if (input === null || typeof input !== "object") return input;
-    const failure = wire(input, []);
-    if (failure) {
-      ctx.issues.push(...$goWireIssues(failure));
-      return input;
-    }
-    return decode(input);
-  }), schema);
-}
-
 function $goMergeObject(raw: unknown, previous: unknown, fields: readonly (readonly [string, $GoJSONDecoder])[]): unknown {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
   const entries = $goJSONEntries(raw);
@@ -314,52 +287,14 @@ function $goMergeObject(raw: unknown, previous: unknown, fields: readonly (reado
   return entries ? $goJSONObject(Array.from(values)) : Object.fromEntries(values);
 }
 
-// Go decodes every map entry into a fresh zero value, so an entry never merges
-// with an earlier entry for the same key, but its own value still decodes.
-function $goMergeMap(raw: unknown, previous: unknown, decode?: (value: unknown) => unknown): unknown {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return raw;
-  const source = $goJSONEntries(raw);
-  if (!source) return raw;
-  const entries = decode === undefined ? source : source.map(([name, value]) => [name, decode(value)] as const);
-  if (previous === null || typeof previous !== "object" || Array.isArray(previous)) return $goJSONObject(entries);
-  const prior = $goJSONEntries(previous);
-  if (prior) return $goJSONObject([...prior, ...entries]);
-  // Stale or ordinary objects cannot grant trustworthy alias ordering to a
-  // combined map. Keep it ordinary so the map schema retains its ambiguity policy.
-  const merged: { [key: string]: unknown } = {};
-  for (const [name, value] of [...Object.entries(previous), ...entries]) {
-    Object.defineProperty(merged, name, { value, enumerable: true, writable: true, configurable: true });
-  }
-  return merged;
-}
-
-// encoding/json reuses a slice's element storage while resetting its length.
-// Keep truncated elements privately until a later occurrence grows the slice;
-// an explicit empty array creates new zero-capacity storage in Go.
-const $goArrayStorage = /* @__PURE__ */ new WeakMap<unknown[], unknown[]>();
-function $goMergeArray(raw: unknown, previous: unknown, decode: $GoJSONDecoder): unknown {
-  if (!Array.isArray(raw)) return raw;
-  if (raw.length === 0) return [];
-  const prior = Array.isArray(previous) ? ($goArrayStorage.get(previous) ?? previous) : [];
-  const storage = prior.slice();
-  const result = raw.map((item, index) => {
-    const value = decode(item, prior[index]);
-    storage[index] = value;
-    return value;
-  });
-  $goArrayStorage.set(result, storage);
-  return result;
-}
-
 function $goMerge$Email(value: unknown, previous: unknown): unknown { return (value === null && previous !== undefined ? previous : value); }
 function $goMerge$Role(value: unknown, previous: unknown): unknown { return value === null && previous !== undefined ? previous : value; }
-function $goMerge$CreateUserInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["name", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)], ["email", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : $goMerge$Email(item, prior))], ["role", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : $goMerge$Role(item, prior))], ["bio", (item: unknown, prior: unknown) => (item === null ? item : item)]]); }
+function $goMerge$CreateUserInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["name", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)], ["email", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : $goMerge$Email(item, prior))], ["role", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : $goMerge$Role(item, prior))], ["bio", (item: unknown, _prior: unknown) => (item === null ? item : item)]]); }
 function $goMerge$DeleteUserInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["id", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)]]); }
 function $goMerge$GetUserInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["id", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)]]); }
 function $goMerge$ListUsersInput(value: unknown, previous: unknown): unknown { return $goMergeObject(value, previous, [["page", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)], ["perPage", (item: unknown, prior: unknown) => (item === null && prior !== undefined ? prior : item)]]); }
 
 export const EmailSchema = z.string().meta({ id: "Email" });
-
 export const RoleSchema = z.string().meta({ id: "Role" });
 
 export const CreateUserInputSchema = z.strictObject({
@@ -394,6 +329,7 @@ const $goJSONDecoders = /* @__PURE__ */ new Map<unknown, readonly [$GoWire, $GoJ
 // Raw JSON that never reaches the schema fails through this one, which
 // reports the issues found while decoding it. It is built on first use.
 let $goJSONFailureSchema: z.core.$ZodType | undefined;
+
 function $goJSONFailure(failure: $GoWireFailure) {
   if ($goJSONFailureSchema === undefined) {
     $goJSONFailureSchema = z.custom<$GoWireFailure>().check(z.superRefine((failure: $GoWireFailure, ctx) => {

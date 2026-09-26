@@ -8,13 +8,19 @@ import (
 	"github.com/befabri/trpcgo/internal/gojson"
 )
 
-// HoistZodRuntimeHelpers extracts generated runtime helpers from a complete
-// schema body. Scalar expressions stay self-contained for standalone callers;
-// the file emitter can share their implementations without parsing JavaScript.
-// Only the exact generated function expression is replaced, and the reserved
-// '$' prefix cannot collide with names originating from Go identifiers.
+// HoistZodRuntimeHelpers is HoistZodRuntimeHelperStatements for one source
+// text: it returns the helper declarations and the rewritten source.
 func HoistZodRuntimeHelpers(source string) (declarations, body string) {
-	body = source
+	statements := []string{source}
+	return strings.Join(HoistZodRuntimeHelperStatements(statements), ""), statements[0]
+}
+
+// HoistZodRuntimeHelperStatements replaces each runtime helper expression in
+// statements with the helper's name and returns one declaration for each
+// helper the statements use. Generated expressions inline their helpers so
+// they stand alone; hoisting matches each helper's exact text, so it needs no
+// JavaScript parser.
+func HoistZodRuntimeHelperStatements(statements []string) (declarations []string) {
 	for _, helper := range []struct{ name, expression string }{
 		{"$trpcgoIssue", goIssueCheck},
 		{"$trpcgoValid", goSchemaCheck},
@@ -29,14 +35,37 @@ func HoistZodRuntimeHelpers(source string) (declarations, body string) {
 		{"$trpcgoUnicodeUpperChanges", goUnicodeUpperChanges},
 	} {
 		expression := "(" + helper.expression + ")"
-		if !strings.Contains(body, expression) && !strings.Contains(declarations, expression) {
-			continue
+		used := false
+		for _, texts := range [][]string{statements, declarations} {
+			for i, text := range texts {
+				if strings.Contains(text, expression) {
+					texts[i] = strings.ReplaceAll(text, expression, helper.name)
+					used = true
+				}
+			}
 		}
-		body = strings.ReplaceAll(body, expression, helper.name)
-		declarations = strings.ReplaceAll(declarations, expression, helper.name)
-		declarations += "const " + helper.name + " = " + helper.expression + ";\n"
+		if used {
+			declarations = append(declarations, "const "+helper.name+" = "+helper.expression+";\n")
+		}
 	}
-	return declarations, body
+	return declarations
+}
+
+// ZodParameters renders a parameter list for a generated function whose body
+// is body. Each parameter is a name with an optional type annotation; one the
+// body never uses takes a leading underscore, which exempts it from
+// TypeScript's noUnusedParameters while keeping every position.
+func ZodParameters(params []string, body string) string {
+	used := TypeScriptIdentifiers(body)
+	rendered := make([]string, len(params))
+	for i, param := range params {
+		name, _, _ := strings.Cut(param, ":")
+		if !used[strings.TrimSpace(name)] {
+			param = "_" + param
+		}
+		rendered[i] = param
+	}
+	return "(" + strings.Join(rendered, ", ") + ")"
 }
 
 // ZodGoStringValue evaluates a JavaScript string as encoding/json decodes it in
@@ -107,7 +136,7 @@ func ZodQuotedNumberValue(value string) string {
 // ZodQuotedFloatValue evaluates the payload of a json:",string" floating-point
 // field and throws on a payload encoding/json rejects, including one that
 // overflows. The scalar null spelling decodes to zero; callers handle pointer
-// null presence separately. The same decoder serves scalar and field rules.
+// null presence separately.
 func ZodQuotedFloatValue(value, goKind string) string {
 	bits := "64"
 	if goKind == "float32" {
@@ -127,9 +156,10 @@ func goQuotedFloatPrefix() string {
 	return `if (/^nan$(?![\s\S])/i.test(input)) return NaN;`
 }
 
-// Decimal and hexadecimal significands are parsed exactly. Rounding the exact
-// rational once to the destination format avoids float32 double rounding and
-// hexadecimal overflow/underflow introduced by intermediate JS numbers.
+// goQuotedFloatDecoder parses decimal and hexadecimal significands exactly and
+// rounds the rational once to the destination format, which avoids float32
+// double rounding and the hexadecimal overflow and underflow of intermediate
+// JS numbers.
 var goQuotedFloatDecoder = `(input: string, bits: 32 | 64): number => {
   if (input === "null") return 0;
   ` + goQuotedFloatPrefix() + `
@@ -181,9 +211,9 @@ var goQuotedFloatDecoder = `(input: string, bits: 32 | 64): number => {
   return negative ? -result : result;
 }`
 
-// ValidateZodFieldRules checks restrictions that require preserved field
-// metadata rather than just its top-level Go kind. Callers add their complete
-// field/key/element path when reporting the error.
+// ValidateZodFieldRules checks the rules of f that depend on its element
+// metadata as well as its Go kind. The error does not name the field; callers
+// add its field, key or element path.
 func ValidateZodFieldRules(f Field) error { return validateZodTypedRules(f, f.Validate) }
 
 func validateZodTypedRules(f Field, rules []ValidateRule) error {
@@ -272,12 +302,14 @@ func zodUniquePredicate(f Field, param, value string) (string, bool) {
 	} else {
 		key = zodEqualityKey(d, "element", "index", false)
 	}
-	return "new Set(" + values + ".map((element: unknown, index: number) => JSON.stringify(" + key + "))).size === " + values + ".length", true
+	return "new Set(" + values + ".map(" + ZodParameters([]string{"element: unknown", "index: number"}, key) + " => JSON.stringify(" + key + "))).size === " + values + ".length", true
 }
 
-// Structural keys contain only Go comparable fields. Normalization happens in
-// the comparison, preserving the wire values returned by the schema. A NaN in
-// any position makes a Go value unequal to every other value, including itself.
+// zodEqualityKey returns an expression for the key under which Go compares
+// value, built from its comparable fields. Values are normalized only in the
+// key, so the schema still returns the wire values. A NaN anywhere makes the
+// key unique to index, as a Go value holding NaN equals nothing, itself
+// included.
 func zodEqualityKey(d *GoEqualityType, value, index string, quoted bool) string {
 	input := "value"
 	if quoted {

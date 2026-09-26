@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -25,12 +26,12 @@ const (
 	zodUnvalidatedPrefix = "$goUnvalidated$"
 )
 
-// writeZodJSONHelpers preserves the information JSON.parse discards when
-// multiple JSON property names decode to the same Go field or map key. The
-// metadata symbol is private to the module, so only decodeGoJSON can attach
-// source order; an ordinary object can never claim it.
-func writeZodJSONHelpers(ew *errWriter) {
-	ew.println(`const $goJSONMetadataKey = /* @__PURE__ */ Symbol("trpcgo.go-json.entries");
+// writeZodJSONHelpers declares the helpers that keep the source order
+// JSON.parse discards when several property names decode to the same Go field
+// or map key. The metadata symbol is private to the module, so only
+// decodeGoJSON can attach that order.
+func writeZodJSONHelpers(m *zodModule) {
+	m.addSource(`const $goJSONMetadataKey = /* @__PURE__ */ Symbol("trpcgo.go-json.entries");
 
 type $GoJSONEntries = readonly (readonly [string, unknown])[];
 
@@ -175,11 +176,13 @@ function $goParseJSON(raw: string): unknown {
 }
 
 // writeZodJSONDecoder exports decodeGoJSON, which validates raw JSON as Go's
-// encoding/json decodes it. Schemas stay plain objects: repeated fields and
-// case-insensitive names exist only in raw JSON text, so decoding them is a
-// separate step from validating a JavaScript value.
-func writeZodJSONDecoder(ew *errWriter, order []string, defs map[string]typemap.TypeDef) {
+// encoding/json decodes it. Repeated fields and case-insensitive names exist
+// only in raw JSON text, so decoding them is a separate step and the schemas
+// stay plain objects.
+func writeZodJSONDecoder(m *zodModule, order []string, defs map[string]typemap.TypeDef) {
 	var schemas []string
+	var source strings.Builder
+	ew := newErrWriter(&source)
 	ew.println("const $goJSONDecoders = /* @__PURE__ */ new Map<unknown, readonly [$GoWire, $GoJSONDecoder]>([")
 	for _, name := range order {
 		if _, ok := defs[name]; ok {
@@ -230,22 +233,24 @@ function $goJSONFailure(failure: $GoWireFailure) {
   const failure = decoder[0](value, []);
   return failure === undefined ? result : $goJSONFailure(failure) as ReturnType<typeof z.safeParse<S>>;
 }`)
+	m.addSource(source.String())
 }
 
-// Integer aliases can overwrite a value before validator runs. Keep decoding
-// checks separate from validation: an overwritten min violation is harmless,
-// but an overwritten JSON type/range error still makes encoding/json fail.
-// Named checks are functions so recursive Go types require no initialization
-// ordering or recursive schema inference. These checks never change values.
+// writeZodWireChecks declares, for each type, a check of what encoding/json
+// rejects, kept apart from validation: a value overwritten before validator
+// runs is never validated, yet a type or range error in it still fails
+// decoding. The checks are functions, so recursive types need neither
+// initialization order nor recursive schema inference, and they never change
+// a value.
 //
 // A check returns the first value encoding/json would reject, with the issues
 // Zod reports for it and its path in the raw input, or undefined.
-func writeZodWireChecks(ew *errWriter, order []string, defs map[string]typemap.TypeDef, style typemap.ZodStyle, checks *zodSchemaChecks, allowUnknown bool) {
+func writeZodWireChecks(m *zodModule, order []string, defs map[string]typemap.TypeDef, style typemap.ZodStyle, checks *zodSchemaChecks, allowUnknown bool) {
 	unknownField := `return { path, issues: [{ code: "unrecognized_keys", keys: [name], input: value }] };`
 	if allowUnknown {
 		unknownField = "continue;"
 	}
-	ew.println(strings.ReplaceAll(`type $GoCheck = ((value: unknown) => boolean) & { issues(value: unknown): readonly object[] };
+	m.addSource(strings.ReplaceAll(`type $GoCheck = ((value: unknown) => boolean) & { issues(value: unknown): readonly object[] };
 type $GoWireFailure = { path: readonly PropertyKey[]; issues: readonly object[] };
 type $GoWire = (value: unknown, path: readonly PropertyKey[]) => $GoWireFailure | undefined;
 
@@ -310,9 +315,8 @@ function $goWireArray(value: unknown, path: readonly PropertyKey[], length: numb
 		default:
 			check = "undefined"
 		}
-		ew.printf("function %s(value: unknown, path: readonly PropertyKey[]): $GoWireFailure | undefined { return %s; }\n", zodWirePrefix+name, check)
+		m.add(fmt.Sprintf("function %s%s: $GoWireFailure | undefined { return %s; }", zodWirePrefix+name, typemap.ZodParameters([]string{"value: unknown", "path: readonly PropertyKey[]"}, check), check))
 	}
-	ew.println("")
 }
 
 // zodWireCheck returns an expression that checks value at path the way
@@ -387,11 +391,12 @@ func zodWireValue(schema, value, path string, checks *zodSchemaChecks) string {
 	return "$goWireValue(" + checks.check(schema) + ", " + value + ", " + path + ")"
 }
 
-// writeZodMergeHelpers decodes repeated struct fields before object schemas
-// discard their source history. Go merges struct/map fields but creates fresh
-// values for map entries, so object merging and map-entry merging are separate.
-func writeZodMergeHelpers(ew *errWriter, order []string, defs map[string]typemap.TypeDef, style typemap.ZodStyle) {
-	ew.println(`type $GoJSONDecoder = (value: unknown, previous: unknown) => unknown;
+// writeZodMergeHelpers declares the decoders that apply repeated fields in
+// source order before object schemas discard it. Go merges into an existing
+// struct or map field but decodes each map entry into a fresh value, so
+// objects and map entries merge separately.
+func writeZodMergeHelpers(m *zodModule, order []string, defs map[string]typemap.TypeDef, style typemap.ZodStyle) {
+	m.addSource(`type $GoJSONDecoder = (value: unknown, previous: unknown) => unknown;
 
 function $goJSONFieldName(name: string, names: readonly string[]): string | undefined {
   if (names.includes(name)) return name;
@@ -500,9 +505,8 @@ function $goMergeArray(raw: unknown, previous: unknown, decode: $GoJSONDecoder):
 		default:
 			expression = "value === null && previous !== undefined ? previous : value"
 		}
-		ew.printf("function %s(value: unknown, previous: unknown): unknown { return %s; }\n", zodMergePrefix+name, expression)
+		m.add(fmt.Sprintf("function %s%s: unknown { return %s; }", zodMergePrefix+name, typemap.ZodParameters([]string{"value: unknown", "previous: unknown"}, expression), expression))
 	}
-	ew.println("")
 }
 
 func zodMergeObjectExpression(def typemap.TypeDef, value, previous string) string {
@@ -512,7 +516,7 @@ func zodMergeObjectExpression(def typemap.TypeDef, value, previous string) strin
 		if !field.ZodOmit {
 			decode = zodMergePredicate(field, "item", "prior")
 		}
-		fields = append(fields, "["+typemap.ZodStringLiteral(field.Name)+", (item: unknown, prior: unknown) => "+decode+"]")
+		fields = append(fields, "["+typemap.ZodStringLiteral(field.Name)+", "+typemap.ZodParameters([]string{"item: unknown", "prior: unknown"}, decode)+" => "+decode+"]")
 	}
 	return "$goMergeObject(" + value + ", " + previous + ", [" + strings.Join(fields, ", ") + "])"
 }
@@ -528,9 +532,11 @@ func zodMergePredicate(field typemap.Field, value, previous string) string {
 	default:
 		if element, ok := strings.CutSuffix(ts, "[]"); ok {
 			child := zodElementField(unwrapZodParentheses(element), field.Element)
-			expression = "$goMergeArray(" + value + ", " + previous + ", (item, prior) => " + zodMergePredicate(child, "item", "prior") + ")"
+			merge := zodMergePredicate(child, "item", "prior")
+			decode := typemap.ZodParameters([]string{"item", "prior"}, merge) + " => " + merge
+			expression = "$goMergeArray(" + value + ", " + previous + ", " + decode + ")"
 			if field.ArrayLen != nil {
-				expression = "$goMergeFixedArray(" + value + ", " + previous + ", " + strconv.FormatInt(*field.ArrayLen, 10) + ", () => " + zodZeroValue(child) + ", (item, prior) => " + zodMergePredicate(child, "item", "prior") + ")"
+				expression = "$goMergeFixedArray(" + value + ", " + previous + ", " + strconv.FormatInt(*field.ArrayLen, 10) + ", () => " + zodZeroValue(child) + ", " + decode + ")"
 			}
 		} else if _, element, record := zodRecordTypes(ts); record {
 			expression = "$goMergeMap(" + value + ", " + previous + ")"
@@ -549,8 +555,8 @@ func zodMergePredicate(field typemap.Field, value, previous string) string {
 	if previous == "undefined" {
 		return expression
 	}
-	// JSON null resets pointers, maps, slices and interface values. It leaves
-	// an existing scalar/struct unchanged. Quoted null follows the same rule.
+	// JSON null, quoted null included, resets pointers, maps, slices and
+	// interfaces but leaves an existing scalar or struct unchanged.
 	reset := field.IsPointer || field.GoKind == "map" || field.GoKind == "slice" || field.GoKind == "[]byte" || field.GoKind == "unknown" || field.GoKind == "json.RawMessage" || ts == "unknown"
 	null := value + " === null"
 	if field.JSONString && typemap.ZodQuotedNull(field.GoKind) {
@@ -562,36 +568,8 @@ func zodMergePredicate(field typemap.Field, value, previous string) string {
 	return "(" + null + " && " + previous + " !== undefined ? " + previous + " : " + expression + ")"
 }
 
-func zodNeedsIntegerMaps(defs map[string]typemap.TypeDef, reachable map[string]bool) bool {
-	var fieldHasMap func(typemap.Field) bool
-	var defHasMap func(typemap.TypeDef) bool
-	fieldHasMap = func(f typemap.Field) bool {
-		if f.ZodOmit {
-			return false
-		}
-		if key, _, ok := zodRecordTypes(zodFieldType(f)); ok && (key == "number" || f.Key != nil && zodIntegerKind(f.Key.GoKind)) {
-			return true
-		}
-		return f.Inline != nil && defHasMap(*f.Inline) || f.Element != nil && fieldHasMap(zodElementField("", f.Element))
-	}
-	defHasMap = func(d typemap.TypeDef) bool {
-		for _, f := range d.Fields {
-			if fieldHasMap(f) {
-				return true
-			}
-		}
-		return d.Underlying != nil && fieldHasMap(*d.Underlying) || fieldHasMap(typemap.Field{Type: d.AliasOf})
-	}
-	for name := range reachable {
-		if defHasMap(defs[name]) {
-			return true
-		}
-	}
-	return false
-}
-
-func writeZodIntegerMapHelpers(ew *errWriter) {
-	ew.println(`// Go map keys are decoded before validator sees the map. JSON.parse alone
+func writeZodIntegerMapHelpers(m *zodModule) {
+	m.addSource(`// Go map keys are decoded before validator sees the map. JSON.parse alone
 // discards source ordering, so aliases in ordinary objects are ambiguous.
 function $goIntegerMap<S extends z.core.$ZodType>(schema: S, key: z.core.$ZodType, wireValue: $GoWire) {
   // Keep the public input type; the normalized object still needs schema
@@ -624,13 +602,12 @@ function $goIntegerMap<S extends z.core.$ZodType>(schema: S, key: z.core.$ZodTyp
     return result;
   }), schema);
 }`)
-	ew.println("")
 }
 
-// zodGoFolds declares $goFolds, mapping each non-ASCII rune in a field name
-// rune's case orbit to the orbit's smallest rune, as Go folds it. The Kelvin
-// sign and long s are folded inline, so ASCII names declare an empty map in
-// every Unicode version.
+// zodGoFolds returns the declaration of $goFolds, mapping each non-ASCII rune
+// in a field name rune's case orbit to the orbit's smallest rune, as Go folds
+// it. The Kelvin sign and long s are folded inline, so ASCII names declare an
+// empty map in every Unicode version.
 func zodGoFolds(runes map[rune]bool) string {
 	folds := map[rune]rune{}
 	for r := range runes {
@@ -649,12 +626,12 @@ func zodGoFolds(runes map[rune]bool) string {
 		}
 	}
 	if len(folds) == 0 {
-		return "const $goFolds: ReadonlyMap<number, number> = /* @__PURE__ */ new Map();\n\n"
+		return "const $goFolds: ReadonlyMap<number, number> = /* @__PURE__ */ new Map();"
 	}
 	entries := make([]string, 0, len(folds))
 	for _, member := range slices.Sorted(maps.Keys(folds)) {
 		entries = append(entries, "["+strconv.Itoa(int(member))+", "+strconv.Itoa(int(folds[member]))+"]")
 	}
 	return "// Go Unicode " + unicode.Version + " case folding for this module's field names.\n" +
-		"const $goFolds: ReadonlyMap<number, number> = /* @__PURE__ */ new Map([" + strings.Join(entries, ", ") + "]);\n\n"
+		"const $goFolds: ReadonlyMap<number, number> = /* @__PURE__ */ new Map([" + strings.Join(entries, ", ") + "]);"
 }

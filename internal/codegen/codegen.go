@@ -339,9 +339,9 @@ func typeParameters(def typemap.TypeDef, body string) string {
 // usedTypeParameters reports which of def's type parameters its declaration
 // refers to, in body or in a parameter's constraint.
 func usedTypeParameters(def typemap.TypeDef, body string) []bool {
-	identifiers := typeScriptIdentifiers(body)
+	identifiers := typemap.TypeScriptIdentifiers(body)
 	for _, bound := range def.TypeParamBounds {
-		maps.Copy(identifiers, typeScriptIdentifiers(bound))
+		maps.Copy(identifiers, typemap.TypeScriptIdentifiers(bound))
 	}
 	used := make([]bool, len(def.TypeParams))
 	for i, name := range def.TypeParams {

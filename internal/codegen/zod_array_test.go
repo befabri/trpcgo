@@ -22,15 +22,16 @@ func TestArrayOmissionPreservesWireChecksAndWidensLiterals(t *testing.T) {
 				imported = "zod/mini"
 			}
 			fmt.Fprintf(&out, "import * as z from %q;\n", imported)
-			ew := newErrWriter(&out)
+			var helpers zodModule
 			checks := newZodSchemaChecks()
-			writeZodJSONHelpers(ew)
-			writeZodMergeHelpers(ew, nil, nil, style)
-			writeZodWireChecks(ew, nil, nil, style, checks, false)
-			writeZodArrayRuleHelpers(ew, nil, nil)
+			writeZodJSONHelpers(&helpers)
+			writeZodMergeHelpers(&helpers, nil, nil, style)
+			writeZodWireChecks(&helpers, nil, nil, style, checks, false)
+			writeZodArrayRuleHelpers(&helpers, nil, nil)
+			out.WriteString(allStatements(&helpers))
 			schema := applyZodArrayRules("z.array(z.literal(1))", field, style, checks, "z.array(z.int())")
-			helpers, body := typemap.HoistZodRuntimeHelpers(checks.declarations() + "const schema = " + schema + ";\n")
-			out.WriteString(helpers + body)
+			runtime, body := typemap.HoistZodRuntimeHelpers(strings.Join(checks.declarations(), "\n") + "\nconst schema = " + schema + ";\n")
+			out.WriteString(runtime + body)
 			out.WriteString(`const zero: number[] = schema.parse([0, 0]);
 if(zero.length !== 2) throw new Error('zero output lost');
 schema.parse([1,1]);

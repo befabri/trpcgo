@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -86,7 +87,7 @@ func zodPassthroughTypes(defs map[string]typemap.TypeDef, reachable map[string]b
 	return passthrough
 }
 
-func writeZodShapeTypes(ew *errWriter, plan EmitPlan, defs map[string]typemap.TypeDef, variants zodVariants) {
+func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.TypeDef, variants zodVariants) {
 	roots := make(map[string]bool)
 	for name := range plan.Cycles {
 		roots[name] = true
@@ -172,13 +173,14 @@ func writeZodShapeTypes(ew *errWriter, plan EmitPlan, defs map[string]typemap.Ty
 					shape = shapeType(zodArrayShapeFieldType(*def.Underlying, context, wireOnly, variants))
 				}
 			}
-			ew.printf("type $%s = %s;\n\n", mode.prefix+name, shape)
+			m.add(fmt.Sprintf("type $%s = %s;", mode.prefix+name, shape))
 		}
 	}
 }
 
-// zodShapeFieldType reconstructs only the schema type, using retained metadata
-// for anonymous objects so omissions and overrides agree with runtime schemas.
+// zodShapeFieldType returns f's schema type, rebuilt from retained metadata
+// for anonymous objects so omissions and overrides agree with the runtime
+// schemas.
 func zodShapeFieldType(f typemap.Field) string {
 	return zodMetadataType(zodFieldType(f), f.Inline, f.Element, f.Key, zodShapeField)
 }

@@ -12,10 +12,11 @@ import (
 	"github.com/befabri/trpcgo/zodconfig"
 )
 
-// specializeZodDefinitions uses the mapper's concrete Go type metadata rather
-// than guessing type kinds from TypeScript substitutions. It leaves the generic
-// declarations used by WriteAppRouter untouched. roots names the definitions
-// that get a schema without being a procedure input.
+// specializeZodDefinitions adds the concrete definition of each generic
+// instantiation to defs, from the mapper's Go type metadata, and points procs
+// and defs at it. The generic declarations WriteAppRouter uses are left
+// unchanged. roots names the definitions that get a schema without being a
+// procedure input.
 func specializeZodDefinitions(procs []ProcEntry, defs []typemap.TypeDef, roots []string) ([]ProcEntry, []typemap.TypeDef, error) {
 	instances := make(map[string]string)
 	ambiguous := make(map[string]bool)
@@ -107,9 +108,9 @@ func specializeZodDefinitions(procs []ProcEntry, defs []typemap.TypeDef, roots [
 	return procs, expanded, nil
 }
 
-// Unresolved public expressions are an error only when their definitions are
-// used by an input or root schema. Unrelated output types must not block
-// generation.
+// validateZodSpecializationIdentity rejects an ambiguous generic expression
+// that an input or root schema reaches; one only an output reaches does not
+// block generation.
 func validateZodSpecializationIdentity(procs []ProcEntry, defs []typemap.TypeDef, rootNames []string, ambiguous map[string]bool) error {
 	if len(ambiguous) == 0 {
 		return nil
@@ -209,7 +210,7 @@ func expandZodInheritance(defs map[string]typemap.TypeDef, reachable map[string]
 			}
 			if base, ok := defs[stripGenericArgs(baseName)]; !ok || base.Kind != typemap.TypeDefInterface {
 				// A base mapped to a scalar such as time.Time has no object
-				// shape; degrade to unknown rather than fail the whole module.
+				// shape, so the type degrades to unknown.
 				def.Kind, def.AliasOf = typemap.TypeDefAlias, "unknown"
 				def.Fields, def.Refinements, def.Extends = nil, nil, nil
 				expanded[name] = def
@@ -433,8 +434,9 @@ func validateZodConfiguredRules(f typemap.Field, strict bool) error {
 	return check(f.Validate)
 }
 
-// Resolve explicit struct registrations before writing any output. Never let a
-// misspelled or ambiguous type silently lose an application validation rule.
+// resolveZodStructRules maps each configured struct rule to the one reachable
+// struct its key names. A key matching no struct or several fails, so a
+// misspelled or ambiguous type never silently drops a rule.
 func resolveZodStructRules(config zodconfig.Config, defs map[string]typemap.TypeDef, reachable map[string]bool) (map[string][]zodconfig.StructRule, error) {
 	result := make(map[string][]zodconfig.StructRule)
 	for _, key := range slices.Sorted(maps.Keys(config.StructRules)) {
@@ -465,13 +467,12 @@ func resolveZodStructRules(config zodconfig.Config, defs map[string]typemap.Type
 	return result, nil
 }
 
-// Explicit predicates must resolve their free identifiers in module scope.
-// Rendering one inside a generated callback can shadow an imported namespace
-// with locals such as value, data, check or result. Factories preserve the
-// original expression and its parse-time evaluation (including live imports),
-// while the existing caller still catches evaluation/invocation failures.
-func hoistZodCustomPredicates(order []string, defs map[string]typemap.TypeDef, structRules map[string][]zodconfig.StructRule) (map[string]typemap.TypeDef, map[string][]zodconfig.StructRule, string) {
-	var declarations strings.Builder
+// hoistZodCustomPredicates moves each configured predicate into a
+// module-scope factory, so a generated callback's locals, such as value, data,
+// check or result, never shadow an identifier the predicate uses. A factory
+// evaluates its expression when called, inside the caller's error handling.
+func hoistZodCustomPredicates(order []string, defs map[string]typemap.TypeDef, structRules map[string][]zodconfig.StructRule) (map[string]typemap.TypeDef, map[string][]zodconfig.StructRule, []string) {
+	var declarations []string
 	names := make(map[string]string)
 	bind := func(expression string) string {
 		if name, ok := names[expression]; ok {
@@ -479,7 +480,7 @@ func hoistZodCustomPredicates(order []string, defs map[string]typemap.TypeDef, s
 		}
 		name := "$goCustomPredicate" + strconv.Itoa(len(names))
 		names[expression] = name
-		declarations.WriteString("const " + name + ": () => (...args: any[]) => unknown = () => (" + expression + ");\n")
+		declarations = append(declarations, "const "+name+": () => (...args: any[]) => unknown = () => ("+expression+");")
 		return name + "()"
 	}
 	var rules func([]typemap.ValidateRule)
@@ -564,8 +565,5 @@ func hoistZodCustomPredicates(order []string, defs map[string]typemap.TypeDef, s
 			clonedStructRules[name] = values
 		}
 	}
-	if declarations.Len() > 0 {
-		declarations.WriteByte('\n')
-	}
-	return cloned, clonedStructRules, declarations.String()
+	return cloned, clonedStructRules, declarations
 }

@@ -3,6 +3,7 @@ package typemap
 import (
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -123,6 +124,27 @@ func TestTypeScriptNamesAreCurrent(t *testing.T) {
 	for _, name := range []string{"Record", "Partial", "Error", "class", "object"} {
 		if !reservedTypeNames[name] {
 			t.Errorf("%s is not reserved", name)
+		}
+	}
+}
+
+// Identifiers inside strings, comments and regular expressions are text, and
+// a slash after a value divides rather than starting a regular expression.
+func TestTypeScriptIdentifiers(t *testing.T) {
+	for source, want := range map[string][]string{
+		`a / b / c`:                          {"a", "b", "c"},
+		`n[0] / 2 + (m) / k`:                 {"k", "m", "n"},
+		`x = /["'\/]/.test(y); z`:            {"test", "x", "y", "z"},
+		`f(/[/"]/g, g)`:                      {"f", "g"},
+		`return /a"b/.exec(q) // c`:          {"exec", "q", "return"},
+		`"s \" t" + u['v'] + w`:              {"u", "w"},
+		`/* c */ d /** e */`:                 {"d"},
+		"`${v}` + w":                         {"$", "v", "w"},
+		`1e5 + h.i`:                          {"h", "i"},
+		`type A<_T> = { [key in K]: $B<T> }`: {"$B", "A", "K", "T", "_T", "in", "key", "type"},
+	} {
+		if got := slices.Sorted(maps.Keys(TypeScriptIdentifiers(source))); !slices.Equal(got, want) {
+			t.Errorf("%s: identifiers %v, want %v", source, got, want)
 		}
 	}
 }

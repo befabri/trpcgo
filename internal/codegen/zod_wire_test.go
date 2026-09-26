@@ -1,7 +1,6 @@
 package codegen
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -15,16 +14,16 @@ import (
 )
 
 func TestGoJSONHelpersRuntime(t *testing.T) {
-	var helper bytes.Buffer
-	writeZodJSONHelpers(newErrWriter(&helper))
-	// decodeGoJSON is the module's only raw JSON entry point; the parser it
-	// uses is private, so its output cannot bypass Go's decoding.
-	if strings.Contains(helper.String(), "export ") {
+	var module zodModule
+	writeZodJSONHelpers(&module)
+	helper := allStatements(&module)
+	// The parser stays private so decodeGoJSON is the only raw JSON entry point.
+	if strings.Contains(helper, "export ") {
 		t.Fatal("the JSON helpers must not export anything")
 	}
 	runJSONHelperProgram(t, map[string]string{
-		"main.ts":  helper.String() + goJSONRuntimeAssertions,
-		"other.ts": helper.String() + "export { $goParseJSON as parseFromOtherModule };\n",
+		"main.ts":  helper + goJSONRuntimeAssertions,
+		"other.ts": helper + "export { $goParseJSON as parseFromOtherModule };\n",
 	})
 }
 
@@ -191,30 +190,30 @@ equal($goParseJSON(brackets), JSON.parse(brackets), "brackets inside strings cou
 
 func TestGoJSONMergeRuntime(t *testing.T) {
 	for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
-		var source bytes.Buffer
-		ew := newErrWriter(&source)
+		var module zodModule
 		if style == typemap.ZodMini {
-			ew.println(`import * as z from "zod/mini";`)
+			module.add(`import * as z from "zod/mini";`)
 		} else {
-			ew.println(`import {z} from "zod";`)
+			module.add(`import {z} from "zod";`)
 		}
-		writeZodJSONHelpers(ew)
-		writeZodMergeHelpers(ew, nil, nil, style)
+		writeZodJSONHelpers(&module)
+		writeZodMergeHelpers(&module, nil, nil, style)
 		checks := newZodSchemaChecks()
-		writeZodWireChecks(ew, nil, nil, style, checks, false)
+		writeZodWireChecks(&module, nil, nil, style, checks, false)
 		// A module registers the names its objects match; these are the
 		// assertions' field names.
 		for _, name := range []string{"Σ", "ß"} {
 			checks.fieldName(name)
 		}
-		ew.print(checks.declarations())
-		ew.println(goJSONMergeAssertions)
-		runJSONHelperProgram(t, map[string]string{"main.ts": source.String()})
+		for _, declaration := range checks.declarations() {
+			module.add(declaration)
+		}
+		runJSONHelperProgram(t, map[string]string{"main.ts": allStatements(&module) + goJSONMergeAssertions})
 	}
 }
 
-// Check the field-name compatibility inputs against Go itself. The JS helper
-// assertions below exercise the same cases rather than duplicating a regex.
+// The field-name folding assertions in goJSONMergeAssertions rely on these
+// results.
 func TestGoJSONFieldNameOracle(t *testing.T) {
 	var result struct {
 		Kelvin int `json:"K"`

@@ -11,7 +11,7 @@ import (
 // zodRefinementPredicate returns the JavaScript predicate of a cross-field
 // refinement. Zod may run an object refinement after a field check has failed,
 // so a predicate whose operands can throw on a malformed wire string is
-// wrapped: it must report a validation issue, never escape safeParse.
+// wrapped to report an issue instead of escaping safeParse.
 func zodRefinementPredicate(ref typemap.Refinement, fields map[string]typemap.Field, checks *zodSchemaChecks) string {
 	predicate, throws := zodRefinementPredicateUnchecked(ref, fields, checks)
 	if throws {
@@ -44,7 +44,6 @@ func zodRefinementPredicateUnchecked(ref typemap.Refinement, fields map[string]t
 	}
 	left := zodRefinementOperand(ref.Field, field)
 	right := zodRefinementOperand(ref.OtherField, other)
-	// use embeds an operand's value and records whether it can throw.
 	throws := false
 	use := func(operand zodRefinementValue) string {
 		throws = throws || operand.throws
@@ -133,9 +132,9 @@ func zodRefinementMessage(ref typemap.Refinement) string {
 	return fmt.Sprintf("%s must be %s %s", ref.Field, ref.Op, ref.OtherField)
 }
 
-// Cross-field validators compare Go reflection kinds, not the corresponding
-// JavaScript types. In particular an int and an int64 are different kinds,
-// and a byte slice is a slice even though JSON represents it as base64.
+// zodComparisonKind returns the Go reflection kind a cross-field validator
+// compares for field: an int and an int64 differ, and a byte slice is a slice
+// although JSON carries it as base64.
 func zodComparisonKind(field typemap.Field) string {
 	kind := field.GoKind
 	if kind == "" {
@@ -265,8 +264,7 @@ func zodRefinementRawOperand(name string, field typemap.Field) string {
 			if field.JSONString {
 				zero = typemap.ZodStringLiteral(zero)
 			}
-			// A missing property decodes to Go's zero value. Use it for
-			// comparisons while preserving the original parsed wire value.
+			// A missing property decodes to Go's zero value.
 			value = "(" + value + " ?? " + zero + ")"
 		}
 	}
@@ -281,8 +279,9 @@ func zodIntegerKind(kind string) bool {
 	return false
 }
 
-// Omission only skips validators after it in the tag sequence. RuleIndex is
-// one based; the legacy flag remains useful for manually constructed TypeDefs.
+// zodRefinementSkip returns the test under which an omission tag before the
+// refinement's rule skips it, or "" when no tag does. RuleIndex is one-based;
+// without one, ValidateOmitempty also counts, as manually built TypeDefs set it.
 func zodRefinementSkip(ref typemap.Refinement, field typemap.Field, value string) string {
 	omitempty, omitzero, omitnil := field.ValidateOmitempty && ref.RuleIndex == 0, false, false
 	for i, rule := range field.Validate {
@@ -424,10 +423,9 @@ func zodHiddenTargetValue(hidden typemap.Field) string {
 	return "undefined"
 }
 
-// A flattened embedded pointer stays nil when every visible child is absent.
-// Its field validators become active only when JSON allocates that pointer.
-// Child schemas validate supplied values; these object checks validate omitted
-// values against the Go zeros once a sibling instantiates the parent.
+// writeZodEmbeddedPresence checks the fields of an embedded pointer that JSON
+// allocates: once a sibling is present, each absent field's Go zero must
+// satisfy its rules. A supplied field is left to its own schema.
 func writeZodEmbeddedPresence(ew *errWriter, fields []typemap.Field, style typemap.ZodStyle) {
 	for _, field := range fields {
 		if field.ZodOmit || len(field.WhenAnyPresent) == 0 {
@@ -444,16 +442,15 @@ func writeZodEmbeddedPresence(ew *errWriter, fields []typemap.Field, style typem
 		predicate := "(" + strings.Join(absent, " && ") + ") || " + zodDataAccess(field.Name) + " !== undefined || (" + missing + ")"
 		message := fmt.Sprintf("%s must satisfy validation when its embedded parent is present", field.Name)
 		if style == typemap.ZodMini {
-			ew.printf(".check(z.refine((data: any) => %s, { message: %s, path: [%s] }))", predicate, typemap.ZodStringLiteral(message), typemap.ZodStringLiteral(field.Name))
+			ew.printf(".check(z.refine(%s => %s, { message: %s, path: [%s] }))", typemap.ZodParameters([]string{"data: any"}, predicate), predicate, typemap.ZodStringLiteral(message), typemap.ZodStringLiteral(field.Name))
 		} else {
-			ew.printf(".refine((data) => %s, { message: %s, path: [%s] })", predicate, typemap.ZodStringLiteral(message), typemap.ZodStringLiteral(field.Name))
+			ew.printf(".refine(%s => %s, { message: %s, path: [%s] })", typemap.ZodParameters([]string{"data"}, predicate), predicate, typemap.ZodStringLiteral(message), typemap.ZodStringLiteral(field.Name))
 		}
 	}
 }
 
-// Optional object properties can disappear without running a child refinement.
-// Validate an absent fixed array at the containing object, against the actual
-// Go zero array, with application predicates evaluated only during parsing.
+// writeMissingArrayChecks validates each absent optional fixed array as its Go
+// zero array, since Zod never runs an absent property's schema.
 func (e zodSchemaEmitter) writeMissingArrayChecks(ew *errWriter, fields []typemap.Field) {
 	for _, field := range fields {
 		if field.ZodOmit || field.IsPointer || field.ArrayLen == nil || !typemap.ZodFieldOptional(field) {
@@ -468,8 +465,8 @@ func (e zodSchemaEmitter) writeMissingArrayChecks(ew *errWriter, fields []typema
 		plain.WhenAnyPresent = nil
 		var schema string
 		if scope.Element == nil {
-			// Go only visits array elements after dive. Checking an outer len/custom
-			// rule must not accidentally activate struct validators in those elements.
+			// Go visits array elements only after dive, so the outer rules must not
+			// validate the element structs.
 			plain.Validate, plain.ElementValidate = scope.Rules, nil
 			schema = applyZodArrayRules("z.array(z.unknown())", plain, e.style, e.checks, "")
 		} else {
@@ -484,7 +481,7 @@ func (e zodSchemaEmitter) writeMissingArrayChecks(ew *errWriter, fields []typema
 			predicate += " || (" + strings.Join(absent, " && ") + ")"
 		}
 		predicate += " || " + e.checks.call(schema, zodZeroValue(field))
-		ew.printf(".check(z.refine((data) => %s, { message: %s, path: [%s] }))", predicate, typemap.ZodStringLiteral(field.Name+" must satisfy validation when absent"), typemap.ZodStringLiteral(field.Name))
+		ew.printf(".check(z.refine(%s => %s, { message: %s, path: [%s] }))", typemap.ZodParameters([]string{"data"}, predicate), predicate, typemap.ZodStringLiteral(field.Name+" must satisfy validation when absent"), typemap.ZodStringLiteral(field.Name))
 	}
 }
 
@@ -543,86 +540,23 @@ func (c *zodSchemaChecks) call(schema, value string) string {
 
 // declarations declares the checks and the field name folds. Declaring one
 // builds nothing, so a bundler may drop the checks an application never calls.
-func (c *zodSchemaChecks) declarations() string {
-	var out strings.Builder
-	out.WriteString(zodGoFolds(c.fieldRunes))
+func (c *zodSchemaChecks) declarations() []string {
+	declarations := []string{zodGoFolds(c.fieldRunes)}
 	for i, schema := range c.schemas {
-		out.WriteString("const $goCheck" + strconv.Itoa(i) + " = /* @__PURE__ */ " + typemap.ZodSchemaCheck(schema) + ";\n")
+		declarations = append(declarations, "const $goCheck"+strconv.Itoa(i)+" = /* @__PURE__ */ "+typemap.ZodSchemaCheck(schema)+";")
 	}
-	if out.Len() > 0 {
-		out.WriteString("\n")
-	}
-	return out.String()
+	return declarations
 }
 
-// writeZodRefinementHelpers emits each runtime helper once per module, including
-// helpers used by refinements inside inline struct schemas.
-func writeZodRefinementHelpers(ew *errWriter, defs map[string]typemap.TypeDef, reachable map[string]bool) {
-	needsTime, needsString := false, false
-	var visitDef func(typemap.TypeDef)
-	var visitField func(typemap.Field)
-	var visitElement func(*typemap.ElementType)
-	visitElement = func(element *typemap.ElementType) {
-		if element == nil {
-			return
-		}
-		if element.GoKind == "time.Time" {
-			needsTime = true
-		}
-		if element.Inline != nil {
-			visitDef(*element.Inline)
-		}
-		visitElement(element.Element)
-		visitElement(element.Key)
-	}
-	visitField = func(field typemap.Field) {
-		if field.Inline != nil {
-			visitDef(*field.Inline)
-		}
-		visitElement(field.Element)
-		visitElement(field.Key)
-	}
-	visitDef = func(def typemap.TypeDef) {
-		fields := make(map[string]typemap.Field, len(def.Fields))
-		for _, field := range def.Fields {
-			fields[field.Name] = field
-			visitField(field)
-		}
-		if def.Underlying != nil {
-			visitField(*def.Underlying)
-		}
-		var visitRef func(typemap.Refinement)
-		visitRef = func(ref typemap.Refinement) {
-			if fields[ref.Field].GoKind == "time.Time" || fields[ref.OtherField].GoKind == "time.Time" || ref.OtherHidden != nil && ref.OtherHidden.GoKind == "time.Time" {
-				needsTime = true
-			}
-			if zodComparisonKind(fields[ref.Field]) == "string" && (ref.Op == "===" || ref.Op == "!==") {
-				needsString = true
-			}
-			for _, branch := range ref.Alternatives {
-				visitRef(branch)
-			}
-		}
-		for _, ref := range def.Refinements {
-			visitRef(ref)
-		}
-	}
-	for name := range reachable {
-		visitDef(defs[name])
-	}
-	if needsString {
-		ew.println("// encoding/json replaces lone UTF-16 surrogate escapes with U+FFFD.")
-		ew.println("function $goString(value: string): string { return " + typemap.ZodGoStringValue("value") + "; }")
-		ew.println("")
-	}
-	if !needsTime {
-		return
-	}
-	ew.println(`// Compare Go time.Time instants without losing fractional nanoseconds to Date.
+// writeZodRefinementHelpers declares the helpers refinements share.
+func writeZodRefinementHelpers(m *zodModule) {
+	m.addSource(`// encoding/json replaces lone UTF-16 surrogate escapes with U+FFFD.
+function $goString(value: string): string { return ` + typemap.ZodGoStringValue("value") + `; }
+
+// Compare Go time.Time instants without losing fractional nanoseconds to Date.
 function $goTimeCompare(left: string, right: string): number {
   const a = ` + typemap.ZodGoTimeParts("left") + `, b = ` + typemap.ZodGoTimeParts("right") + `;
   if (a === null || b === null) return NaN;
   return a[0] === b[0] ? Math.sign(a[1] - b[1]) : Math.sign(a[0] - b[0]);
 }`)
-	ew.println("")
 }

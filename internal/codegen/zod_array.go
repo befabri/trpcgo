@@ -33,8 +33,8 @@ func zodNeedsFixedArrays(defs map[string]typemap.TypeDef, reachable map[string]b
 	return false
 }
 
-func writeZodArrayHelpers(ew *errWriter, order []string, defs map[string]typemap.TypeDef) {
-	ew.println(`function $goEmbeddedPresent(value: unknown, names: readonly string[]): boolean {
+func writeZodArrayHelpers(m *zodModule, order []string, defs map[string]typemap.TypeDef) {
+	m.addSource(`function $goEmbeddedPresent(value: unknown, names: readonly string[]): boolean {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   return ($goJSONEntries(value) ?? Object.entries(value)).some(([name, item]) => item !== undefined && $goJSONFieldName(name, names) !== undefined);
 }
@@ -73,18 +73,18 @@ function $goMergeFixedArray(raw: unknown, previous: unknown, length: number, zer
 				expression = zodZeroValue(typemap.Field{Type: def.AliasOf})
 			}
 		}
-		ew.printf("function %s(): unknown { return %s; }\n", zodZeroPrefix+name, expression)
+		m.add(fmt.Sprintf("function %s(): unknown { return %s; }", zodZeroPrefix+name, expression))
 	}
-	ew.println("")
 }
 
 func zodZeroObject(def typemap.TypeDef) string {
 	return zodZeroObjectForValue(def, "")
 }
 
-// Promoted fields do not exist while their embedded pointer owner is nil.
-// For a supplied object, each independently allocated embedding scope gets
-// all its sibling Go zeros before source fields are merged over them.
+// zodZeroObjectForValue returns the Go zero of def as an object expression.
+// A field promoted through an embedded pointer exists only once the pointer is
+// allocated, so its zero is included only when value supplies a field of the
+// same embedding, and left out when there is no value.
 func zodZeroObjectForValue(def typemap.TypeDef, value string) string {
 	var fields []string
 	var groups [][]string
@@ -183,12 +183,14 @@ func zodWrapFixedArray(schema string, field, element typemap.Field) string {
 	if field.ArrayLen == nil {
 		return schema
 	}
-	return "$goFixedArray(" + schema + ", " + strconv.FormatInt(*field.ArrayLen, 10) + ", () => " + zodZeroValue(element) + ", (value, previous) => " + zodMergePredicate(element, "value", "previous") + ")"
+	merge := zodMergePredicate(element, "value", "previous")
+	return "$goFixedArray(" + schema + ", " + strconv.FormatInt(*field.ArrayLen, 10) + ", () => " + zodZeroValue(element) + ", " + typemap.ZodParameters([]string{"value", "previous"}, merge) + " => " + merge + ")"
 }
 
-// Fixed-array decoding creates complete Go zero values, including nil pointers,
-// maps and slices inside zero structs. Private schema variants keep that Go
-// value context separate from the ordinary JSON object schema's null policy.
+// zodArrayContexts returns the types reached through a fixed array. Go fills
+// an array with zero values, including nil pointers, maps and slices inside
+// zero structs, so these types get private schema variants that admit null
+// where the ordinary schema does not.
 func zodArrayContexts(defs map[string]typemap.TypeDef, reachable map[string]bool) map[string]bool {
 	contexts := make(map[string]bool)
 	var visitField func(typemap.Field, bool)
@@ -248,8 +250,8 @@ func zodArrayNilPredicate(field typemap.Field) string {
 	return typemap.ZodMissingValuePredicate(field)
 }
 
-// Both public wire types and schema variants use the same Go nil-capable kinds.
-// Schema variants additionally evaluate validation rules before accepting nil.
+// goArrayNilEligible reports whether the Go zero of field is nil, which both
+// the public types and the schema variants of array elements admit.
 func goArrayNilEligible(field typemap.Field) bool {
 	return field.IsPointer || field.GoKind == "map" || field.GoKind == "slice" || field.GoKind == "[]byte" || field.GoKind == "unknown" || field.GoKind == "json.RawMessage"
 }
@@ -269,9 +271,9 @@ func (e zodSchemaEmitter) arrayContextNullable(schema string, field typemap.Fiel
 	return "z.union([" + schema + ", " + nilSchema + "])"
 }
 
-// Schema-only shape reconstruction uses the same context as the emitter. It
-// includes nil outputs produced by array padding and private named references,
-// without changing the public Go/TypeScript declaration mapper.
+// zodArrayShapeFieldType returns field's TypeScript shape as the schema
+// emitter produces it, with the null that array padding yields and the private
+// variants it references.
 func zodArrayShapeFieldType(field typemap.Field, context, wireOnly bool, variants zodVariants) string {
 	scope, _ := typemap.FieldValidationScope(field)
 	return zodArrayScopedShape(field, scope, context, wireOnly, variants)
@@ -339,9 +341,9 @@ func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, con
 	return ts
 }
 
-// Fixed arrays use reflect.Value.IsZero for required and omitempty. Length is
-// fixed even when every element is zero, and non-nil empty collections or
-// pointers inside an array are nonzero Go values.
+// applyZodArrayRules applies field's rules to base. On a fixed array, required
+// and omitempty test reflect.Value.IsZero: the array is zero only when every
+// element is, and a non-nil empty collection or pointer inside it is nonzero.
 func applyZodArrayRules(base string, field typemap.Field, style typemap.ZodStyle, checks *zodSchemaChecks, zeroSchema string) string {
 	if field.ArrayLen == nil {
 		return typemap.ApplyZodRules(base, field, style)
@@ -356,8 +358,8 @@ func applyZodArrayRules(base string, field typemap.Field, style typemap.ZodStyle
 		}
 	}
 	if omitted != "" {
-		// This branch intentionally bypasses validators after omission, including
-		// dive. It must still check the Go wire type, bounds, and strict known keys.
+		// The omission branch skips the later rules, dive included, but still
+		// checks the Go wire type, bounds and known keys.
 		wire := base
 		if zeroSchema != "" {
 			wire = zeroSchema
@@ -410,8 +412,8 @@ func zodArrayRuleProgram(field typemap.Field, rules []typemap.ValidateRule, valu
 	return strings.Join(parts, " && ")
 }
 
-func writeZodArrayRuleHelpers(ew *errWriter, order []string, defs map[string]typemap.TypeDef) {
-	ew.println(`// Use the independently compiled wire schema on the omission branch. This
+func writeZodArrayRuleHelpers(m *zodModule, order []string, defs map[string]typemap.TypeDef) {
+	m.addSource(`// Use the independently compiled wire schema on the omission branch. This
 // retains nil pointer outputs and zeros outside dive's literal constraints.
 function $goOmitZeroArray<S extends z.core.$ZodType, W extends z.core.$ZodType>(schema: S, wire: W, zero: (value: unknown) => boolean) {
   return z.union([schema, z.pipe(wire, z.custom<z.core.output<W>>(zero))]);
@@ -433,9 +435,8 @@ function $goOmitZeroArray<S extends z.core.$ZodType, W extends z.core.$ZodType>(
 			}
 			expression = zodArrayIsZero(field, "value")
 		}
-		ew.printf("function %s(value: unknown): boolean { return %s; }\n", zodIsZeroPrefix+name, expression)
+		m.add(fmt.Sprintf("function %s%s: boolean { return %s; }", zodIsZeroPrefix+name, typemap.ZodParameters([]string{"value: unknown"}, expression), expression))
 	}
-	ew.println("")
 }
 
 func zodArrayStructIsZero(def typemap.TypeDef, value string) string {
