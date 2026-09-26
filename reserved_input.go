@@ -49,7 +49,12 @@ func reservedInputKeys(typ ProcedureType, inputType reflect.Type) []string {
 
 // structType returns the struct type behind t, following pointers, or nil.
 func structType(t reflect.Type) reflect.Type {
+	seen := make(map[reflect.Type]bool)
 	for t != nil && t.Kind() == reflect.Pointer {
+		if seen[t] {
+			return nil // a pointer type that reaches itself, such as type P *P
+		}
+		seen[t] = true
 		t = t.Elem()
 	}
 	if t == nil || t.Kind() != reflect.Struct {

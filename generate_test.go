@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/befabri/trpcgo"
 	"github.com/befabri/trpcgo/internal/analysis"
@@ -561,6 +563,38 @@ if (a.safeParse({ a: 'x', b: 'bad' }).success) throw new Error('promoted field l
 `)
 		})
 	}
+}
+
+// SelfPointer is a pointer type that reaches itself. Go decodes only null
+// into it, so its field generates as unknown.
+type SelfPointer *SelfPointer
+
+type SelfPointerInput struct {
+	Value SelfPointer `json:"value"`
+}
+
+// Registration and generation end for a pointer type that reaches itself.
+func TestGenerateSelfReferencingPointer(t *testing.T) {
+	r := trpcgo.NewRouter()
+	done := make(chan error, 1)
+	go func() {
+		trpcgo.MustQuery(r, "q", func(_ context.Context, in SelfPointerInput) (string, error) { return "ok", nil })
+		trpcgo.MustSubscribe(r, "events", func(context.Context, SelfPointer) (<-chan string, error) { return nil, nil })
+		dir := t.TempDir()
+		done <- errors.Join(r.GenerateTS(filepath.Join(dir, "trpc.ts")), r.GenerateZod(filepath.Join(dir, "schemas.ts")))
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("registration or generation did not end for a pointer type that reaches itself")
+	}
+	checkGeneratedZod(t, r, `
+import { SelfPointerInputSchema as schema } from './schemas';
+schema.parse({ value: null });
+`)
 }
 
 func TestGenerateExcludedFieldDominance(t *testing.T) {

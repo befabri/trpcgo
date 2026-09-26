@@ -472,7 +472,12 @@ func resolveDisplayNames(defs *reflectDefs) map[string]string {
 // This mirrors typemap.goKind (which uses go/types) but works with reflect.Type.
 // SYNC: when adding well-known types here, update typemap.goKind too.
 func reflectGoKind(t reflect.Type) string {
+	seen := make(map[reflect.Type]bool)
 	for t.Kind() == reflect.Pointer {
+		if seen[t] {
+			return "unknown" // a pointer type that reaches itself, such as type P *P
+		}
+		seen[t] = true
 		t = t.Elem()
 	}
 
