@@ -3,6 +3,7 @@ package codegen
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/befabri/trpcgo/internal/typemap"
 )
@@ -216,4 +217,88 @@ func mapTypeExpressions(ts string, replacements map[string]string) string {
 		replacement, ok := replacements[expression]
 		return replacement, ok
 	})
+}
+
+// typeScriptIdentifiers returns the identifiers in TypeScript source text,
+// skipping string literals, regular expression literals and comments.
+// Template literals are scanned as code, so an identifier inside one still
+// counts.
+func typeScriptIdentifiers(s string) map[string]bool {
+	identifiers := make(map[string]bool)
+	identStart := func(r byte) bool {
+		return r == '_' || r == '$' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || r >= utf8.RuneSelf
+	}
+	identPart := func(r byte) bool { return identStart(r) || '0' <= r && r <= '9' }
+	// A slash divides after a value and starts a regular expression elsewhere.
+	value := false
+	for i := 0; i < len(s); {
+		c := s[i]
+		switch {
+		case c == '"' || c == '\'':
+			for i++; i < len(s) && s[i] != c; i++ {
+				if s[i] == '\\' {
+					i++
+				}
+			}
+			i++
+			value = true
+		case strings.HasPrefix(s[i:], "//"):
+			end := strings.IndexByte(s[i:], '\n')
+			if end < 0 {
+				return identifiers
+			}
+			i += end
+		case strings.HasPrefix(s[i:], "/*"):
+			end := strings.Index(s[i+2:], "*/")
+			if end < 0 {
+				return identifiers
+			}
+			i += end + 4
+		case c == '/' && !value:
+			class := false
+			for i++; i < len(s) && (class || s[i] != '/') && s[i] != '\n'; i++ {
+				switch s[i] {
+				case '\\':
+					i++
+				case '[':
+					class = true
+				case ']':
+					class = false
+				}
+			}
+			for i++; i < len(s) && identPart(s[i]); i++ {
+			}
+			value = true
+		case identStart(c):
+			j := i + 1
+			for j < len(s) && identPart(s[j]) {
+				j++
+			}
+			word := s[i:j]
+			identifiers[word] = true
+			value = !regexpKeywords[word]
+			i = j
+		case '0' <= c && c <= '9':
+			// A number such as 1e5 is not an identifier.
+			for i++; i < len(s) && (identPart(s[i]) || s[i] == '.'); i++ {
+			}
+			value = true
+		case c == ')' || c == ']':
+			value = true
+			i++
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			i++
+		default:
+			value = false
+			i++
+		}
+	}
+	return identifiers
+}
+
+// regexpKeywords are the keywords after which a slash starts a regular
+// expression rather than dividing.
+var regexpKeywords = map[string]bool{
+	"case": true, "delete": true, "do": true, "else": true, "in": true, "instanceof": true, "new": true,
+	"of": true, "return": true, "throw": true, "typeof": true, "void": true, "yield": true, "await": true,
 }

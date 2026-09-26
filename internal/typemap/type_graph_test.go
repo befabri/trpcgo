@@ -93,7 +93,6 @@ func TestAnonymousFieldMetadataAndTokenResolution(t *testing.T) {
 	if first.Fields[1].Element.Inline == nil || len(first.Fields[1].Element.Inline.Fields[0].Validate) != 1 {
 		t.Fatalf("element metadata lost: %#v", first.Fields[1])
 	}
-	// Defs must not leak mutable metadata back into the mapper's graph.
 	first.Fields[0].Inline.Fields[0].Type = "corrupted"
 	if got := mapper.Defs()[0].Fields[0].Inline.Fields[0].Type; got != "number" {
 		t.Fatalf("Defs mutated mapper metadata: %s", got)
@@ -186,8 +185,6 @@ func TestRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 			if def.AliasOf != tc.alias || def.Underlying == nil {
 				t.Fatalf("recursive definition = %#v, want alias %s", def, tc.alias)
 			}
-			// The element keeps its anonymous metadata; the recursive field
-			// inside it is a reference to the named type, where schemas stop.
 			field := inlineField(t, def.Underlying.Element, tc.field)
 			if !strings.HasPrefix(field.Type, tc.def) || field.Element != nil || field.Inline != nil {
 				t.Fatalf("recursive field was expanded past its named reference: %#v", field)
@@ -301,5 +298,53 @@ type Input struct {
 	}
 	if len(want) > 0 {
 		t.Fatalf("generic declarations missing from defs: %v", want)
+	}
+}
+
+// A generic type over a basic type cannot use its type parameters: its
+// declaration keeps them, so references with arguments resolve, and every
+// instantiation validates with the one schema of the declaration.
+func TestGenericBasicTypesShareTheirDeclaration(t *testing.T) {
+	pkg := graphTypes(t, `
+type Queued struct{}
+type Exit struct{}
+type Kind[P any] string
+const (
+	KindQueued Kind[Queued] = "queued"
+	KindExit   Kind[Exit]   = "exit"
+)
+type ID[T any] string
+type Input struct {
+	Kind Kind[Queued]
+	Exit Kind[Exit]
+	ID   ID[Queued]
+}`)
+	kind := TypeID(pkg.Scope().Lookup("Kind"))
+	id := TypeID(pkg.Scope().Lookup("ID"))
+	mapper := NewMapper(map[string]TypeMeta{
+		kind: {ConstValues: []string{`"queued"`, `"exit"`}},
+		id:   {IsAlias: true},
+	})
+	input := pkg.Scope().Lookup("Input").Type().Underlying().(*types.Struct)
+	for i, want := range []struct{ ts, zod string }{
+		{"Kind<Queued>", "Kind"},
+		{"Kind<Exit>", "Kind"},
+		{"ID<Queued>", "ID"},
+	} {
+		field := input.Field(i).Type()
+		if ts, zod := mapper.Resolve(mapper.Convert(field)), mapper.Resolve(mapper.ConvertZod(field)); ts != want.ts || zod != want.zod {
+			t.Errorf("%s converts to %q and %q for Zod, want %q and %q", input.Field(i).Name(), ts, zod, want.ts, want.zod)
+		}
+	}
+	for _, def := range mapper.Defs() {
+		switch def.Name {
+		case "Kind", "ID":
+			if !slices.Equal(def.TypeParams, []string{map[string]string{"Kind": "P", "ID": "T"}[def.Name]}) {
+				t.Errorf("%s declares type parameters %v", def.Name, def.TypeParams)
+			}
+			if len(def.Specializations) != 0 {
+				t.Errorf("%s has specializations %v; its instantiations share its schema", def.Name, def.Specializations)
+			}
+		}
 	}
 }

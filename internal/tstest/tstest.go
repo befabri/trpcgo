@@ -19,6 +19,19 @@ import (
 // CI, where their absence is a failure.
 func Run(t testing.TB, sources map[string]string, main string) {
 	t.Helper()
+	dir := Compile(t, sources, nil)
+	run := exec.CommandContext(t.Context(), filepath.Join(ModulesDir(t), ".bin", "tsx"), main)
+	run.Dir = dir
+	if output, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("TypeScript contract failed: %v\n%s", err, output)
+	}
+}
+
+// Compile writes sources into a fresh directory that resolves the locked
+// packages and type-checks every TypeScript file in strict mode, with flags
+// added to the compiler options. It returns the directory.
+func Compile(t testing.TB, sources map[string]string, flags []string) string {
+	t.Helper()
 	modules := ModulesDir(t)
 	dir := t.TempDir()
 	if err := os.Symlink(modules, filepath.Join(dir, "node_modules")); err != nil {
@@ -32,17 +45,13 @@ func Run(t testing.TB, sources map[string]string, main string) {
 		files = append(files, name)
 	}
 	slices.Sort(files)
-	args := append([]string{"--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "ES2022", "--moduleResolution", "bundler"}, files...)
-	compile := exec.CommandContext(t.Context(), filepath.Join(modules, ".bin", "tsc"), args...)
+	args := append([]string{"--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "ES2022", "--moduleResolution", "bundler"}, flags...)
+	compile := exec.CommandContext(t.Context(), filepath.Join(modules, ".bin", "tsc"), append(args, files...)...)
 	compile.Dir = dir
 	if output, err := compile.CombinedOutput(); err != nil {
 		t.Fatalf("TypeScript does not compile: %v\n%s", err, output)
 	}
-	run := exec.CommandContext(t.Context(), filepath.Join(modules, ".bin", "tsx"), main)
-	run.Dir = dir
-	if output, err := run.CombinedOutput(); err != nil {
-		t.Fatalf("TypeScript contract failed: %v\n%s", err, output)
-	}
+	return dir
 }
 
 // ModulesDir returns the locked node_modules directory. The test is skipped

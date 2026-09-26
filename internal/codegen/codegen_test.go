@@ -35,7 +35,7 @@ func generateFromFixture(t *testing.T, name string) string {
 	return buf.String()
 }
 
-// containsLine checks that at least one line in output contains substr after trimming.
+// containsLine reports whether a line of output, trimmed, contains substr.
 func containsLine(output, substr string) bool {
 	for line := range strings.SplitSeq(output, "\n") {
 		if strings.Contains(strings.TrimSpace(line), substr) {
@@ -66,11 +66,8 @@ func TestGenerateFromBasicFixture(t *testing.T) {
 	}
 }
 
-// TestGenerateCrossPackageEnum is the end-to-end guard for cross-package const
-// discovery. The crosspkg fixture's response references an enum declared in an
-// imported, non-scanned package (domain.Status). Before the fix that field
-// generated as `status: string` with no Status union; this asserts the fixed
-// behavior at the generated-output layer, where the bug actually surfaced.
+// Enums declared in imported packages the patterns do not match, such as the
+// crosspkg fixture's domain.Status, still generate unions.
 func TestGenerateCrossPackageEnum(t *testing.T) {
 	output := generateFromFixture(t, "crosspkg")
 
@@ -108,8 +105,6 @@ func TestGenerateCrossPackageEnum(t *testing.T) {
 	})
 
 	t.Run("stdlib enum stays a primitive", func(t *testing.T) {
-		// time.Duration must not become a numeric union; the same-module gate
-		// keeps dependency enums out.
 		if !containsLine(output, "timeout: number;") {
 			t.Errorf("time.Duration field should stay number\n%s", output)
 		}
@@ -126,7 +121,6 @@ func TestGenerateEnhanced(t *testing.T) {
 		if !strings.Contains(output, "export type Status = ") {
 			t.Fatalf("missing Status union type.\nOutput:\n%s", output)
 		}
-		// Verify it's a proper union with pipe separators.
 		for line := range strings.SplitSeq(output, "\n") {
 			if strings.Contains(line, "export type Status = ") {
 				for _, val := range []string{`"active"`, `"pending"`, `"banned"`} {
@@ -165,12 +159,10 @@ func TestGenerateEnhanced(t *testing.T) {
 	})
 
 	t.Run("JSDoc on type", func(t *testing.T) {
-		// The comment should appear as JSDoc before the User interface.
 		idx := strings.Index(output, "User represents a registered user.")
 		if idx == -1 {
 			t.Fatalf("missing JSDoc for User.\nOutput:\n%s", output)
 		}
-		// JSDoc should appear before the interface declaration.
 		ifaceIdx := strings.Index(output, "export interface User {")
 		if ifaceIdx == -1 || idx > ifaceIdx {
 			t.Errorf("JSDoc should appear before interface declaration")
@@ -182,7 +174,6 @@ func TestGenerateEnhanced(t *testing.T) {
 		if commentIdx == -1 {
 			t.Fatalf("missing JSDoc for ID field.\nOutput:\n%s", output)
 		}
-		// The id field should appear shortly after the comment (within User interface).
 		rest := output[commentIdx:]
 		found := strings.Contains(rest, "id: string;")
 		if !found {
@@ -197,7 +188,6 @@ func TestGenerateEnhanced(t *testing.T) {
 	})
 
 	t.Run("tstype override with commas", func(t *testing.T) {
-		// Record<string, unknown> has a comma — must not be split by parser.
 		if !containsLine(output, "metadata: Record<string, unknown>;") {
 			t.Errorf("missing tstype override for metadata.\nOutput:\n%s", output)
 		}
@@ -222,7 +212,6 @@ func TestGenerateEnhanced(t *testing.T) {
 	})
 
 	t.Run("required overrides optional on pointer", func(t *testing.T) {
-		// avatar is *string but has tstype:",required" — should NOT be optional.
 		if containsLine(output, "avatar?:") {
 			t.Errorf("avatar should not be optional (tstype required overrides pointer).\nOutput:\n%s", output)
 		}
@@ -259,7 +248,7 @@ func TestGenerateEnhanced(t *testing.T) {
 	})
 
 	t.Run("User interface emitted exactly once", func(t *testing.T) {
-		// User is returned by both user.get and user.create — should only have one interface.
+		// user.get and user.create both return User.
 		count := strings.Count(output, "export interface User {")
 		if count != 1 {
 			t.Errorf("User interface emitted %d times, want 1.\nOutput:\n%s", count, output)
@@ -289,7 +278,6 @@ func TestGenerateEnhanced(t *testing.T) {
 func TestGenerateEnhancedDiveArray(t *testing.T) {
 	output := generateFromFixture(t, "enhanced")
 
-	// CreateUserInput should have tags field as string[].
 	if !containsLine(output, "tags: string[];") {
 		t.Errorf("missing tags field in CreateUserInput.\nOutput:\n%s", output)
 	}
@@ -299,8 +287,6 @@ func TestGenerateEnhancedDiveArray(t *testing.T) {
 		t.Errorf("json.RawMessage field should be unknown.\nOutput:\n%s", output)
 	}
 
-	// The TS interface output is type-level only — dive doesn't affect it.
-	// Verify that validate tags don't leak into the interface output.
 	if strings.Contains(output, "dive") {
 		t.Errorf("validate tag 'dive' should not appear in TS output.\nOutput:\n%s", output)
 	}
@@ -377,7 +363,6 @@ func TestZodMiniOutput(t *testing.T) {
 		}
 	})
 
-	// Compare with standard output to verify they differ.
 	var stdBuf bytes.Buffer
 	if err := codegen.WriteZodSchemas(&stdBuf, genResult.Procs, genResult.Defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
 		t.Fatal(err)
@@ -392,7 +377,6 @@ func TestZodMiniOutput(t *testing.T) {
 }
 
 func TestZodDiveArrayStructElement(t *testing.T) {
-	// When dive target is a struct, element constraints don't apply — just use schema ref.
 	procs := []codegen.ProcEntry{
 		{Path: "orders.create", ProcType: "mutation", InputTS: "CreateOrderInput", OutputTS: "Order"},
 	}
@@ -429,12 +413,10 @@ func TestZodDiveArrayStructElement(t *testing.T) {
 	}
 	output := buf.String()
 
-	// Struct elements use schema reference, not inline constraints.
 	if !strings.Contains(output, "z.array(ItemInputSchema).check(z.minLength(1))") {
 		t.Errorf("missing struct element array.\nOutput:\n%s", output)
 	}
 
-	// ItemInputSchema should be emitted before CreateOrderInputSchema (topo sort).
 	itemIdx := strings.Index(output, "ItemInputSchema = z.strictObject")
 	createIdx := strings.Index(output, "CreateOrderInputSchema = z.strictObject")
 	if itemIdx < 0 || createIdx < 0 {
@@ -446,7 +428,6 @@ func TestZodDiveArrayStructElement(t *testing.T) {
 }
 
 func TestZodDiveArrayNoElementRules(t *testing.T) {
-	// Array with dive but no element rules — should use plain element ref.
 	procs := []codegen.ProcEntry{
 		{Path: "items.create", ProcType: "mutation", InputTS: "Input", OutputTS: "Output"},
 	}
@@ -473,14 +454,13 @@ func TestZodDiveArrayNoElementRules(t *testing.T) {
 	}
 	output := buf.String()
 
-	// No element rules → z.array(z.string()), no element-level constraints.
 	if !strings.Contains(output, "z.array(z.string())") {
 		t.Errorf("missing plain array without element constraints.\nOutput:\n%s", output)
 	}
 }
 
 func TestZodIntegerUnion(t *testing.T) {
-	// Inferred Go constants retain the numeric base without closing its values.
+	// Constants of a numeric type leave its schema open to every number.
 	procs := []codegen.ProcEntry{
 		{Path: "task.create", ProcType: "mutation", InputTS: "TaskInput", OutputTS: "void"},
 	}
@@ -505,20 +485,17 @@ func TestZodIntegerUnion(t *testing.T) {
 	}
 	output := buf.String()
 
-	// Inferred constants keep the underlying numeric input open.
 	want := "PrioritySchema = z.number()"
 	if !strings.Contains(output, want) {
 		t.Errorf("inferred integer constants must not restrict Go-valid inputs.\nwant: %s\nOutput:\n%s", want, output)
 	}
 
-	// Must NOT use z.enum for integers.
 	if strings.Contains(output, "z.enum(") {
 		t.Errorf("integer union should not use z.enum().\nOutput:\n%s", output)
 	}
 }
 
 func TestZodStringConstantsKeepInputsOpen(t *testing.T) {
-	// Go constants suggest common values without closing the type.
 	procs := []codegen.ProcEntry{
 		{Path: "user.create", ProcType: "mutation", InputTS: "UserInput", OutputTS: "void"},
 	}
@@ -550,7 +527,6 @@ func TestZodStringConstantsKeepInputsOpen(t *testing.T) {
 }
 
 func TestZodCyclicLazy(t *testing.T) {
-	// Cyclic types must use z.lazy() to avoid referencing the schema before it's defined.
 	procs := []codegen.ProcEntry{
 		{Path: "tree.create", ProcType: "mutation", InputTS: "TreeNode", OutputTS: "void"},
 	}
@@ -571,7 +547,6 @@ func TestZodCyclicLazy(t *testing.T) {
 	}
 	output := buf.String()
 
-	// Only the recursive field is lazy, so the schema stays a plain z.strictObject.
 	if !strings.Contains(output, `children: z.lazy((): z.ZodType<$TreeNode["children"], $TreeNode["children"]> => z.array(TreeNodeSchema))`) {
 		t.Errorf("cyclic field should be lazy and explicitly typed.\nOutput:\n%s", output)
 	}
@@ -579,14 +554,12 @@ func TestZodCyclicLazy(t *testing.T) {
 		t.Errorf("cyclic schema should retain object operations.\nOutput:\n%s", output)
 	}
 
-	// Self-reference should just use TreeNodeSchema.
 	if !strings.Contains(output, "z.array(TreeNodeSchema)") {
 		t.Errorf("cyclic field should reference TreeNodeSchema.\nOutput:\n%s", output)
 	}
 }
 
 func TestZodNonCyclicUnchanged(t *testing.T) {
-	// Non-cyclic types should NOT use z.lazy().
 	procs := []codegen.ProcEntry{
 		{Path: "user.create", ProcType: "mutation", InputTS: "UserInput", OutputTS: "void"},
 	}
@@ -615,7 +588,6 @@ func TestZodNonCyclicUnchanged(t *testing.T) {
 }
 
 func TestZodMutualCycle(t *testing.T) {
-	// Mutual recursion: A references B, B references A.
 	procs := []codegen.ProcEntry{
 		{Path: "item.create", ProcType: "mutation", InputTS: "NodeA", OutputTS: "void"},
 	}
@@ -642,8 +614,7 @@ func TestZodMutualCycle(t *testing.T) {
 	}
 	output := buf.String()
 
-	// DFS visits NodeA first (sorted), discovers back-edge NodeB→NodeA,
-	// so NodeB's a field is lazy.
+	// NodeA is visited first, so the back edge is NodeB's a field.
 	if !strings.Contains(output, `a: z.lazy((): z.ZodType<$NodeB["a"], $NodeB["a"]> => NodeASchema)`) {
 		t.Errorf("back-edge field should use z.lazy with type annotation.\nOutput:\n%s", output)
 	}
@@ -674,20 +645,16 @@ func TestRouterInputsOutputs(t *testing.T) {
 	})
 
 	t.Run("AppRouterRecord nests procedures under namespace", func(t *testing.T) {
-		// All basic fixture procs are under "user." — verify the tree structure
-		// places them inside a `user: { ... }` namespace block, not at the top level.
 		idx := strings.Index(output, "type AppRouterRecord = {")
 		if idx == -1 {
 			t.Fatalf("missing AppRouterRecord.\nOutput:\n%s", output)
 		}
 		record := output[idx:]
 
-		// "user:" should appear as a namespace key.
 		if !strings.Contains(record, "user: {") {
 			t.Errorf("procedures should be nested under user namespace.\nRecord:\n%s", record)
 		}
 
-		// Procedure names should appear as keys inside the namespace, not at top level.
 		for _, proc := range []string{"getById:", "listUsers:", "createUser:", "onCreated:"} {
 			if !strings.Contains(record, proc) {
 				t.Errorf("missing procedure key %s in AppRouterRecord.\nRecord:\n%s", proc, record)
@@ -759,9 +726,6 @@ func TestAppRouterHelperTypes(t *testing.T) {
 	})
 
 	t.Run("no inline any or unknown in plumbing", func(t *testing.T) {
-		// The whole point of this refactor: no any/unknown in the structural types.
-		// Scan everything from AppRouterRecord onwards (procedure tree, $ErrorShape,
-		// $RootTypes, AppRouter block, RouterInputs/Outputs).
 		marker := "type AppRouterRecord = "
 		idx := strings.Index(output, marker)
 		if idx == -1 {
@@ -793,7 +757,6 @@ func TestWriteAppRouterSubscriptionOnly(t *testing.T) {
 	}
 	output := buf.String()
 
-	// Should import TRPCSubscriptionProcedure but NOT query/mutation.
 	if !strings.Contains(output, "TRPCSubscriptionProcedure") {
 		t.Errorf("should import TRPCSubscriptionProcedure.\nOutput:\n%s", output)
 	}
@@ -804,7 +767,6 @@ func TestWriteAppRouterSubscriptionOnly(t *testing.T) {
 		t.Errorf("should not import TRPCMutationProcedure for subscription-only router.\nOutput:\n%s", output)
 	}
 
-	// Should emit $Subscription but not $Query/$Mutation.
 	if !strings.Contains(output, "$Subscription<void, Message>") {
 		t.Errorf("should emit $Subscription.\nOutput:\n%s", output)
 	}
@@ -835,7 +797,6 @@ func TestWriteAppRouterNoProcs(t *testing.T) {
 	if strings.Contains(output, "RouterOutputs") {
 		t.Errorf("RouterOutputs should not be emitted with no procedures.\nOutput:\n%s", output)
 	}
-	// AppRouter should still be emitted.
 	if !strings.Contains(output, "export type AppRouter =") {
 		t.Errorf("AppRouter should always be emitted.\nOutput:\n%s", output)
 	}
@@ -891,22 +852,18 @@ func TestPropertyQuotingInInterface(t *testing.T) {
 	}
 	output := buf.String()
 
-	// Normal identifier — no quotes.
 	if !containsLine(output, "normal_name: string;") {
 		t.Errorf("normal identifier should not be quoted.\nOutput:\n%s", output)
 	}
 
-	// Hyphenated name — must be quoted.
 	if !containsLine(output, `"hyphen-name": string;`) {
 		t.Errorf("hyphenated name should be quoted.\nOutput:\n%s", output)
 	}
 
-	// Starts with digit — must be quoted.
 	if !containsLine(output, `"123start": number;`) {
 		t.Errorf("digit-starting name should be quoted.\nOutput:\n%s", output)
 	}
 
-	// Contains space — must be quoted.
 	if !containsLine(output, `"has space": string;`) {
 		t.Errorf("name with space should be quoted.\nOutput:\n%s", output)
 	}
@@ -923,14 +880,12 @@ func TestPropertyQuotingInTreeNodes(t *testing.T) {
 	}
 	output := buf.String()
 
-	// Namespace key with hyphen must be quoted in AppRouterRecord.
 	if !strings.Contains(output, `"my-ns"`) {
 		t.Errorf("hyphenated namespace should be quoted in tree.\nOutput:\n%s", output)
 	}
 }
 
 func TestLeafAndNamespaceCollision(t *testing.T) {
-	// "user" is both a leaf procedure and a namespace containing "user.get".
 	procs := []codegen.ProcEntry{
 		{Path: "user", ProcType: "mutation", InputTS: "string", OutputTS: "string"},
 		{Path: "user.get", ProcType: "query", InputTS: "void", OutputTS: "User"},
@@ -942,12 +897,10 @@ func TestLeafAndNamespaceCollision(t *testing.T) {
 	}
 	output := buf.String()
 
-	// The "user" node should be an intersection of the leaf type and the namespace.
 	if !strings.Contains(output, "$Mutation<string, string> & {") {
 		t.Errorf("leaf+namespace should emit intersection type.\nOutput:\n%s", output)
 	}
 
-	// The child procedure should still appear.
 	if !strings.Contains(output, "$Query<void, User>") {
 		t.Errorf("child procedure should be emitted within namespace.\nOutput:\n%s", output)
 	}
@@ -983,17 +936,14 @@ func TestZodUnsupportedComment(t *testing.T) {
 	output := buf.String()
 	t.Log(output)
 
-	// minVal has no unsupported tags — no comment.
 	if strings.Contains(output, "minVal: z.float64().gte(0), /*") {
 		t.Error("minVal should not have unsupported comment")
 	}
 
-	// maxVal should NOT have unsupported comment — gtefield now generates .refine().
 	if strings.Contains(output, "/* unsupported: gtefield") {
 		t.Error("gtefield should not appear as unsupported")
 	}
 
-	// Should have .refine() for gtefield.
 	if !strings.Contains(output, ".refine(") {
 		t.Errorf("expected .refine() for cross-field validation.\nOutput:\n%s", output)
 	}
@@ -1001,7 +951,6 @@ func TestZodUnsupportedComment(t *testing.T) {
 		t.Errorf("expected refine callback with correct field names.\nOutput:\n%s", output)
 	}
 
-	// label should have the custom_check comment.
 	if !strings.Contains(output, "/* unsupported: custom_check */") {
 		t.Errorf("label should have unsupported comment.\nOutput:\n%s", output)
 	}
@@ -1068,12 +1017,10 @@ func TestZodOmitField(t *testing.T) {
 	output := buf.String()
 	t.Log(output)
 
-	// id is a known field without client validation.
 	if !strings.Contains(output, "id: z.custom<string>().optional(),") {
 		t.Errorf("omitted field 'id' should be optional and unvalidated.\nOutput:\n%s", output)
 	}
 
-	// name and active should appear.
 	if !strings.Contains(output, "name: z.string(),") {
 		t.Errorf("non-omitted field 'name' should appear.\nOutput:\n%s", output)
 	}
@@ -1096,9 +1043,7 @@ func TestZodOmitSkipsRefinement(t *testing.T) {
 				{Name: "max_val", Type: "number", GoKind: "int32"},
 			},
 			Refinements: []typemap.Refinement{
-				// This one references a non-omitted field pair → should be emitted.
 				{Field: "max_val", Op: ">=", OtherField: "min_val", Tag: "gtefield"},
-				// This one references the omitted "id" field → should be skipped.
 				{Field: "min_val", Op: ">=", OtherField: "id", Tag: "gtefield"},
 			},
 		},
@@ -1111,12 +1056,10 @@ func TestZodOmitSkipsRefinement(t *testing.T) {
 	output := buf.String()
 	t.Log(output)
 
-	// Refinement for max_val >= min_val should exist.
 	if !strings.Contains(output, "data.max_val >= data.min_val") {
 		t.Errorf("expected refinement for non-omitted fields.\nOutput:\n%s", output)
 	}
 
-	// Refinement referencing omitted "id" should be skipped.
 	if strings.Count(output, ".refine(") != 1 {
 		t.Errorf("expected exactly 1 .refine() (skipping one that references omitted field), got %d.\nOutput:\n%s",
 			strings.Count(output, ".refine("), output)
@@ -1124,8 +1067,6 @@ func TestZodOmitSkipsRefinement(t *testing.T) {
 }
 
 func TestZodOmitE2E(t *testing.T) {
-	// End-to-end: Go source → analysis → codegen → Zod output.
-	// Verifies zod_omit tag is picked up through the AST path.
 	dir := testdataDir("zodomit")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
@@ -1448,4 +1389,116 @@ for (const invalid of [{ ...record, id: "" }, { ...record, errors: [{ message: "
 }
 `,
 	}, "main.ts")
+}
+
+// A type parameter the declaration never uses takes an underscore, which
+// exempts it from noUnusedLocals and noUnusedParameters. Strings, comments
+// and property names that merely spell a parameter do not count as a use.
+func TestTypeParametersMarkUnusedParameters(t *testing.T) {
+	defs := []typemap.TypeDef{
+		{Name: "Kind", Kind: typemap.TypeDefUnion, TypeParams: []string{"P"}, UnionMembers: []string{`"queued"`, `"P"`}, Underlying: &typemap.Field{Type: "string"}},
+		{Name: "ID", Kind: typemap.TypeDefAlias, TypeParams: []string{"T"}, AliasOf: "string"},
+		{Name: "List", Kind: typemap.TypeDefAlias, TypeParams: []string{"T"}, AliasOf: "T[]"},
+		{Name: "Box", Kind: typemap.TypeDefInterface, TypeParams: []string{"T", "U"}, Fields: []typemap.Field{
+			{Name: "value", Type: "U", Comment: "T is not stored."},
+			{Name: "label", Type: `"T"`},
+		}},
+		{Name: "Keyed", Kind: typemap.TypeDefAlias, TypeParams: []string{"K", "V"}, TypeParamBounds: []string{"string", "K"}, AliasOf: "string"},
+		{Name: "Taken", Kind: typemap.TypeDefAlias, TypeParams: []string{"T", "_T"}, AliasOf: "number"},
+	}
+	var buf bytes.Buffer
+	if err := codegen.WriteTypes(&buf, defs); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`export type Kind<_P> = "queued" | "P" | (string & {});`,
+		"export type ID<_T> = string;",
+		"export type List<T> = T[];",
+		"export interface Box<_T, U> {",
+		// K is used by V's constraint.
+		"export type Keyed<K extends string, _V extends K> = string;",
+		"export type Taken<__T, ___T> = number;",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	tstest.Compile(t, map[string]string{
+		"types.ts": out,
+		"use.ts": `import type { Kind, ID, List, Box, Keyed, Taken } from "./types";
+export type Use = [Kind<number>, ID<string>, List<number>, Box<boolean, string>, Keyed<"a", "a">, Taken<1, 2>];
+`,
+	}, []string{"--noUnusedLocals", "--noUnusedParameters"})
+}
+
+// Generic types over basic types, a phantom generic struct, and types named
+// like the fixed Zod helpers generate files that compile, also under
+// noUnusedLocals and noUnusedParameters for the types, and validate.
+func TestGenericBasicTypesGenerateValidTypeScript(t *testing.T) {
+	result, err := analysis.Analyze([]string{"."}, testdataDir("genericscalars"), analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	var router, enums bytes.Buffer
+	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	if err := codegen.WriteEnums(&enums, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`export type Kind<_P> = "queued" | "exit" | (string & {});`,
+		"export type ID<_T> = string;",
+		"export type Level<_T> = 1 | number;",
+		"export interface Ref<T> {",
+		"export interface Tagged<_T> {",
+		"kind: Kind<Queued>;",
+		"by_kind: Partial<Record<Kind<Exit>, boolean>>;",
+		"save: $Mutation<Input, Kind<Queued>>;",
+	} {
+		if !strings.Contains(router.String(), want) {
+			t.Errorf("types missing %q:\n%s", want, router.String())
+		}
+	}
+	tstest.Compile(t, map[string]string{"trpc.ts": router.String(), "enums.ts": enums.String()}, []string{"--noUnusedLocals", "--noUnusedParameters"})
+	for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
+		var schemas bytes.Buffer
+		if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, style, codegen.ZodOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(schemas.String(), "Kind_") {
+			t.Errorf("instantiations of Kind should share KindSchema:\n%s", schemas.String())
+		}
+		tstest.Run(t, map[string]string{
+			"trpc.ts":  router.String(),
+			"zod.ts":   schemas.String(),
+			"enums.ts": enums.String(),
+			"main.ts": `import type { Input } from "./trpc";
+import { InputSchema, KindSchema, decodeGoJSON } from "./zod";
+import { KindEnum } from "./enums";
+
+const input: Input = {
+  kind: KindEnum.queued,
+  exit: "exit",
+  id: "job-1",
+  level: 1,
+  kinds: ["queued", "custom"],
+  by_kind: { exit: true },
+  ref: { id: "exit-1" },
+  tagged: { name: "t" },
+  value: "on",
+  issues: [{ count: 0 }, { count: 2 }],
+  issue: { email: "ana@example.com", next: { email: "josé@example.com" } },
+};
+InputSchema.parse(input);
+KindSchema.parse("anything");
+for (const invalid of [{ ...input, exit: "queued" }, { ...input, id: "" }, { ...input, issues: [{ count: -1 }, { count: 0 }] }, { ...input, issue: { email: "ana", next: undefined } }]) {
+  if (InputSchema.safeParse(invalid).success) throw new Error("accepted " + JSON.stringify(invalid));
+}
+if (!decodeGoJSON(InputSchema, JSON.stringify(input)).success) throw new Error("decodeGoJSON rejected the input");
+`,
+		}, "main.ts")
+	}
 }

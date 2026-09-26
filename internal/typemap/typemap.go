@@ -27,23 +27,23 @@ const (
 // TypeDef represents a top-level TypeScript type declaration.
 type TypeDef struct {
 	ID              string // fully-qualified: "github.com/foo/models.User"
-	PkgPath         string // "github.com/foo/models"
-	PkgName         string // "models"
+	PkgPath         string
+	PkgName         string
 	Name            string
 	Kind            TypeDefKind
-	Comment         string       // Go doc comment → JSDoc
-	TypeParams      []string     // Generic type parameter names: ["T", "U"]
-	TypeParamBounds []string     // TypeScript constraint per TypeParams entry; "" leaves it unconstrained.
-	ZodExtends      []string     // Concrete schema identities for generic inheritance bases.
-	Extends         []string     // base types for TypeScript extends clause
-	ExtendsAt       []int        // Own fields declared before each Extends base; nil places every base first.
-	Refinements     []Refinement // cross-field validation constraints → .refine()
-	Fields          []Field      // Kind == TypeDefInterface
-	UnionMembers    []string     // Kind == TypeDefUnion (TS-formatted values)
-	AliasOf         string       // Kind == TypeDefAlias (e.g., "string")
-	Underlying      *Field       // Original Go metadata for an alias target.
-	Specializations []TypeDef    // Concrete generic schemas; TypeScript keeps the generic declaration.
-	InstanceOf      string       // Fully instantiated generic TypeScript type for a specialization.
+	Comment         string // Go doc comment → JSDoc
+	TypeParams      []string
+	TypeParamBounds []string // TypeScript constraint per TypeParams entry; "" leaves it unconstrained.
+	ZodExtends      []string // Concrete schema identities for generic inheritance bases.
+	Extends         []string
+	ExtendsAt       []int // Own fields declared before each Extends base; nil places every base first.
+	Refinements     []Refinement
+	Fields          []Field   // Kind == TypeDefInterface
+	UnionMembers    []string  // Kind == TypeDefUnion (TS-formatted values)
+	AliasOf         string    // Kind == TypeDefAlias (e.g., "string")
+	Underlying      *Field    // Go metadata of a union's or alias's underlying type.
+	Specializations []TypeDef // Concrete generic schemas; TypeScript keeps the generic declaration.
+	InstanceOf      string    // Fully instantiated generic TypeScript type for a specialization.
 }
 
 // IsStringUnion reports whether this is a non-empty string-literal union.
@@ -76,7 +76,7 @@ type ElementType struct {
 	GoType        string          // Go type display for validator fallback comparisons.
 	Type          string          // TypeScript representation, preserving named references.
 	Inline        *TypeDef        // Anonymous struct metadata.
-	Key           *ElementType    // Map key metadata.
+	Key           *ElementType
 	GoKind        string
 	IsPointer     bool
 	Element       *ElementType
@@ -86,17 +86,17 @@ type ElementType struct {
 type Field struct {
 	ValidatorKind     string // Dereferenced validator kind, independent of JSON/Zod mapping.
 	Equality          *GoEqualityType
-	GoName            string       // Original Go field name, before JSON renaming/promotion.
-	TypeOverride      bool         // Explicit tstype; public writers must preserve the supplied type.
-	ValidationError   string       // Configuration/tag errors reported before schema output.
-	ArrayLen          *int64       // Fixed Go array length, including zero-length arrays.
-	WhenAnyPresent    []string     // JSON siblings that instantiate the same embedded pointer.
-	EnumValues        []string     // Declared constant union values, retained across JSON string encoding.
-	GoType            string       // Go type display for validator fallback comparisons.
-	Inline            *TypeDef     // Anonymous struct metadata.
-	Key               *ElementType // Map key metadata.
-	MapKey            bool         // Value is a JSON object key.
-	JSONString        bool         // encoding/json string option for supported scalar kinds.
+	GoName            string   // Original Go field name, before JSON renaming/promotion.
+	TypeOverride      bool     // Explicit tstype; public writers must preserve the supplied type.
+	ValidationError   string   // Configuration/tag errors reported before schema output.
+	ArrayLen          *int64   // Fixed Go array length, including zero-length arrays.
+	WhenAnyPresent    []string // JSON siblings that instantiate the same embedded pointer.
+	EnumValues        []string // Declared constant union values, retained across JSON string encoding.
+	GoType            string   // Go type display for validator fallback comparisons.
+	Inline            *TypeDef // Anonymous struct metadata.
+	Key               *ElementType
+	MapKey            bool // Value is a JSON object key.
+	JSONString        bool // encoding/json string option for supported scalar kinds.
 	Name              string
 	Type              string
 	ZodType           string // Schema type, preserving Go generic identity and ignoring tstype overrides.
@@ -184,7 +184,7 @@ const TokenDelim = "§"
 // Tokens preserve type identity through string composition (arrays, generics, etc.).
 func (m *Mapper) typeToken(id, shortName string) string {
 	m.names[id] = shortName
-	m.resolved = nil // invalidate cache
+	m.resolved = nil
 	return TokenDelim + id + TokenDelim
 }
 
@@ -204,7 +204,6 @@ func ResolveTokens(s string, display map[string]string) string {
 		b.WriteString(before)
 		id, after, ok := strings.Cut(rest, TokenDelim)
 		if !ok {
-			// Malformed token — write delimiter and continue.
 			b.WriteString(TokenDelim)
 			s = rest
 			continue
@@ -220,9 +219,8 @@ func ResolveTokens(s string, display map[string]string) string {
 	return b.String()
 }
 
-// displayNames computes the mapping from TypeID → display name. If no
-// collisions exist, display names equal short names; otherwise
-// UniqueTypeNames prefixes package path segments until the names are distinct.
+// displayNames maps each TypeID to its display name, as UniqueTypeNames
+// assigns them.
 func (m *Mapper) displayNames() map[string]string {
 	if m.resolved != nil {
 		return m.resolved
@@ -236,8 +234,7 @@ func (m *Mapper) displayNames() map[string]string {
 	return m.resolved
 }
 
-// Resolve resolves type tokens in a string to display names.
-// Used by codegen to resolve ProcEntry InputTS/OutputTS.
+// Resolve replaces the type tokens in s with display names.
 func (m *Mapper) Resolve(s string) string {
 	return ResolveTokens(s, m.displayNames())
 }
@@ -274,7 +271,6 @@ func (m *Mapper) Defs() []TypeDef {
 	display := m.displayNames()
 	var result []TypeDef
 	for _, d := range m.defs {
-		// Resolve display name.
 		if name, ok := display[d.ID]; ok {
 			d.Name = name
 		}
@@ -306,8 +302,8 @@ func (m *Mapper) ConvertSubscriptionOutput(t types.Type) string {
 	return m.convertSubscriptionOutput(t, m.convert)
 }
 
-// ConvertSubscriptionOutputZod preserves concrete Go identity inside tracked
-// event payloads for writers that need the decoded array shape.
+// ConvertSubscriptionOutputZod is ConvertSubscriptionOutput with the payload
+// converted by ConvertZod, for writers that need the decoded array shape.
 func (m *Mapper) ConvertSubscriptionOutputZod(t types.Type) string {
 	return m.convertSubscriptionOutput(t, m.ConvertZod)
 }
@@ -360,7 +356,6 @@ func (m *Mapper) convert(t types.Type) string {
 		return basicToTS(t)
 
 	case *types.Struct:
-		// Anonymous struct — inline.
 		return m.inlineStruct(t)
 
 	case *types.Interface:
@@ -488,7 +483,6 @@ func basicToTS(t *types.Basic) string {
 }
 
 // resolveStructDef registers a named struct type as a TypeScript interface.
-// Handles both generic and non-generic types.
 func (m *Mapper) resolveStructDef(id, name string, named *types.Named) {
 	if m.seen[id] {
 		return
@@ -525,15 +519,19 @@ func (m *Mapper) registerUnion(id, name string, meta TypeMeta, obj types.Object)
 	}
 	m.seen[id] = true
 	defer m.definitionScope()()
+	underlying := obj.Type().Underlying()
+	params, bounds := declarationTypeParams(obj, underlying)
 	m.defs[id] = TypeDef{
-		ID:           id,
-		PkgPath:      pkgPath(obj),
-		PkgName:      pkgName(obj),
-		Name:         name,
-		Kind:         TypeDefUnion,
-		Comment:      meta.Comment,
-		UnionMembers: meta.ConstValues,
-		Underlying:   m.typeField(obj.Type().Underlying()),
+		ID:              id,
+		PkgPath:         pkgPath(obj),
+		PkgName:         pkgName(obj),
+		Name:            name,
+		Kind:            TypeDefUnion,
+		Comment:         meta.Comment,
+		UnionMembers:    meta.ConstValues,
+		Underlying:      m.typeField(underlying),
+		TypeParams:      params,
+		TypeParamBounds: bounds,
 	}
 }
 
@@ -546,16 +544,24 @@ func (m *Mapper) registerAlias(id, name string, underlying types.Type, meta Type
 	// The underlying type is described on behalf of the named type, so a
 	// recursive occurrence stops at its name, as it does in reflection.
 	m.describing.Set(obj.Type(), true)
+	params, bounds := declarationTypeParams(obj, underlying)
 	m.defs[id] = TypeDef{
-		ID:         id,
-		PkgPath:    pkgPath(obj),
-		PkgName:    pkgName(obj),
-		Name:       name,
-		Kind:       TypeDefAlias,
-		Comment:    meta.Comment,
-		AliasOf:    m.convert(underlying),
-		Underlying: m.typeField(underlying),
+		ID:              id,
+		PkgPath:         pkgPath(obj),
+		PkgName:         pkgName(obj),
+		Name:            name,
+		Kind:            TypeDefAlias,
+		Comment:         meta.Comment,
+		AliasOf:         m.convert(underlying),
+		Underlying:      m.typeField(underlying),
+		TypeParams:      params,
+		TypeParamBounds: bounds,
 	}
+}
+
+// declarationTypeParams returns the type parameters a generic named type or
+// alias declares, and the TypeScript constraint each needs.
+func declarationTypeParams(obj types.Object, underlying types.Type) (names, bounds []string) {
 	var params *types.TypeParamList
 	switch t := obj.Type().(type) {
 	case *types.Named:
@@ -563,14 +569,13 @@ func (m *Mapper) registerAlias(id, name string, underlying types.Type, meta Type
 	case *types.Alias:
 		params = t.TypeParams()
 	}
-	if params.Len() > 0 {
-		d := m.defs[id]
-		for param := range params.TypeParams() {
-			d.TypeParams = append(d.TypeParams, param.Obj().Name())
-		}
-		d.TypeParamBounds = typeParamBounds(params, underlying)
-		m.defs[id] = d
+	if params.Len() == 0 {
+		return nil, nil
 	}
+	for param := range params.TypeParams() {
+		names = append(names, param.Obj().Name())
+	}
+	return names, typeParamBounds(params, underlying)
 }
 
 func pkgPath(obj types.Object) string {
@@ -655,7 +660,6 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends,
 }
 
 func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty bool, tstag TSTypeTag, hasTSTag bool, fieldComments map[int]string, index int) Field {
-	// The descriptor already holds the schema type and kind of the field.
 	descriptor := m.describeType(field.Type())
 	f := Field{
 		GoName:        field.Name(),
@@ -737,6 +741,9 @@ func (m *Mapper) inlineStruct(st *types.Struct) string {
 	return InlineObjectType(fields)
 }
 
+// ParseJSONTag returns the key encoding/json uses for a field with the struct
+// tag rawTag, or "" for its Go name; whether omitempty or omitzero is set; and
+// whether the decoder never sets the field.
 func ParseJSONTag(rawTag string) (name string, omitempty bool, skip bool) {
 	tag := reflect.StructTag(rawTag)
 	jsonTag, ok := tag.Lookup("json")
@@ -758,8 +765,9 @@ func isPointer(t types.Type) bool {
 	return ok
 }
 
-// goKind returns a Go kind string for Zod type discrimination.
-// Dereferences pointers and resolves named types to their underlying basic kind.
+// goKind returns the kind Zod schemas discriminate on for t behind any
+// pointers: a well-known type such as time.Time, a basic kind, or a composite
+// kind such as "slice".
 func goKind(t types.Type) string {
 	// Resolve aliases at every pointer level; aliases of pointers have the
 	// same validator semantics as the pointer they name.
@@ -786,7 +794,6 @@ func goKind(t types.Type) string {
 		}
 	}
 
-	// Resolve to underlying type.
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
 		if kind := basicKindNames[u.Kind()]; kind != "" {
@@ -794,7 +801,6 @@ func goKind(t types.Type) string {
 		}
 		return "unknown"
 	case *types.Slice:
-		// []byte is special.
 		if basic, ok := types.Unalias(u.Elem()).Underlying().(*types.Basic); ok && basic.Kind() == types.Byte {
 			return "[]byte"
 		}

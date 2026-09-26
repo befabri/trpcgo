@@ -43,6 +43,7 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	return d
 }
 
+// ResolveField is ResolveTypeDef for a field.
 func ResolveField(f Field, display map[string]string) Field {
 	f.Equality = cloneGoEquality(f.Equality)
 	if f.ArrayLen != nil {
@@ -87,9 +88,10 @@ func resolveElement(e *ElementType, display map[string]string) *ElementType {
 	return &resolved
 }
 
-// JSONStringOption follows encoding/json's restriction of the string option
-// to booleans, strings, integer kinds, and floating point kinds. json.Number
-// is a string kind, so it takes the option too.
+// JSONStringOption reports whether tag sets encoding/json's string option on
+// a field whose Go kind is kind. encoding/json honors it only on booleans,
+// strings, integer kinds and floating-point kinds; json.Number is a string
+// kind.
 func JSONStringOption(tag, kind string) bool {
 	switch kind {
 	case "string", "bool", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "json.Number":
@@ -157,8 +159,8 @@ func (m *Mapper) describeType(t types.Type) *ElementType {
 	return d
 }
 
-// containsTypeParameter distinguishes concrete instantiations from generic
-// references encountered while traversing a declaration's recursive body.
+// containsTypeParameter reports whether t refers to a type parameter, as an
+// instantiation inside a generic declaration's body may.
 func containsTypeParameter(t types.Type, seen map[types.Type]bool) bool {
 	t = types.Unalias(t)
 	if seen[t] {
@@ -215,8 +217,9 @@ func (m *Mapper) resolveSpecialization(t *types.Named, originID, name, instanceO
 	m.specializations[id] = d
 }
 
-// SpecializationName is stable across traversal order and identical in the
-// static and reflection mappers when their fully-qualified identities agree.
+// SpecializationName returns the schema name of id, an instantiation of the
+// generic type name. It depends on id alone, so the static and reflection
+// mappers agree on it in any traversal order.
 func SpecializationName(name, id string) string {
 	digest := sha256.Sum256([]byte(id))
 	return fmt.Sprintf("%s_%x", name, digest[:8])
@@ -234,14 +237,23 @@ func (m *Mapper) convertNamedInstance(t *types.Named) string {
 		args = append(args, m.convert(arg))
 	}
 	instanceOf := fmt.Sprintf("%s<%s>", m.typeToken(originID, name), strings.Join(args, ", "))
-	if !containsTypeParameter(t, make(map[types.Type]bool)) {
+	if !containsTypeParameter(t, make(map[types.Type]bool)) && !basicInstance(t) {
 		m.resolveSpecialization(t, originID, name, instanceOf)
 	}
 	return instanceOf
 }
 
-// ConvertZod preserves the identity of concrete Go generic arguments whose
-// public TypeScript representations may coincide (for example int8 and int64).
+// basicInstance reports an instantiation of a generic type over a basic type.
+// Such a type cannot use its type parameters, so every instantiation has the
+// generic declaration's schema.
+func basicInstance(t *types.Named) bool {
+	_, ok := t.Underlying().(*types.Basic)
+	return ok && t.TypeArgs().Len() > 0
+}
+
+// ConvertZod is Convert for Zod schemas. It names each concrete
+// instantiation's specialization, so Box[int8] and Box[int64], both
+// Box<number> in TypeScript, keep distinct schemas.
 func (m *Mapper) ConvertZod(t types.Type) string {
 	public := m.convert(t)
 	if alias, ok := t.(*types.Alias); ok && alias.TypeArgs().Len() > 0 {
@@ -250,6 +262,13 @@ func (m *Mapper) ConvertZod(t types.Type) string {
 	t = types.Unalias(t)
 	switch t := t.(type) {
 	case *types.Named:
+		if basicInstance(t) {
+			origin := t.Origin().Obj()
+			if id := TypeID(origin); m.seen[id] {
+				return m.typeToken(id, origin.Name())
+			}
+			return public
+		}
 		if t.TypeArgs().Len() > 0 && !containsTypeParameter(t, make(map[types.Type]bool)) {
 			id := types.TypeString(t, func(p *types.Package) string { return p.Path() })
 			if _, exists := m.specializations[id]; exists {
