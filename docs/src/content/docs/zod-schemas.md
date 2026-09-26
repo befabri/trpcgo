@@ -96,16 +96,17 @@ Convert numeric and boolean form values before parsing; generated schemas do not
 Keep form rules in a separate schema so regenerating files preserves your changes. For example, add an email confirmation field to the generated user input:
 
 ```ts
-import { z } from 'zod';
 import { CreateUserInputSchema } from '../gen/zod.js';
 
 export const CreateUserFormSchema = CreateUserInputSchema.safeExtend({
-  confirmEmail: z.email(),
+  confirmEmail: CreateUserInputSchema.shape.email,
 }).refine((value) => value.email === value.confirmEmail, {
   message: 'Email addresses must match.',
   path: ['confirmEmail'],
 });
 ```
+
+Reuse a generated field schema, such as `CreateUserInputSchema.shape.email`, rather than a Zod built-in such as `z.email()`. The built-in rejects addresses the server accepts, such as `josé@example.com`.
 
 Use [`.safeExtend()`](https://zod.dev/api#safeextend) to keep refinements from the generated schema. Generated object schemas are plain Zod objects, so `.shape`, `.pick()`, and `z.toJSONSchema()` work too.
 
