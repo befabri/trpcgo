@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/befabri/trpcgo"
@@ -14,7 +16,9 @@ import (
 // tRPC's TanStack React Query integration sends direction with every page of
 // an infinite query, and browsers resend Last-Event-Id when an EventSource
 // reconnects. Strict input drops these keys when the input struct does not
-// declare them and keeps rejecting everything else.
+// declare them and keeps rejecting everything else, including a repeated
+// reserved key. A field that would receive one only by case fails
+// registration, since strict input would reject every such key.
 
 type cursorPageInput struct {
 	Limit  int     `json:"limit,omitempty"`
@@ -78,10 +82,18 @@ func TestStrictInputInfiniteQueryDirection(t *testing.T) {
 			wantData: `{"cursor":"abc","direction":"backward"}`,
 		},
 		{
-			name:     "direction declared by field name reaches the handler",
-			register: echoQuery[cursorUntaggedDirectionInput],
-			input:    `{"cursor":"abc","direction":"forward"}`,
-			wantData: `{"cursor":"abc","Direction":"forward"}`,
+			name:     "repeated reserved key",
+			register: echoQuery[cursorPageInput],
+			input:    `{"cursor":"abc","direction":"forward","direction":"backward"}`,
+			wantCode: "BAD_REQUEST",
+			wantMsg:  `duplicate key "direction" in input`,
+		},
+		{
+			name:     "repeated declared direction",
+			register: echoQuery[cursorDirectionInput],
+			input:    `{"cursor":"abc","direction":"forward","direction":"backward"}`,
+			wantCode: "BAD_REQUEST",
+			wantMsg:  `duplicate key "direction" in input`,
 		},
 		{
 			name:     "query without cursor rejects direction",
@@ -226,4 +238,83 @@ func TestStrictInputSubscriptionReconnectWithoutLastEventID(t *testing.T) {
 		t.Errorf("handler input = %+v, want channel general", in)
 	}
 	parseSSEEvents(t, resp, 3)
+}
+
+// Strict input would reject every direction or lastEventId key that selects a
+// field only by case, including one the server merges from the Last-Event-Id
+// header, so strict routers refuse to register such a field. Lenient ones
+// bind the key to it.
+func TestStrictInputRejectsReservedKeyFieldsAtRegistration(t *testing.T) {
+	type untaggedLastEventID struct {
+		LastEventId string
+	}
+	type offsetUntaggedDirection struct {
+		Page      int `json:"page"`
+		Direction string
+	}
+	const (
+		directionErr   = `trpcgo: query "list": input field Direction receives the "direction" key only by case, which strict input rejects; tag it json:"direction"`
+		lastEventIDErr = `trpcgo: subscription "events": input field LastEventId receives the "lastEventId" key only by case, which strict input rejects; tag it json:"lastEventId"`
+	)
+	subscribe := func(r *trpcgo.Router) error {
+		return trpcgo.Subscribe(r, "events", func(ctx context.Context, in untaggedLastEventID) (<-chan string, error) {
+			ch := make(chan string, 1)
+			ch <- "last=" + in.LastEventId
+			close(ch)
+			return ch, nil
+		})
+	}
+	query := func(r *trpcgo.Router) error {
+		return trpcgo.Query(r, "list", func(ctx context.Context, in cursorUntaggedDirectionInput) (cursorUntaggedDirectionInput, error) {
+			return in, nil
+		})
+	}
+
+	strict := trpcgo.NewRouter()
+	if err := query(strict); err == nil || err.Error() != directionErr {
+		t.Errorf("Query = %v, want %s", err, directionErr)
+	}
+	if err := subscribe(strict); err == nil || err.Error() != lastEventIDErr {
+		t.Errorf("Subscribe = %v, want %s", err, lastEventIDErr)
+	}
+	// Without a cursor, tRPC offers no infinite query and sends no direction.
+	if err := trpcgo.Query(strict, "offset", func(ctx context.Context, in offsetUntaggedDirection) (int, error) { return in.Page, nil }); err != nil {
+		t.Errorf("Query without a cursor = %v, want success", err)
+	}
+
+	lenient := trpcgo.NewRouter(trpcgo.WithStrictInput(false))
+	if err := query(lenient); err != nil {
+		t.Fatal(err)
+	}
+	if err := subscribe(lenient); err != nil {
+		t.Fatal(err)
+	}
+	for _, merge := range []func() error{
+		func() error { return trpcgo.NewRouter().Merge(lenient) },
+		func() error { _, err := trpcgo.MergeRouters(lenient); return err },
+	} {
+		if err := merge(); err == nil || !strings.HasPrefix(err.Error(), "trpcgo: Merge: ") {
+			t.Errorf("merging into a strict router = %v, want a Merge error", err)
+		}
+	}
+	if err := trpcgo.NewRouter(trpcgo.WithStrictInput(false)).Merge(lenient); err != nil {
+		t.Errorf("merging into a lenient router = %v, want success", err)
+	}
+
+	server := newTestServer(t, trpc.NewHandler(lenient, "/trpc"))
+	resp := mustGet(t, server, "/trpc/list?input="+url.QueryEscape(`{"cursor":"abc","direction":"forward"}`))
+	if data := resultData(t, decodeJSON(t, resp)); data["Direction"] != "forward" {
+		t.Errorf("lenient handler input = %v, want the folded direction", data)
+	}
+	req, _ := http.NewRequest("GET", server.URL+"/trpc/events", nil)
+	req.Header.Set("Last-Event-Id", "evt-7")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	events := parseSSEEvents(t, resp, 3)
+	if !slices.ContainsFunc(events, func(e sseEvent) bool { return strings.Contains(e.data, "last=evt-7") }) {
+		t.Errorf("lenient reconnect events = %+v, want the merged event ID", events)
+	}
 }

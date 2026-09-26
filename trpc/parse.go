@@ -1,15 +1,18 @@
 package trpc
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/befabri/trpcgo"
+	"github.com/befabri/trpcgo/internal/gojson"
 )
 
 // parsedRequest represents a single procedure call extracted from an HTTP request.
@@ -29,7 +32,8 @@ func containsTraversal(path string) bool {
 }
 
 // parseRequest extracts procedure path(s) and input(s) from an HTTP request.
-func parseRequest(r *http.Request, basePath string, isBatch bool, maxBodySize int64) ([]parsedRequest, error) {
+// Strict input rejects a batch that repeats a call index.
+func parseRequest(r *http.Request, basePath string, isBatch bool, maxBodySize int64, strict bool) ([]parsedRequest, error) {
 	rawPath, ok := stripBasePath(r.URL.Path, basePath)
 	if !ok || rawPath == "" {
 		return nil, trpcgo.NewError(trpcgo.CodeNotFound, "no procedure path specified")
@@ -51,27 +55,27 @@ func parseRequest(r *http.Request, basePath string, isBatch bool, maxBodySize in
 	if slices.ContainsFunc(paths, containsTraversal) {
 		return nil, trpcgo.NewError(trpcgo.CodeBadRequest, "invalid procedure path")
 	}
-	var indexedInputs map[string]json.RawMessage
+	var rawInputs []byte
 	if r.Method == http.MethodGet {
 		rawInput := r.URL.Query().Get("input")
 		if maxBodySize > 0 && int64(len(rawInput)) > maxBodySize {
 			return nil, trpcgo.NewError(trpcgo.CodePayloadTooLarge, "query input too large")
 		}
-		if rawInput != "" {
-			if err := json.Unmarshal([]byte(rawInput), &indexedInputs); err != nil {
-				return nil, trpcgo.NewError(trpcgo.CodeParseError, "failed to parse batch input")
-			}
-		}
+		rawInputs = []byte(rawInput)
 	} else {
 		body, err := readBody(r, maxBodySize)
 		if err != nil {
 			return nil, err
 		}
-		if len(body) > 0 {
-			if err := json.Unmarshal(body, &indexedInputs); err != nil {
-				return nil, trpcgo.NewError(trpcgo.CodeParseError, "failed to parse batch input")
-			}
+		rawInputs = body
+	}
+	var indexedInputs map[string]json.RawMessage
+	if len(rawInputs) > 0 {
+		inputs, err := batchInputs(rawInputs, strict)
+		if err != nil {
+			return nil, err
 		}
+		indexedInputs = inputs
 	}
 
 	results := make([]parsedRequest, len(paths))
@@ -157,7 +161,34 @@ func stripBasePath(path, basePath string) (string, bool) {
 	return "", false
 }
 
-// mergeLastEventId reads the lastEventId from the request and merges it into input.
+// batchInputs returns the inputs of a batch by call index from raw, a JSON
+// object or null. Strict input rejects an index given twice; otherwise the
+// last copy wins, as it does in json.Unmarshal.
+func batchInputs(raw []byte, strict bool) (map[string]json.RawMessage, error) {
+	raw = bytes.TrimSpace(raw)
+	if string(raw) == "null" {
+		return nil, nil
+	}
+	members, rest, ok := gojson.ObjectMembers(raw)
+	if !ok || len(rest) > 0 {
+		return nil, trpcgo.NewError(trpcgo.CodeParseError, "failed to parse batch input")
+	}
+	inputs := make(map[string]json.RawMessage, len(members))
+	for _, m := range members {
+		if _, repeated := inputs[m.Name]; repeated && strict {
+			return nil, trpcgo.NewError(trpcgo.CodeBadRequest, fmt.Sprintf("duplicate key %s in batch input", gojson.QuoteKey(m.Name)))
+		}
+		inputs[m.Name] = m.Value
+	}
+	return inputs, nil
+}
+
+// mergeLastEventId sets the lastEventId member of input to the event ID a
+// reconnecting client sends in the Last-Event-Id header or, failing that, in
+// the query, replacing the value of any lastEventId the input has. Every
+// member keeps its place, repeats included, so strict input still rejects a
+// repeated key. input is returned unchanged when it is not a JSON object or
+// null.
 func mergeLastEventId(r *http.Request, input json.RawMessage) json.RawMessage {
 	lastEventId := r.Header.Get("Last-Event-Id")
 	if lastEventId == "" {
@@ -167,17 +198,56 @@ func mergeLastEventId(r *http.Request, input json.RawMessage) json.RawMessage {
 	if lastEventId == "" {
 		return input
 	}
-	var obj map[string]json.RawMessage
-	if len(input) > 0 {
-		if err := json.Unmarshal(input, &obj); err != nil {
+	var members []gojson.Member
+	if trimmed := bytes.TrimSpace(input); len(input) > 0 && string(trimmed) != "null" {
+		object, rest, ok := gojson.ObjectMembers(trimmed)
+		if !ok || len(rest) > 0 {
 			return input
 		}
+		members = object
 	}
-	if obj == nil {
-		obj = make(map[string]json.RawMessage)
+	id, _ := json.Marshal(lastEventId)
+	var out bytes.Buffer
+	out.WriteByte('{')
+	merged := false
+	member := func(key string, value []byte) {
+		if out.Len() > 1 {
+			out.WriteByte(',')
+		}
+		if key == "lastEventId" {
+			value, merged = id, true
+		}
+		name, _ := json.Marshal(key)
+		out.Write(name)
+		out.WriteByte(':')
+		out.Write(value)
 	}
-	idVal, _ := json.Marshal(lastEventId)
-	obj["lastEventId"] = idVal
-	merged, _ := json.Marshal(obj)
-	return merged
+	for _, m := range members {
+		member(m.Name, m.Value)
+	}
+	if !merged {
+		member("lastEventId", id)
+	}
+	out.WriteByte('}')
+	return out.Bytes()
+}
+
+// ambiguousRequest returns an error for a query string net/url cannot parse
+// and for a repeated query parameter or header the handler reads, or nil. Go
+// reads the first copy of a repeated parameter and drops a pair it cannot
+// parse, while a proxy in front of the server may read another.
+func ambiguousRequest(r *http.Request) *trpcgo.Error {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return trpcgo.NewError(trpcgo.CodeBadRequest, "invalid query string")
+	}
+	for _, name := range []string{"input", "batch", "lastEventId", "Last-Event-Id"} {
+		if len(query[name]) > 1 {
+			return trpcgo.NewError(trpcgo.CodeBadRequest, fmt.Sprintf("repeated query parameter %q", name))
+		}
+	}
+	if len(r.Header.Values("Last-Event-Id")) > 1 {
+		return trpcgo.NewError(trpcgo.CodeBadRequest, `repeated header "Last-Event-Id"`)
+	}
+	return nil
 }

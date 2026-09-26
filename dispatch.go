@@ -26,6 +26,7 @@ type ProcedureEntry struct {
 	meta            any
 	inputType       reflect.Type
 	reservedKeys    []string
+	keyPlan         *keyPlan
 	outputType      reflect.Type
 	handler         HandlerFunc
 	outputValidator func(any) error
@@ -103,6 +104,7 @@ func (r *Router) BuildProcedureMap() *ProcedureMap {
 			meta:            proc.meta,
 			inputType:       proc.inputType,
 			reservedKeys:    proc.reservedKeys,
+			keyPlan:         proc.keyPlan,
 			outputType:      proc.outputType,
 			handler:         applyMiddleware(proc.handler, middleware, proc.middleware),
 			outputValidator: proc.outputValidator,
@@ -191,21 +193,29 @@ func (r *Router) decodeInput(entry *ProcedureEntry, raw json.RawMessage) (any, e
 	}
 	ptr := reflect.New(entry.inputType)
 	if len(raw) > 0 {
-		if err := r.decodeRawInput(ptr, raw, entry.reservedKeys); err != nil {
+		if err := r.decodeRawInput(ptr, raw, entry.reservedKeys, entry.keyPlan); err != nil {
 			return nil, err
 		}
 	}
 	return ptr.Elem().Interface(), nil
 }
 
-// decodeRawInput fills ptr from raw. Strict decoding first drops the reserved
-// protocol keys that the input struct does not declare.
-func (r *Router) decodeRawInput(ptr reflect.Value, raw json.RawMessage, reserved []string) error {
+// decodeRawInput fills ptr from raw. Strict decoding drops the reserved
+// protocol keys that the input struct does not declare, decodes the rest, and
+// then checks the keys of raw itself against keys, the input type's plan. The
+// check reads raw rather than the stripped copy, so a repeated reserved key
+// is rejected like any other, and it runs after decoding, so it only walks
+// JSON the decoder accepted.
+func (r *Router) decodeRawInput(ptr reflect.Value, raw json.RawMessage, reserved []string, keys *keyPlan) error {
 	if r.opts.strictInput {
+		decoded := raw
 		if len(reserved) > 0 {
-			raw = stripTopLevelKeys(raw, reserved)
+			decoded = stripTopLevelKeys(raw, reserved)
 		}
-		return decodeStrictInput(ptr, raw)
+		if err := decodeStrictInput(ptr, decoded); err != nil {
+			return err
+		}
+		return checkInputKeys(keys, raw)
 	}
 	if err := json.Unmarshal(raw, ptr.Interface()); err != nil {
 		return NewError(CodeParseError, "failed to parse input")

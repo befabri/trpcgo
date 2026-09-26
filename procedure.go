@@ -29,6 +29,7 @@ type procedure struct {
 	meta            any
 	inputType       reflect.Type
 	reservedKeys    []string // protocol keys strict input drops, see reservedInputKeys
+	keyPlan         *keyPlan
 	outputType      reflect.Type
 	outputValidator func(any) error
 	outputParser    func(any) (any, error)

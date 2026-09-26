@@ -131,7 +131,7 @@ Use a message ID or database cursor that your handler can use to resume the stre
 
 ## Reconnect Input
 
-When the client reconnects, it sends the last event ID. Add `lastEventId` to your input struct so your handler can read it:
+When the client reconnects, it sends the last event ID. Add a field with the `lastEventId` JSON key to your input struct so your handler can read it:
 
 ```go
 type StreamInput struct {
@@ -147,7 +147,7 @@ Sources are checked in this order:
 
 Use `input.LastEventID` to load missed messages from your message store. Your application handles storing and replaying events.
 
-If your input struct does not declare `lastEventId`, strict input drops it instead of rejecting the reconnect.
+If your input struct does not declare `lastEventId`, strict input drops it instead of rejecting the reconnect. A field that matches `lastEventId` only by case, such as an untagged `LastEventID`, fails registration.
 
 ## Final Values
 

@@ -2,9 +2,11 @@ package trpcgo_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/befabri/trpcgo"
@@ -88,4 +90,45 @@ func BenchmarkCall(b *testing.B) {
 			}
 		}
 	})
+}
+
+type benchItem struct {
+	ID    string            `json:"id"`
+	Tags  []string          `json:"tags"`
+	Attrs map[string]string `json:"attrs"`
+}
+
+type benchInput struct {
+	Name  string      `json:"name"`
+	Items []benchItem `json:"items"`
+}
+
+// BenchmarkRawCallInput measures decoding a nested input, where strict input
+// also checks every key.
+func BenchmarkRawCallInput(b *testing.B) {
+	var raw strings.Builder
+	raw.WriteString(`{"name":"bench","items":[`)
+	for i := range 50 {
+		if i > 0 {
+			raw.WriteByte(',')
+		}
+		fmt.Fprintf(&raw, `{"id":"item-%d","tags":["a","b","c"],"attrs":{"color":"red","size":"large"}}`, i)
+	}
+	raw.WriteString(`]}`)
+	input := json.RawMessage(raw.String())
+	for _, strict := range []bool{true, false} {
+		b.Run(fmt.Sprintf("strict=%v", strict), func(b *testing.B) {
+			router := trpcgo.NewRouter(trpcgo.WithStrictInput(strict))
+			trpcgo.MustQuery(router, "items", func(ctx context.Context, in benchInput) (int, error) {
+				return len(in.Items), nil
+			})
+			ctx := b.Context()
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := router.RawCall(ctx, "items", input); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }

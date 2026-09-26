@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/befabri/trpcgo/internal/gojson"
 )
 
 func TestReservedInputKeys(t *testing.T) {
@@ -82,6 +85,84 @@ func TestReservedInputKeys(t *testing.T) {
 	}
 }
 
+// EmbeddedLastEventID is exported so the decoder can allocate it behind an
+// embedded pointer.
+type EmbeddedLastEventID struct {
+	LastEventId string
+}
+
+func TestReservedKeyFieldError(t *testing.T) {
+	type cursorUntaggedDirection struct {
+		Cursor    *string `json:"cursor,omitempty"`
+		Direction string
+	}
+	type cursorRecasedDirection struct {
+		Cursor    *string `json:"cursor,omitempty"`
+		Direction string  `json:"Direction"`
+	}
+	type cursorDirection struct {
+		Cursor    *string `json:"cursor,omitempty"`
+		Direction string  `json:"direction"`
+	}
+	type offsetUntaggedDirection struct {
+		Page      int `json:"page"`
+		Direction string
+	}
+	type untaggedCursorDirection struct {
+		Cursor    *string
+		Direction string
+	}
+	type untaggedLastEventID struct {
+		LastEventId string
+	}
+	type exactLastEventID struct {
+		LastEventID string `json:"lastEventId"`
+	}
+	type strictCaseLastEventID struct {
+		LastEventID string `json:"LASTEVENTID,case:strict"`
+	}
+	type embeddedLastEventID struct {
+		*EmbeddedLastEventID
+	}
+	caseStrictField := "LastEventID"
+	if gojson.CaseStrictOption {
+		caseStrictField = "" // lastEventId does not select it, so it is dropped as unknown
+	}
+	for _, tc := range []struct {
+		name  string
+		typ   ProcedureType
+		input reflect.Type
+		field string // the field named in the error, or "" for none
+	}{
+		{"untagged direction", ProcedureQuery, reflect.TypeFor[cursorUntaggedDirection](), "Direction"},
+		{"direction tagged in another case", ProcedureQuery, reflect.TypeFor[cursorRecasedDirection](), "Direction"},
+		{"direction tagged", ProcedureQuery, reflect.TypeFor[cursorDirection](), ""},
+		{"untagged direction without a cursor", ProcedureQuery, reflect.TypeFor[offsetUntaggedDirection](), ""},
+		{"untagged direction beside an untagged cursor", ProcedureQuery, reflect.TypeFor[untaggedCursorDirection](), ""},
+		{"untagged direction on a mutation", ProcedureMutation, reflect.TypeFor[cursorUntaggedDirection](), ""},
+		{"untagged lastEventId", ProcedureSubscription, reflect.TypeFor[untaggedLastEventID](), "LastEventId"},
+		{"untagged lastEventId behind a pointer", ProcedureSubscription, reflect.TypeFor[*untaggedLastEventID](), "LastEventId"},
+		{"untagged lastEventId in an embedded pointer", ProcedureSubscription, reflect.TypeFor[embeddedLastEventID](), "LastEventId"},
+		{"lastEventId tagged", ProcedureSubscription, reflect.TypeFor[exactLastEventID](), ""},
+		{"lastEventId on a case:strict field", ProcedureSubscription, reflect.TypeFor[strictCaseLastEventID](), caseStrictField},
+		{"scalar input", ProcedureSubscription, reflect.TypeFor[string](), ""},
+		{"void input", ProcedureSubscription, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := reservedKeyFieldError("p", tc.typ, tc.input)
+			if tc.field == "" {
+				if err != nil {
+					t.Fatalf("reservedKeyFieldError = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "input field "+tc.field+" receives") {
+				t.Fatalf("reservedKeyFieldError = %v, want one naming field %s", err, tc.field)
+			}
+		})
+	}
+}
+
 func TestStripTopLevelKeys(t *testing.T) {
 	keys := []string{"direction"}
 	tests := []struct {
@@ -94,7 +175,11 @@ func TestStripTopLevelKeys(t *testing.T) {
 		{"removes last member", `{"a":1,"direction":"forward"}`, `{"a":1}`},
 		{"removes only member", `{"direction":"forward"}`, `{}`},
 		{"removes escaped key", `{"direction":"forward","a":1}`, `{"a":1}`},
+		// Stripping hides a repeated reserved key and decoding keeps only the
+		// last copy of any other, so strict input checks the keys of the raw
+		// input rather than this result; see decodeRawInput.
 		{"keeps duplicates", `{"a":1,"direction":"x","a":2}`, `{"a":1,"a":2}`},
+		{"drops every copy of a reserved key", `{"direction":"x","a":1,"direction":"y"}`, `{"a":1}`},
 		{"keeps value bytes", `{"n":1.50e2,"s":"A","direction":null}`, `{"n":1.50e2,"s":"A"}`},
 		{"keeps nested member", `{"o":{"direction":"x"}}`, `{"o":{"direction":"x"}}`},
 		{"keeps other case", `{"Direction":"x"}`, `{"Direction":"x"}`},

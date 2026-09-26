@@ -57,6 +57,15 @@ func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, m
 	if _, exists := r.procedures[path]; exists {
 		return fmt.Errorf("trpcgo: procedure %q already registered", path)
 	}
+	if r.opts.strictInput {
+		if err := reservedKeyFieldError(path, typ, inputType); err != nil {
+			return fmt.Errorf("trpcgo: %w", err)
+		}
+	}
+	var plan *keyPlan
+	if inputType != nil {
+		plan = inputKeyPlan(inputType)
+	}
 	r.procedures[path] = &procedure{
 		typ:             typ,
 		handler:         handler,
@@ -64,6 +73,7 @@ func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, m
 		meta:            meta,
 		inputType:       inputType,
 		reservedKeys:    reservedInputKeys(typ, inputType),
+		keyPlan:         plan,
 		outputType:      outputType,
 		outputValidator: outputValidator,
 		outputParser:    outputParser,
@@ -97,6 +107,12 @@ func (r *Router) Merge(sources ...*Router) error {
 				src.mu.RUnlock()
 				return fmt.Errorf("trpcgo: Merge: duplicate procedure %q across sources", path)
 			}
+			if r.opts.strictInput {
+				if err := reservedKeyFieldError(path, proc.typ, proc.inputType); err != nil {
+					src.mu.RUnlock()
+					return fmt.Errorf("trpcgo: Merge: %w", err)
+				}
+			}
 			seen[path] = true
 			toAdd = append(toAdd, entry{path, proc})
 		}
@@ -111,6 +127,7 @@ func (r *Router) Merge(sources ...*Router) error {
 			meta:            e.proc.meta,
 			inputType:       e.proc.inputType,
 			reservedKeys:    e.proc.reservedKeys,
+			keyPlan:         e.proc.keyPlan,
 			outputType:      e.proc.outputType,
 			outputValidator: e.proc.outputValidator,
 			outputParser:    e.proc.outputParser,

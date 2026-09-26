@@ -62,6 +62,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.rejectCSRF(w, r) {
 		return
 	}
+	if h.rejectAmbiguousRequest(w, r) {
+		return
+	}
 
 	isBatch := isBatchRequest(r)
 	if h.rejectInvalidBatch(w, r, isBatch) {
@@ -111,6 +114,17 @@ func (h *Handler) rejectUnsupportedMethod(w http.ResponseWriter, r *http.Request
 	return true
 }
 
+func (h *Handler) rejectAmbiguousRequest(w http.ResponseWriter, r *http.Request) bool {
+	if !h.router.StrictInput() {
+		return false
+	}
+	if err := ambiguousRequest(r); err != nil {
+		h.writeErrorResponse(w, err, "", nil, "")
+		return true
+	}
+	return false
+}
+
 func (h *Handler) rejectInvalidBatch(w http.ResponseWriter, r *http.Request, isBatch bool) bool {
 	if !isBatch {
 		return false
@@ -141,7 +155,7 @@ func (h *Handler) hasBatchSubscription(paths []string) bool {
 }
 
 func (h *Handler) parseCalls(r *http.Request, isBatch bool) ([]parsedRequest, error) {
-	return parseRequest(r, h.basePath, isBatch, h.router.MaxBodySize())
+	return parseRequest(r, h.basePath, isBatch, h.router.MaxBodySize(), h.router.StrictInput())
 }
 
 func (h *Handler) writeParseError(w http.ResponseWriter, err error) {

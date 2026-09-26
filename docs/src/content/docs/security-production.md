@@ -35,9 +35,26 @@ router := trpcgo.NewRouter(
 )
 ```
 
-Strict input also applies to `RawCall`. Set `trpcgo.WithStrictInput(false)` only when you intentionally want Go's normal `json.Unmarshal` behavior, which ignores unknown fields.
+Strict input also applies to `RawCall`. Set `trpcgo.WithStrictInput(false)` only when you intentionally want Go's normal `json.Unmarshal` behavior, which ignores unknown fields and accepts ambiguous keys.
 
-Keys that tRPC clients add on their own are not rejected: `direction` on an [infinite query](/frontend-setup/#infinite-queries) whose input declares `cursor`, and `lastEventId` on a [reconnecting subscription](/subscriptions/#reconnect-input). When the input struct does not declare them, they are dropped before decoding.
+Keys that tRPC clients add on their own are not rejected: `direction` on an [infinite query](/frontend-setup/#infinite-queries) whose input declares `cursor`, and `lastEventId` on a [reconnecting subscription](/subscriptions/#reconnect-input). When the input struct does not declare them, they are dropped before decoding. To receive one, declare a field with that exact JSON key, such as `json:"lastEventId"`. Registration fails when a field matches one only by case, such as an untagged `LastEventID`, since strict input would reject every key the client adds.
+
+## Reject Ambiguous Keys
+
+Strict input also rejects keys that JSON parsers read differently, so a proxy, gateway, or auth check that inspects the body sees the same input as your handler:
+
+- A key repeated in one object, such as `{"role":"user","role":"admin"}`. Go keeps the last value, and other parsers may keep the first.
+- A key that matches a struct field only by case, such as `ROLE` for `role`. Go accepts it, and `JSON.parse` reads it as another key.
+
+Sending `{"role":"user","ROLE":"admin"}` to `user.update` returns:
+
+```json
+{"error":{"code":-32600,"message":"key \"ROLE\" must be spelled \"role\"","data":{"code":"BAD_REQUEST","httpStatus":400,"path":"user.update"}}}
+```
+
+Map keys keep their case, so `{"a":1,"A":2}` is two entries. Values decoded by their own `UnmarshalJSON` or `UnmarshalText` method, such as `json.RawMessage`, are left to that method.
+
+The query string gets the same treatment. Strict input rejects a query string Go cannot parse, such as one that separates pairs with `;`, and a request that repeats the `input`, `batch`, `lastEventId`, or `Last-Event-Id` query parameter or the `Last-Event-Id` header. Go reads the first copy and drops a pair it cannot parse, while a proxy may read another.
 
 ## Keep Request Limits
 

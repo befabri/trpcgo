@@ -3,6 +3,7 @@ package trpc
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -269,7 +270,7 @@ func TestParseInput_POST(t *testing.T) {
 func TestParseRequest_Single(t *testing.T) {
 	t.Run("no path returns CodeNotFound", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc", nil)
-		_, err := parseRequest(req, "/trpc", false, 0)
+		_, err := parseRequest(req, "/trpc", false, 0, true)
 		requireErrorCode(t, err, trpcgo.CodeNotFound)
 	})
 
@@ -277,14 +278,14 @@ func TestParseRequest_Single(t *testing.T) {
 	// would rarely reach the handler. This is defense-in-depth.
 	t.Run("traversal returns CodeBadRequest", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/../etc/passwd", nil)
-		_, err := parseRequest(req, "/trpc", false, 0)
+		_, err := parseRequest(req, "/trpc", false, 0, true)
 		requireErrorCode(t, err, trpcgo.CodeBadRequest)
 	})
 
 	t.Run("GET with input", func(t *testing.T) {
 		encoded := url.QueryEscape(`{"message":"hi"}`)
 		req := httptest.NewRequest(http.MethodGet, "/trpc/echo?input="+encoded, nil)
-		calls, err := parseRequest(req, "/trpc", false, 0)
+		calls, err := parseRequest(req, "/trpc", false, 0, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -299,7 +300,7 @@ func TestParseRequest_Single(t *testing.T) {
 	t.Run("POST with body", func(t *testing.T) {
 		body := `{"message":"posted"}`
 		req := httptest.NewRequest(http.MethodPost, "/trpc/greet", strings.NewReader(body))
-		calls, err := parseRequest(req, "/trpc", false, 0)
+		calls, err := parseRequest(req, "/trpc", false, 0, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -320,7 +321,7 @@ func TestParseRequest_Single(t *testing.T) {
 
 	t.Run("POST with empty body", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/trpc/ping", strings.NewReader(""))
-		calls, err := parseRequest(req, "/trpc", false, 0)
+		calls, err := parseRequest(req, "/trpc", false, 0, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -337,7 +338,7 @@ func TestParseRequest_Batch(t *testing.T) {
 	t.Run("GET batch", func(t *testing.T) {
 		input := `{"0":{"message":"a"},"1":{"message":"b"}}`
 		req := httptest.NewRequest(http.MethodGet, "/trpc/echo,greet?batch=1&input="+input, nil)
-		calls, err := parseRequest(req, "/trpc", true, 0)
+		calls, err := parseRequest(req, "/trpc", true, 0, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -368,7 +369,7 @@ func TestParseRequest_Batch(t *testing.T) {
 	t.Run("POST batch", func(t *testing.T) {
 		body := `{"0":{"message":"x"}}`
 		req := httptest.NewRequest(http.MethodPost, "/trpc/echo?batch=1", strings.NewReader(body))
-		calls, err := parseRequest(req, "/trpc", true, 0)
+		calls, err := parseRequest(req, "/trpc", true, 0, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -386,7 +387,7 @@ func TestParseRequest_Batch(t *testing.T) {
 
 	t.Run("batch with no input", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/ping,ping?batch=1", nil)
-		calls, err := parseRequest(req, "/trpc", true, 0)
+		calls, err := parseRequest(req, "/trpc", true, 0, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -400,19 +401,19 @@ func TestParseRequest_Batch(t *testing.T) {
 
 	t.Run("batch traversal returns CodeBadRequest", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/echo,../etc/passwd?batch=1", nil)
-		_, err := parseRequest(req, "/trpc", true, 0)
+		_, err := parseRequest(req, "/trpc", true, 0, true)
 		requireErrorCode(t, err, trpcgo.CodeBadRequest)
 	})
 
 	t.Run("GET batch malformed JSON returns CodeParseError", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/echo?batch=1&input=not-json", nil)
-		_, err := parseRequest(req, "/trpc", true, 0)
+		_, err := parseRequest(req, "/trpc", true, 0, true)
 		requireErrorCode(t, err, trpcgo.CodeParseError)
 	})
 
 	t.Run("POST batch malformed JSON returns CodeParseError", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/trpc/echo?batch=1", strings.NewReader("{broken"))
-		_, err := parseRequest(req, "/trpc", true, 0)
+		_, err := parseRequest(req, "/trpc", true, 0, true)
 		requireErrorCode(t, err, trpcgo.CodeParseError)
 	})
 
@@ -420,7 +421,7 @@ func TestParseRequest_Batch(t *testing.T) {
 		bigInput := `{"0":"` + strings.Repeat("x", 200) + `"}`
 		encoded := url.QueryEscape(bigInput)
 		req := httptest.NewRequest(http.MethodGet, "/trpc/echo?batch=1&input="+encoded, nil)
-		_, err := parseRequest(req, "/trpc", true, 50)
+		_, err := parseRequest(req, "/trpc", true, 50, true)
 		requireErrorCode(t, err, trpcgo.CodePayloadTooLarge)
 	})
 
@@ -428,7 +429,7 @@ func TestParseRequest_Batch(t *testing.T) {
 		// Two paths but input only for index 0.
 		input := `{"0":{"message":"only-first"}}`
 		req := httptest.NewRequest(http.MethodGet, "/trpc/echo,ping?batch=1&input="+input, nil)
-		calls, err := parseRequest(req, "/trpc", true, 0)
+		calls, err := parseRequest(req, "/trpc", true, 0, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -440,11 +441,35 @@ func TestParseRequest_Batch(t *testing.T) {
 		}
 	})
 
+	t.Run("strict input rejects a repeated index", func(t *testing.T) {
+		for _, req := range []*http.Request{
+			httptest.NewRequest(http.MethodGet, "/trpc/echo?batch=1&input="+url.QueryEscape(`{"0":{"message":"a"},"0":{"message":"b"}}`), nil),
+			httptest.NewRequest(http.MethodPost, "/trpc/echo?batch=1", strings.NewReader(`{"0":{"message":"a"},"\u0030":{"message":"b"}}`)),
+		} {
+			_, err := parseRequest(req, "/trpc", true, 0, true)
+			requireErrorCode(t, err, trpcgo.CodeBadRequest)
+			if err.Error() != `trpc error BAD_REQUEST: duplicate key "0" in batch input` {
+				t.Errorf("error = %v", err)
+			}
+		}
+	})
+
+	t.Run("lenient input keeps the last repeated index", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/trpc/echo?batch=1", strings.NewReader(`{"0":{"message":"a"},"0":{"message":"b"}}`))
+		calls, err := parseRequest(req, "/trpc", true, 0, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(calls[0].input) != `{"message":"b"}` {
+			t.Errorf("calls[0].input = %s, want the last copy", calls[0].input)
+		}
+	})
+
 	// Empty segment from /trpc/echo,,ping produces path "". The parse layer
 	// passes it through; the handler rejects it at procedure lookup.
 	t.Run("empty segment in batch produces empty path", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/echo,,ping?batch=1", nil)
-		calls, err := parseRequest(req, "/trpc", true, 0)
+		calls, err := parseRequest(req, "/trpc", true, 0, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -461,6 +486,79 @@ func TestParseRequest_Batch(t *testing.T) {
 			t.Errorf("calls[2].path = %q, want %q", calls[2].path, "ping")
 		}
 	})
+}
+
+func TestBatchInputs(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		strict    bool
+		want      map[string]string
+		wantErr   string
+	}{
+		{"inputs by index", `{"0":{"a":1},"1":null}`, true, map[string]string{"0": `{"a":1}`, "1": `null`}, ""},
+		{"null", ` null `, true, nil, ""},
+		{"empty object", `{}`, true, map[string]string{}, ""},
+		{"repeated index", `{"0":1,"0":2}`, true, nil, `trpc error BAD_REQUEST: duplicate key "0" in batch input`},
+		{"repeated escaped index", `{"0":1,"\u0030":2}`, true, nil, `trpc error BAD_REQUEST: duplicate key "0" in batch input`},
+		{"repeated long key", `{"` + strings.Repeat("k", 80) + `":1,"` + strings.Repeat("k", 80) + `":2}`, true, nil, `trpc error BAD_REQUEST: duplicate key "` + strings.Repeat("k", 64) + `"... in batch input`},
+		{"lenient repeated index", `{"0":1,"0":2}`, false, map[string]string{"0": `2`}, ""},
+		{"array", `[1]`, true, nil, "trpc error PARSE_ERROR: failed to parse batch input"},
+		{"trailing value", `{"0":1} {}`, true, nil, "trpc error PARSE_ERROR: failed to parse batch input"},
+		{"malformed", `{"0":}`, true, nil, "trpc error PARSE_ERROR: failed to parse batch input"},
+		{"whitespace", `  `, true, nil, "trpc error PARSE_ERROR: failed to parse batch input"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inputs, err := batchInputs([]byte(tc.raw), tc.strict)
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("batchInputs(%s) error = %v, want %s", tc.raw, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for index, input := range inputs {
+				got[index] = string(input)
+			}
+			if (inputs == nil) != (tc.want == nil) || !maps.Equal(got, tc.want) {
+				t.Errorf("batchInputs(%s) = %v, want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAmbiguousRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, target string
+		header       http.Header
+		want         string
+	}{
+		{"plain query", "/trpc/q?input=%7B%7D&batch=1", nil, ""},
+		{"repeated unread parameter", "/trpc/q?x=1&x=2", nil, ""},
+		{"one Last-Event-Id header", "/trpc/q", http.Header{"Last-Event-Id": {"a, b"}}, ""},
+		{"repeated input", "/trpc/q?input=1&input=2", nil, `repeated query parameter "input"`},
+		{"repeated empty input", "/trpc/q?input&input=", nil, `repeated query parameter "input"`},
+		{"repeated batch", "/trpc/q?batch=1&batch=1", nil, `repeated query parameter "batch"`},
+		{"repeated lastEventId", "/trpc/q?lastEventId=1&lastEventId=1", nil, `repeated query parameter "lastEventId"`},
+		{"repeated Last-Event-Id", "/trpc/q?Last-Event-Id=1&Last-Event-Id=2", nil, `repeated query parameter "Last-Event-Id"`},
+		{"semicolon", "/trpc/q?input=1;x=2", nil, "invalid query string"},
+		{"bad escape", "/trpc/q?input=%zz", nil, "invalid query string"},
+		{"repeated header", "/trpc/q", http.Header{"Last-Event-Id": {"1", "2"}}, `repeated header "Last-Event-Id"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			maps.Copy(req.Header, tc.header)
+			err := ambiguousRequest(req)
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("ambiguousRequest = %v, want nil", err)
+			case tc.want != "" && (err == nil || err.Code != trpcgo.CodeBadRequest || err.Message != tc.want):
+				t.Errorf("ambiguousRequest = %v, want BAD_REQUEST %q", err, tc.want)
+			}
+		})
+	}
 }
 
 func TestMergeLastEventId(t *testing.T) {
@@ -546,6 +644,35 @@ func TestMergeLastEventId(t *testing.T) {
 		}
 		if cursor != "abc" {
 			t.Errorf("cursor = %q, want %q (other fields should be preserved)", cursor, "abc")
+		}
+	})
+
+	// The strict input check reads the merged input, so repeated keys and
+	// the members' order and bytes must survive the merge.
+	t.Run("members keep their order, bytes and repeats", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
+		req.Header.Set("Last-Event-Id", "new")
+		for input, want := range map[string]string{
+			`{"b":1.50,"a":{"x":1},"b":2}`:                 `{"b":1.50,"a":{"x":1},"b":2,"lastEventId":"new"}`,
+			`{"lastEventId":"old","c":1}`:                  `{"lastEventId":"new","c":1}`,
+			`{"lastEventId":"a","c":1,"lastEventId":"b"}`:  `{"lastEventId":"new","c":1,"lastEventId":"new"}`,
+			`{"last\u0045ventId":"old","LastEventId":"x"}`: `{"lastEventId":"new","LastEventId":"x"}`,
+			` null `: `{"lastEventId":"new"}`,
+			`{}`:     `{"lastEventId":"new"}`,
+		} {
+			if got := mergeLastEventId(req, json.RawMessage(input)); string(got) != want {
+				t.Errorf("mergeLastEventId(%s) = %s, want %s", input, got, want)
+			}
+		}
+	})
+
+	t.Run("malformed input returned unchanged", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
+		req.Header.Set("Last-Event-Id", "evt-1")
+		for _, input := range []string{`{"a":1} {}`, `{"a":}`, `{"a":1`, `null x`, `  `} {
+			if got := mergeLastEventId(req, json.RawMessage(input)); string(got) != input {
+				t.Errorf("mergeLastEventId(%q) = %q, want it unchanged", input, got)
+			}
 		}
 	})
 
