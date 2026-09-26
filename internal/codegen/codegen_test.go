@@ -5,11 +5,13 @@ import (
 	"io"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
+	"github.com/befabri/trpcgo/internal/tstest"
 	"github.com/befabri/trpcgo/internal/typemap"
 )
 
@@ -21,7 +23,7 @@ func testdataDir(name string) string {
 func generateFromFixture(t *testing.T, name string) string {
 	t.Helper()
 	dir := testdataDir(name)
-	result, err := analysis.Analyze([]string{"."}, dir)
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +310,7 @@ func TestGenerateEnhancedDiveArray(t *testing.T) {
 
 func TestZodSchemaFromEnhanced(t *testing.T) {
 	dir := testdataDir("enhanced")
-	result, err := analysis.Analyze([]string{"."}, dir)
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +342,7 @@ func TestZodSchemaFromEnhanced(t *testing.T) {
 
 func TestZodMiniOutput(t *testing.T) {
 	dir := testdataDir("enhanced")
-	result, err := analysis.Analyze([]string{"."}, dir)
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1124,7 +1126,7 @@ func TestZodOmitE2E(t *testing.T) {
 	// End-to-end: Go source → analysis → codegen → Zod output.
 	// Verifies zod_omit tag is picked up through the AST path.
 	dir := testdataDir("zodomit")
-	result, err := analysis.Analyze([]string{"."}, dir)
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1208,6 +1210,128 @@ func TestWriteAppRouterGenericTypeParameterBounds(t *testing.T) {
 	} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, buf.String())
+		}
+	}
+}
+
+func prepareWithExportedTypes(t *testing.T, dir string, patterns ...string) *codegen.GenerateResult {
+	t.Helper()
+	result, err := analysis.Analyze(patterns, dir, analysis.Options{ExportedTypes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return codegen.Prepare(result, result.TypeMetas, nil)
+}
+
+func TestPrepareExportedTypeRoots(t *testing.T) {
+	gen := prepareWithExportedTypes(t, testdataDir("protocol"), ".")
+	if want := []string{"Envelope", "Heartbeat", "Heartbeats", "JobID", "JobState", "Runner"}; !slices.Equal(gen.Roots, want) {
+		t.Errorf("roots = %v, want %v", gen.Roots, want)
+	}
+	want := []codegen.SkippedType{
+		{Name: "Batch", Reason: "generic declaration; its instantiations get schemas", Declared: true},
+		{Name: "Dispatch", Reason: "no TypeScript declaration"},
+	}
+	if !slices.Equal(gen.Skipped, want) {
+		t.Errorf("skipped = %v, want %v", gen.Skipped, want)
+	}
+}
+
+// Two packages exporting User each get a root, under the names the type
+// output disambiguates them to.
+func TestPrepareExportedTypeRootsAcrossPackages(t *testing.T) {
+	_, thisFile, _, _ := runtime.Caller(0)
+	gen := prepareWithExportedTypes(t, filepath.Join(filepath.Dir(thisFile), "..", ".."), "./testdata/namecollision/...")
+	if want := []string{"AModelsUser", "BModelsUser"}; !slices.Equal(gen.Roots, want) {
+		t.Errorf("roots = %v, want %v", gen.Roots, want)
+	}
+	var schemas bytes.Buffer
+	if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, typemap.ZodStandard, codegen.ZodOptions{Roots: gen.Roots}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"export const AModelsUserSchema", "export const BModelsUserSchema"} {
+		if !strings.Contains(schemas.String(), want) {
+			t.Errorf("schemas missing %q:\n%s", want, schemas.String())
+		}
+	}
+}
+
+func TestWriteTypesDeclaresNoRouter(t *testing.T) {
+	gen := prepareWithExportedTypes(t, testdataDir("protocol"), ".")
+	var buf bytes.Buffer
+	if err := codegen.WriteTypes(&buf, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	output := buf.String()
+	for _, want := range []string{
+		"export interface Envelope {",
+		"/** Heartbeat is pushed by a runner; nothing requests it. */",
+		"export interface Batch<T> {",
+		"export type Heartbeats = Batch<Heartbeat>;",
+		// Unexported, reached through Envelope.
+		"export interface routing {",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q in:\n%s", want, output)
+		}
+	}
+	for _, unwanted := range []string{"@trpc/server", "AppRouter", "$Query"} {
+		if strings.Contains(output, unwanted) {
+			t.Errorf("unexpected %q in:\n%s", unwanted, output)
+		}
+	}
+	if !strings.HasSuffix(output, "}\n") {
+		t.Errorf("output should end with the last declaration:\n%q", output)
+	}
+	tstest.Run(t, map[string]string{
+		"protocol.ts": output,
+		"main.ts": `import type { Envelope, Heartbeats } from "./protocol";
+const envelope: Envelope = { id: "job-1", state: "running", payload: "", attempts: 0, route: { hop: 1 } };
+const beats: Heartbeats = { items: [{ runner: "r1", pending: 0 }], count: 1 };
+if (envelope.route.hop !== beats.count) throw new Error("unreachable");
+`,
+	}, "main.ts")
+}
+
+// Roots a procedure already reaches leave the router untouched, and an output
+// type gains a schema only as a root.
+func TestExportedTypesComposeWithProcedures(t *testing.T) {
+	plain := func() *codegen.GenerateResult {
+		result, err := analysis.Analyze([]string{"."}, testdataDir("basic"), analysis.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return codegen.Prepare(result, result.TypeMetas, nil)
+	}()
+	rooted := prepareWithExportedTypes(t, testdataDir("basic"), ".")
+	if len(plain.Procs) == 0 || len(rooted.Roots) == 0 {
+		t.Fatalf("fixture needs procedures and exported types, got %d and %d", len(plain.Procs), len(rooted.Roots))
+	}
+
+	var withoutRoots, withRoots bytes.Buffer
+	if err := codegen.WriteAppRouter(&withoutRoots, plain.Procs, plain.Defs); err != nil {
+		t.Fatal(err)
+	}
+	if err := codegen.WriteAppRouter(&withRoots, rooted.Procs, rooted.Defs); err != nil {
+		t.Fatal(err)
+	}
+	if withoutRoots.String() != withRoots.String() {
+		t.Errorf("router changed when exported types were added:\n--- without ---\n%s\n--- with ---\n%s", withoutRoots.String(), withRoots.String())
+	}
+
+	var zodPlain, zodRooted bytes.Buffer
+	if err := codegen.WriteZodSchemas(&zodPlain, plain.Procs, plain.Defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := codegen.WriteZodSchemas(&zodRooted, rooted.Procs, rooted.Defs, typemap.ZodStandard, codegen.ZodOptions{Roots: rooted.Roots}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(zodPlain.String(), "export const UserSchema") || !strings.Contains(zodRooted.String(), "export const UserSchema") {
+		t.Errorf("User should have a schema only as a root:\n--- without ---\n%s\n--- with ---\n%s", zodPlain.String(), zodRooted.String())
+	}
+	for line := range strings.SplitSeq(zodPlain.String(), "\n") {
+		if strings.HasPrefix(line, "export const ") && !strings.Contains(zodRooted.String(), line) {
+			t.Errorf("procedure schema lost when roots were added: %s", line)
 		}
 	}
 }

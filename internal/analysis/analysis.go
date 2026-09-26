@@ -1,11 +1,13 @@
 package analysis
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -23,15 +25,31 @@ type Procedure struct {
 	OutputType types.Type
 }
 
+// ExportedType is an exported named type declared in a matched package.
+type ExportedType struct {
+	ID   string // package path and name
+	Name string
+	Type types.Type
+}
+
 // Result contains the full output of analysis.
 type Result struct {
 	Procedures []Procedure
 	TypeMetas  map[string]typemap.TypeMeta
+	// ExportedTypes is sorted by ID and set only under [Options.ExportedTypes].
+	ExportedTypes []ExportedType
+}
+
+// Options selects what Analyze collects besides procedure registrations.
+type Options struct {
+	// ExportedTypes collects the exported named types the matched packages
+	// declare, so types no procedure mentions can be generated too.
+	ExportedTypes bool
 }
 
 // Analyze loads the given Go package patterns and finds all tRPC procedure registrations,
 // along with type metadata (const groups, type aliases, comments).
-func Analyze(patterns []string, dir string) (*Result, error) {
+func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedTypes | packages.NeedSyntax |
 			packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps |
@@ -51,9 +69,13 @@ func Analyze(patterns []string, dir string) (*Result, error) {
 	}
 
 	var procedures []Procedure
+	var exported []ExportedType
 	metas := make(map[string]typemap.TypeMeta)
 
 	for _, pkg := range pkgs {
+		if opts.ExportedTypes {
+			exported = append(exported, exportedTypes(pkg)...)
+		}
 		varDefs := buildVarDefs(pkg.Syntax, pkg.TypesInfo)
 		for _, file := range pkg.Syntax {
 			ast.Inspect(file, func(n ast.Node) bool {
@@ -72,19 +94,37 @@ func Analyze(patterns []string, dir string) (*Result, error) {
 		extractTypeInfo(pkg, metas)
 	}
 
-	// Types declared in sibling packages of the same module fall outside the
-	// matched patterns; without their metadata such fields lose const unions,
-	// aliases, and comments.
 	extractImportedTypeInfo(pkgs, metas)
 
-	return &Result{Procedures: procedures, TypeMetas: metas}, nil
+	// packages.Load does not promise an order, and output must not change
+	// between runs.
+	slices.SortFunc(exported, func(a, b ExportedType) int { return cmp.Compare(a.ID, b.ID) })
+
+	return &Result{Procedures: procedures, TypeMetas: metas, ExportedTypes: exported}, nil
+}
+
+// exportedTypes returns the exported named types declared at pkg's package
+// scope. An imported package contributes only the types a field references.
+func exportedTypes(pkg *packages.Package) []ExportedType {
+	if pkg.Types == nil {
+		return nil
+	}
+	scope := pkg.Types.Scope()
+	var out []ExportedType
+	for _, name := range scope.Names() {
+		obj, ok := scope.Lookup(name).(*types.TypeName)
+		if !ok || !obj.Exported() {
+			continue
+		}
+		out = append(out, ExportedType{ID: typemap.TypeID(obj), Name: obj.Name(), Type: obj.Type()})
+	}
+	return out
 }
 
 // extractImportedTypeInfo registers metadata for types in packages the matched
 // ones import, limited to the root packages' module so third-party enum types
-// such as time.Duration never leak in as unions. Only types a procedure
-// references reach the output, because registerUnion and registerAlias run
-// lazily during conversion.
+// such as time.Duration never leak in as unions. Only the types conversion
+// reaches are emitted, because registerUnion and registerAlias run lazily.
 func extractImportedTypeInfo(pkgs []*packages.Package, metas map[string]typemap.TypeMeta) {
 	rootModules := make(map[string]bool)
 	rootPkgs := make(map[*packages.Package]bool)
@@ -108,8 +148,8 @@ func extractImportedTypeInfo(pkgs []*packages.Package, metas map[string]typemap.
 	}, nil)
 }
 
-// extractConstGroups scans const declarations and groups constants by their named type.
-// This enables generating TypeScript union types like: type Status = "active" | "inactive"
+// extractConstGroups appends the TypeScript literal of each constant pkg
+// declares to the ConstValues of its named basic type.
 func extractConstGroups(pkg *packages.Package, metas map[string]typemap.TypeMeta) {
 	for _, file := range pkg.Syntax {
 		for _, decl := range file.Decls {
@@ -169,10 +209,10 @@ func extractTypeInfo(pkg *packages.Package, metas map[string]typemap.TypeMeta) {
 				meta := metas[key]
 
 				if ts.Assign.IsValid() {
-					// `type X = string` (alias syntax)
 					meta.IsAlias = true
 				} else if tn, ok := obj.(*types.TypeName); ok {
-					// `type X string` (defined type) — treat as alias if basic underlying and no consts.
+					// A defined basic type is an alias unless it has constants,
+					// which extractConstGroups must already have recorded.
 					if _, isBasic := tn.Type().Underlying().(*types.Basic); isBasic {
 						if len(meta.ConstValues) == 0 {
 							meta.IsAlias = true
@@ -232,24 +272,22 @@ func constToTSLiteral(c *types.Const) string {
 	return val.ExactString()
 }
 
-// funcInfo describes what we know about a top-level registration function.
+// funcInfo describes the procedure a trpcgo registration function registers.
 type funcInfo struct {
 	procType string // "query", "mutation", "subscription"
-	hasInput bool   // true for Query/Mutation/Subscribe, false for Void* variants
-	isStream bool   // true for Subscribe/VoidSubscribe
+	hasInput bool
+	isStream bool
 }
 
-// registrationFuncs maps function names to their procedure info.
 var registrationFuncs = map[string]funcInfo{
-	"Query":                  {procType: "query", hasInput: true},
-	"VoidQuery":              {procType: "query", hasInput: false},
-	"Mutation":               {procType: "mutation", hasInput: true},
-	"VoidMutation":           {procType: "mutation", hasInput: false},
-	"Subscribe":              {procType: "subscription", hasInput: true, isStream: true},
-	"VoidSubscribe":          {procType: "subscription", hasInput: false, isStream: true},
-	"SubscribeWithFinal":     {procType: "subscription", hasInput: true, isStream: true},
-	"VoidSubscribeWithFinal": {procType: "subscription", hasInput: false, isStream: true},
-	// Must* variants — identical signature and semantics; panic instead of returning error.
+	"Query":                      {procType: "query", hasInput: true},
+	"VoidQuery":                  {procType: "query", hasInput: false},
+	"Mutation":                   {procType: "mutation", hasInput: true},
+	"VoidMutation":               {procType: "mutation", hasInput: false},
+	"Subscribe":                  {procType: "subscription", hasInput: true, isStream: true},
+	"VoidSubscribe":              {procType: "subscription", hasInput: false, isStream: true},
+	"SubscribeWithFinal":         {procType: "subscription", hasInput: true, isStream: true},
+	"VoidSubscribeWithFinal":     {procType: "subscription", hasInput: false, isStream: true},
 	"MustQuery":                  {procType: "query", hasInput: true},
 	"MustVoidQuery":              {procType: "query", hasInput: false},
 	"MustMutation":               {procType: "mutation", hasInput: true},
@@ -324,8 +362,6 @@ func extractProcedure(call *ast.CallExpr, info *types.Info, varDefs map[types.Ob
 		}
 	}
 
-	// OutputParser[O, P] overrides the output type with P. Untyped
-	// WithOutputParser falls back to any because the post-parse type is unknown.
 	parserInfo := extractOutputParserInfo(call.Args[3:], info, varDefs)
 	if parserInfo.active {
 		if parserInfo.lastWasUntyped {
@@ -398,8 +434,8 @@ func (s *walkState) leaveObj(obj types.Object) {
 }
 
 // extractOutputParserInfo scans option arguments in runtime application order.
-// The last parser wins: typed OutputParser[O, P] sets P, while untyped
-// WithOutputParser forces a fallback to any.
+// The last parser wins: OutputParser[O, P] sets the output type to P, and
+// WithOutputParser, whose result type is unknown, sets it to any.
 func extractOutputParserInfo(args []ast.Expr, info *types.Info, varDefs map[types.Object]ast.Expr) outputParserInfo {
 	var out outputParserInfo
 	state := newWalkState()
@@ -409,8 +445,8 @@ func extractOutputParserInfo(args []ast.Expr, info *types.Info, varDefs map[type
 	return out
 }
 
-// outputParserResultType extracts P from a confirmed OutputParser call expression,
-// using types.Info.Instances to handle both explicit [O, P] and inferred type args.
+// outputParserResultType returns P of an OutputParser[O, P] call, whether its
+// type arguments are explicit or inferred, or nil if it cannot tell.
 func outputParserResultType(call *ast.CallExpr, info *types.Info) types.Type {
 	funExpr := call.Fun
 	switch ie := funExpr.(type) {
@@ -433,17 +469,12 @@ func outputParserResultType(call *ast.CallExpr, info *types.Info) types.Type {
 	if !ok || inst.TypeArgs == nil || inst.TypeArgs.Len() < 2 {
 		return nil
 	}
-	return inst.TypeArgs.At(1) // P is the second type argument
+	return inst.TypeArgs.At(1)
 }
 
-// scanOptionExpr recursively scans a single option argument in left-to-right
-// depth-first order matching the runtime apply order.
-// It handles:
-//   - OutputParser(fn) — typed override leaf
-//   - WithOutputParser(fn) — untyped parser leaf
-//   - Procedure(opts...) — recurse into each opt
-//   - Builder method chains (.Use, .WithMeta, etc.) — recurse into receiver
-//   - Ident references — resolve to defining expression via varDefs and recurse
+// scanOptionExpr records in out the output parsers expr applies, in the order
+// the runtime applies them. It follows Procedure arguments, ProcedureBuilder
+// chains and their With arguments, and variables bound in varDefs.
 func scanOptionExpr(expr ast.Expr, info *types.Info, varDefs map[types.Object]ast.Expr, out *outputParserInfo, state *walkState) {
 	if !state.enterExpr(expr) {
 		return
@@ -451,7 +482,6 @@ func scanOptionExpr(expr ast.Expr, info *types.Info, varDefs map[types.Object]as
 	defer state.leaveExpr(expr)
 	switch e := expr.(type) {
 	case *ast.CallExpr:
-		// Strip explicit type-argument wrappers to identify the callee.
 		funExpr := e.Fun
 		switch ie := funExpr.(type) {
 		case *ast.IndexListExpr:
@@ -566,8 +596,8 @@ func anyType() types.Type {
 	return types.NewInterfaceType(nil, nil).Complete()
 }
 
-// isProcedureBuilder reports whether expr has type *trpcgo.ProcedureBuilder,
-// used to guard the With-method arg recursion against false matches.
+// isProcedureBuilder reports whether expr is a trpcgo.ProcedureBuilder or a
+// pointer to one.
 func isProcedureBuilder(expr ast.Expr, info *types.Info) bool {
 	t := exprType(info, expr)
 	if t == nil {
@@ -584,14 +614,14 @@ func isProcedureBuilder(expr ast.Expr, info *types.Info) bool {
 	return obj.Pkg() != nil && obj.Pkg().Path() == trpcgoPkgPath && obj.Name() == "ProcedureBuilder"
 }
 
-// buildVarDefs builds a best-effort map from variable objects to their initializing
-// expression. This enables scanOptionExpr to follow pre-bound option variables such as:
+// buildVarDefs maps each variable to the expression it is declared with, so
+// scanOptionExpr can follow options bound to variables:
 //
 //	parser := trpcgo.OutputParser(fn)
 //	proc   := trpcgo.Procedure(parser)
 //
-// Only single-assignment :=-declaration sites are tracked (info.Defs). Reassignments
-// and multi-return decompositions are skipped; the walk simply finds nothing for them.
+// Reassignments and multi-value declarations are not tracked, so the map is
+// best-effort.
 func buildVarDefs(files []*ast.File, info *types.Info) map[types.Object]ast.Expr {
 	defs := make(map[types.Object]ast.Expr)
 	for _, file := range files {

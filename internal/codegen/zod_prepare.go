@@ -14,8 +14,9 @@ import (
 
 // specializeZodDefinitions uses the mapper's concrete Go type metadata rather
 // than guessing type kinds from TypeScript substitutions. It leaves the generic
-// declarations used by WriteAppRouter untouched.
-func specializeZodDefinitions(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry, []typemap.TypeDef, error) {
+// declarations used by WriteAppRouter untouched. roots names the definitions
+// that get a schema without being a procedure input.
+func specializeZodDefinitions(procs []ProcEntry, defs []typemap.TypeDef, roots []string) ([]ProcEntry, []typemap.TypeDef, error) {
 	instances := make(map[string]string)
 	ambiguous := make(map[string]bool)
 	expanded := slices.Clone(defs)
@@ -100,15 +101,16 @@ func specializeZodDefinitions(procs []ProcEntry, defs []typemap.TypeDef) ([]Proc
 			procs[i].InputTS = rewrite(procs[i].InputTS)
 		}
 	}
-	if err := validateZodSpecializationIdentity(procs, expanded, ambiguous); err != nil {
+	if err := validateZodSpecializationIdentity(procs, expanded, roots, ambiguous); err != nil {
 		return nil, nil, err
 	}
 	return procs, expanded, nil
 }
 
 // Unresolved public expressions are an error only when their definitions are
-// used by an input schema. Unrelated output types must not block generation.
-func validateZodSpecializationIdentity(procs []ProcEntry, defs []typemap.TypeDef, ambiguous map[string]bool) error {
+// used by an input or root schema. Unrelated output types must not block
+// generation.
+func validateZodSpecializationIdentity(procs []ProcEntry, defs []typemap.TypeDef, rootNames []string, ambiguous map[string]bool) error {
 	if len(ambiguous) == 0 {
 		return nil
 	}
@@ -136,6 +138,9 @@ func validateZodSpecializationIdentity(procs []ProcEntry, defs []typemap.TypeDef
 		if proc.InputTS != "void" {
 			roots[stripGenericArgs(proc.InputTS)] = true
 		}
+	}
+	for _, name := range rootNames {
+		roots[name] = true
 	}
 	defsByName := make(map[string]typemap.TypeDef, len(defs))
 	for _, def := range defs {

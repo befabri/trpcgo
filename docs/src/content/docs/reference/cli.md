@@ -23,6 +23,7 @@ These examples assume the CLI is registered as a Go tool. See [Installation](/in
 | `-zod-config` | Read custom validation rules from a JSON file. See [Custom Validation Rules](/zod-schemas/#custom-validation-rules). |
 | `-zod-allow-unknown-fields` | Generate objects that accept unknown keys, matching `WithStrictInput(false)`. |
 | `-enums` | Write runtime enum value objects to a file. |
+| `-export-types` | Also generate every exported type the matched packages declare. See [Exported Types](/code-generation/#exported-types). |
 
 ## Examples
 
@@ -42,6 +43,12 @@ Generate runtime enum value objects:
 
 ```bash
 go tool trpcgo generate -o web/gen/trpc.ts --enums web/gen/enums.ts ./...
+```
+
+Generate the types and Zod schemas of a package that declares no procedures:
+
+```bash
+go tool trpcgo generate -o web/gen/events.ts --zod web/gen/events.zod.ts --export-types ./events
 ```
 
 Analyze a `server` directory from the repository root, with output in `web/gen`:

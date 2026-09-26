@@ -431,9 +431,7 @@ func TestWatchGenerateLoopRegeneratesForConfigReplacement(t *testing.T) {
 	<-finished
 }
 
-// A router whose inputs need no schema leaves no Zod module behind: the CLI
-// removes a stale file as the router and the watcher do, instead of writing
-// an empty script that isolatedModules rejects.
+// Unnamed scalar inputs need no schema, so there is no Zod module to write.
 func TestRunGenerateRemovesStaleZodWithoutSchemas(t *testing.T) {
 	dir := t.TempDir()
 	gomod := "module example.com/scalars\n\ngo 1.26.0\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(testRepoRoot(t)) + "\n"
@@ -478,12 +476,90 @@ func Setup() *trpcgo.Router {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 
-	// A second run finds nothing to remove and stays quiet.
 	stderr.Reset()
 	if err := run(args, &stdout, &stderr); err != nil {
 		t.Fatalf("second run generate: %v\nstderr:\n%s", err, stderr.String())
 	}
 	if stdout.Len() != 0 || stderr.Len() != 0 {
 		t.Fatalf("stdout = %q, stderr = %q; want both empty without a stale file", stdout.String(), stderr.String())
+	}
+}
+
+func TestRunGenerateExportTypesWithoutProcedures(t *testing.T) {
+	dir := t.TempDir()
+	typesOut := filepath.Join(dir, "protocol.ts")
+	zodOut := filepath.Join(dir, "schemas.ts")
+	enumsOut := filepath.Join(dir, "enums.ts")
+	fixture := analysisFixtureDir(t, "protocol")
+	read := func(path string) string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"generate", "--dir", fixture, "-o", typesOut}, &stdout, &stderr); err != nil {
+		t.Fatalf("run generate: %v\nstderr:\n%s", err, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "Warning: no tRPC procedure registrations found") || strings.Contains(read(typesOut), "export interface") {
+		t.Fatalf("without --export-types the fixture must generate nothing but a warning\nstderr:\n%s\ntypes:\n%s", stderr.String(), read(typesOut))
+	}
+
+	stderr.Reset()
+	args := []string{"generate", "--export-types", "--dir", fixture, "-o", typesOut, "--zod", zodOut, "--enums", enumsOut}
+	if err := run(args, &stdout, &stderr); err != nil {
+		t.Fatalf("run generate: %v\nstderr:\n%s", err, stderr.String())
+	}
+	want := "Including 6 exported type(s) and 0 procedure(s)\n" +
+		"Warning: no schema for exported type Batch: generic declaration; its instantiations get schemas\n" +
+		"Warning: no schema for exported type Dispatch: no TypeScript declaration\n"
+	if stderr.String() != want {
+		t.Errorf("stderr = %q, want %q", stderr.String(), want)
+	}
+	types := read(typesOut)
+	if !strings.Contains(types, "export interface Envelope {") || strings.Contains(types, "@trpc/server") || strings.Contains(types, "AppRouter") {
+		t.Errorf("types should declare the exported types and no router:\n%s", types)
+	}
+	if zod := read(zodOut); !strings.Contains(zod, "export const HeartbeatSchema") {
+		t.Errorf("zod missing a schema for a type no procedure mentions:\n%s", zod)
+	}
+	if enums := read(enumsOut); !strings.Contains(enums, "export const JobStateEnum = {") {
+		t.Errorf("enums missing JobStateEnum:\n%s", enums)
+	}
+
+	stderr.Reset()
+	if err := run([]string{"generate", "--export-types", "--dir", fixture, "-o", typesOut}, &stdout, &stderr); err != nil {
+		t.Fatalf("run generate: %v\nstderr:\n%s", err, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "Batch") {
+		t.Errorf("stderr warns about Batch without --zod:\n%s", stderr.String())
+	}
+}
+
+func TestRunGenerateExportTypesWithProcedures(t *testing.T) {
+	dir := t.TempDir()
+	typesOut := filepath.Join(dir, "trpc.ts")
+	zodOut := filepath.Join(dir, "schemas.ts")
+
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"generate", "--export-types", "--dir", analysisFixtureDir(t, "basic"), "-o", typesOut, "--zod", zodOut}, &stdout, &stderr); err != nil {
+		t.Fatalf("run generate: %v\nstderr:\n%s", err, stderr.String())
+	}
+	types, err := os.ReadFile(typesOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(types), "export type AppRouter") || strings.Count(string(types), "export interface User {") != 1 {
+		t.Errorf("types should keep the router and declare User once:\n%s", types)
+	}
+	zod, err := os.ReadFile(zodOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(zod), "export const UserSchema") {
+		t.Errorf("zod missing UserSchema for an exported output type:\n%s", zod)
 	}
 }

@@ -12,7 +12,7 @@ import (
 )
 
 // zodModuleBehavior specifies an exported schema by the documents it accepts
-// and the issues it reports, rather than by its source text.
+// and the issues it reports.
 type zodModuleBehavior struct {
 	schema string
 	accept []string
@@ -23,7 +23,7 @@ type zodModuleBehavior struct {
 
 // checkZodModule generates the schema module with both Zod styles, then
 // type-checks it and runs the cases against it.
-func checkZodModule(t *testing.T, procs []codegen.ProcEntry, defs []typemap.TypeDef, cases []zodModuleBehavior) {
+func checkZodModule(t *testing.T, procs []codegen.ProcEntry, defs []typemap.TypeDef, opts codegen.ZodOptions, cases []zodModuleBehavior) {
 	t.Helper()
 	type data struct {
 		Schema string            `json:"schema"`
@@ -64,7 +64,7 @@ if (failures.length > 0) throw new Error("\n" + failures.join("\n"));
 		name := map[typemap.ZodStyle]string{typemap.ZodStandard: "standard", typemap.ZodMini: "mini"}[style]
 		t.Run(name, func(t *testing.T) {
 			var module bytes.Buffer
-			if err := codegen.WriteZodSchemas(&module, procs, defs, style, codegen.ZodOptions{}); err != nil {
+			if err := codegen.WriteZodSchemas(&module, procs, defs, style, opts); err != nil {
 				t.Fatal(err)
 			}
 			tstest.Run(t, map[string]string{"schemas.ts": module.String(), "behavior.ts": script}, "behavior.ts")
@@ -76,7 +76,7 @@ if (failures.length > 0) throw new Error("\n" + failures.join("\n"));
 // the schema writer receives.
 func fixtureZodInputs(t *testing.T, name string) ([]codegen.ProcEntry, []typemap.TypeDef) {
 	t.Helper()
-	result, err := analysis.Analyze([]string{"."}, testdataDir(name))
+	result, err := analysis.Analyze([]string{"."}, testdataDir(name), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,11 +84,42 @@ func fixtureZodInputs(t *testing.T, name string) ([]codegen.ProcEntry, []typemap
 	return gen.Procs, gen.Defs
 }
 
+// Exported types no procedure mentions validate as inputs would, including
+// the concrete instantiation behind an alias and the types a root reaches.
+func TestZodSchemaForExportedTypes(t *testing.T) {
+	result, err := analysis.Analyze([]string{"."}, testdataDir("protocol"), analysis.Options{ExportedTypes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	envelope := `{"id":"job-1","state":"running","payload":"","attempts":2,"route":{"hop":1}}`
+	checkZodModule(t, gen.Procs, gen.Defs, codegen.ZodOptions{Roots: gen.Roots}, []zodModuleBehavior{{
+		schema: "EnvelopeSchema",
+		accept: []string{envelope, `{"id":"job-1","state":"queued","payload":"","attempts":0,"route":{"hop":0},"runner":{"name":"r1","tags":[]}}`},
+		reject: map[string]string{
+			`{"id":"job-1","state":"running","payload":"","attempts":6,"route":{"hop":1}}`:              `{"code":"too_big","path":["attempts"],"maximum":5}`,
+			`{"id":"job-1","state":"running","payload":"","attempts":2,"route":{"hop":1},"extra":true}`: `{"code":"unrecognized_keys"}`,
+			`{"id":"job-1","state":"running","payload":"","attempts":2,"route":{"hop":1.5}}`:            `{"path":["route","hop"]}`,
+		},
+	}, {
+		schema: "HeartbeatSchema",
+		accept: []string{`{"runner":"r1","pending":0}`},
+		reject: map[string]string{`{"runner":"r1"}`: `{"path":["pending"]}`},
+	}, {
+		schema: "HeartbeatsSchema",
+		accept: []string{`{"items":[{"runner":"r1","pending":0}],"count":1}`},
+		reject: map[string]string{`{"items":[{"runner":"r1","pending":"0"}],"count":1}`: `{"path":["items",0,"pending"]}`},
+	}, {
+		schema: "RunnerSchema",
+		reject: map[string]string{`{"name":"","tags":[]}`: `{"path":["name"]}`},
+	}})
+}
+
 // Tags validate their container and, after dive, each element, and report the
 // issue at the element's path.
 func TestZodSchemaFromEnhancedBehavior(t *testing.T) {
 	procs, defs := fixtureZodInputs(t, "enhanced")
-	checkZodModule(t, procs, defs, []zodModuleBehavior{{
+	checkZodModule(t, procs, defs, codegen.ZodOptions{}, []zodModuleBehavior{{
 		schema: "CreateUserInputSchema",
 		accept: []string{`{"name":"Ada","email":"ada@example.com","tags":["x"]}`},
 		reject: map[string]string{
@@ -117,7 +148,7 @@ func TestZodDiveArrayBehavior(t *testing.T) {
 			{Name: "labels", Type: "string[]", GoKind: "slice", Element: &typemap.ElementType{GoKind: "string"}},
 		},
 	}}
-	checkZodModule(t, procs, defs, []zodModuleBehavior{{
+	checkZodModule(t, procs, defs, codegen.ZodOptions{}, []zodModuleBehavior{{
 		schema: "CreateItemInputSchema",
 		accept: []string{`{"name":"a","tags":["ab","😀😀"],"labels":[""]}`},
 		reject: map[string]string{
@@ -134,7 +165,7 @@ func TestZodDiveArrayBehavior(t *testing.T) {
 // Only a pointer, or a JSON-omitted field, may be absent.
 func TestZodOmitemptyBehavior(t *testing.T) {
 	procs, defs := fixtureZodInputs(t, "omitempty")
-	checkZodModule(t, procs, defs, []zodModuleBehavior{
+	checkZodModule(t, procs, defs, codegen.ZodOptions{}, []zodModuleBehavior{
 		{
 			schema: "ConfirmTOTPInputSchema",
 			accept: []string{`{"code":"","current_code":"123456","name":"a"}`, `{"code":"123456","current_code":"","name":"a"}`},

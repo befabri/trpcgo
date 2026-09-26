@@ -20,7 +20,7 @@ import (
 
 func TestSSETrackedClientTypes(t *testing.T) {
 	var static bytes.Buffer
-	result, err := analysis.Analyze([]string{"."}, filepath.Join("testdata", "ssecompat"))
+	result, err := analysis.Analyze([]string{"."}, filepath.Join("testdata", "ssecompat"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

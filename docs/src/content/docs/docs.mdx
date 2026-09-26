@@ -23,7 +23,7 @@ Build your API in Go and call it from TypeScript with tRPC clients. trpcgo serve
 		Serve procedures from a `net/http` handler with batching, SSE, middleware, and error formatting.
 	</Card>
 	<Card title="Source analysis" icon="open-book">
-		Use `go tool trpcgo generate` to include comments, const unions, enum values, aliases, generics, and validation tags.
+		Use `go tool trpcgo generate` to include comments, const unions, enum values, aliases, generics, and validation tags. With `--export-types`, it also generates types for Go code that does not use tRPC.
 	</Card>
 	<Card title="Automatic regeneration" icon="rocket">
 		In dev mode, update frontend types and schemas when you save Go files.

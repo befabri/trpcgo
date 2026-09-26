@@ -15,7 +15,6 @@ import (
 // findMeta finds a TypeMeta by the short type name (suffix after last ".").
 func findMeta(metas map[string]typemap.TypeMeta, shortName string) (typemap.TypeMeta, bool) {
 	for key, meta := range metas {
-		// Key is "pkgpath.Name" — extract the name part.
 		if idx := strings.LastIndexByte(key, '.'); idx >= 0 {
 			if key[idx+1:] == shortName {
 				return meta, true
@@ -46,7 +45,7 @@ func isUnknownOutputType(t types.Type) bool {
 
 func TestAnalyzeBasic(t *testing.T) {
 	dir := testdataDir("basic")
-	result, err := analysis.Analyze([]string{"."}, dir)
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +134,7 @@ func TestAnalyzeSubscribeWithFinalVariants(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := analysis.Analyze([]string{"."}, testdataDir(tt.fixture))
+			result, err := analysis.Analyze([]string{"."}, testdataDir(tt.fixture), analysis.Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -178,7 +177,7 @@ func TestAnalyzeSubscribeWithFinalVariants(t *testing.T) {
 
 func TestAnalyzeEnhanced(t *testing.T) {
 	dir := testdataDir("enhanced")
-	result, err := analysis.Analyze([]string{"."}, dir)
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,11 +250,9 @@ func TestAnalyzeEnhanced(t *testing.T) {
 		if len(meta.FieldComments) == 0 {
 			t.Fatal("no field comments")
 		}
-		// Field 0 is ID.
 		if c := meta.FieldComments[0]; c != "The unique identifier." {
 			t.Errorf("field 0 comment = %q, want %q", c, "The unique identifier.")
 		}
-		// Field 1 is Name.
 		if c := meta.FieldComments[1]; c != "Display name of the user." {
 			t.Errorf("field 1 comment = %q, want %q", c, "Display name of the user.")
 		}
@@ -289,11 +286,9 @@ func TestAnalyzeEnhanced(t *testing.T) {
 }
 
 func TestAnalyzeCrossPackageEnums(t *testing.T) {
-	// Scanning "." matches only the root crosspkg package, not crosspkg/domain.
-	// The Status enum lives in domain and is reachable only through the import
-	// closure, exercising cross-package const discovery.
+	// Status is declared in crosspkg/domain, which "." does not match.
 	dir := testdataDir("crosspkg")
-	result, err := analysis.Analyze([]string{"."}, dir)
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,9 +339,6 @@ func TestAnalyzeCrossPackageEnums(t *testing.T) {
 	})
 
 	t.Run("stdlib enum is not pulled in", func(t *testing.T) {
-		// time.Duration's Nanosecond…Hour are typed constants. The same-module
-		// gate must keep it out, so a time.Duration field stays a number rather
-		// than collapsing into a giant numeric union.
 		meta, ok := findMeta(result.TypeMetas, "Duration")
 		if ok && len(meta.ConstValues) > 0 {
 			t.Errorf("time.Duration leaked a const group: %v", meta.ConstValues)
@@ -356,7 +348,7 @@ func TestAnalyzeCrossPackageEnums(t *testing.T) {
 
 func TestAnalyzeOutputParser(t *testing.T) {
 	dir := testdataDir("outputparser")
-	result, err := analysis.Analyze([]string{"."}, dir)
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,7 +565,7 @@ func TestAnalyzeOutputParser(t *testing.T) {
 
 func TestAnalyzeMustVariants(t *testing.T) {
 	dir := testdataDir("must")
-	result, err := analysis.Analyze([]string{"."}, dir)
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +601,6 @@ func TestAnalyzeMustVariants(t *testing.T) {
 		}
 	}
 
-	// Input-bearing variants must have a non-nil InputType.
 	for _, path := range []string{"item.get", "item.create", "item.stream", "item.streamFinal"} {
 		p, ok := byPath[path]
 		if !ok {
@@ -620,7 +611,6 @@ func TestAnalyzeMustVariants(t *testing.T) {
 			t.Errorf("%q should have a non-nil InputType", path)
 		}
 	}
-	// Void variants must have a nil InputType.
 	for _, path := range []string{"item.list", "item.reset", "item.broadcast", "item.broadcastFinal"} {
 		p, ok := byPath[path]
 		if !ok {
@@ -630,5 +620,48 @@ func TestAnalyzeMustVariants(t *testing.T) {
 		if p.InputType != nil {
 			t.Errorf("%q should have nil InputType, got %v", path, p.InputType)
 		}
+	}
+}
+
+func TestAnalyzeExportedTypes(t *testing.T) {
+	dir := testdataDir("protocol")
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Procedures) != 0 || len(result.ExportedTypes) != 0 {
+		t.Fatalf("without the option got %d procedures and exported types %v, want none", len(result.Procedures), result.ExportedTypes)
+	}
+
+	result, err = analysis.Analyze([]string{"."}, dir, analysis.Options{ExportedTypes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, exported := range result.ExportedTypes {
+		names = append(names, exported.Name)
+		if want := "example.com/protocol." + exported.Name; exported.ID != want || exported.Type == nil {
+			t.Errorf("exported type %s has ID %q and type %v, want ID %q", exported.Name, exported.ID, exported.Type, want)
+		}
+	}
+	// Sorted by ID, without the unexported routing.
+	want := []string{"Batch", "Dispatch", "Envelope", "Heartbeat", "Heartbeats", "JobID", "JobState", "Runner"}
+	if !slices.Equal(names, want) {
+		t.Errorf("exported types = %v, want %v", names, want)
+	}
+}
+
+func TestAnalyzeExportedTypesExcludesImportedPackages(t *testing.T) {
+	result, err := analysis.Analyze([]string{"."}, testdataDir("crosspkg"), analysis.Options{ExportedTypes: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, exported := range result.ExportedTypes {
+		names = append(names, exported.Name)
+	}
+	// Job, Status and Phase are declared in imported packages.
+	if want := []string{"GetInput", "Role", "VideoResponse"}; !slices.Equal(names, want) {
+		t.Errorf("exported types = %v, want %v", names, want)
 	}
 }

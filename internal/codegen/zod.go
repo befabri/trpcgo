@@ -18,6 +18,10 @@ type ZodOptions struct {
 	AllowUnknownFields bool
 	// Validation is the compiled configuration; nil declares nothing.
 	Validation *typemap.ValidationProgram
+	// Roots names the definitions that get a schema without being a procedure
+	// input, as [GenerateResult.Roots] reports them. Their schemas validate
+	// what the server would accept for them as an input.
+	Roots []string
 }
 
 // ZodMinimumVersion is the oldest Zod release generated modules support. From
@@ -46,30 +50,32 @@ export type $ZodVersionCheck = $ZodSupported<$ZodOutdated>;
 	ew.println("")
 }
 
-// WriteZodSchemas writes Zod 4 validation schemas for all procedure input types
-// and their transitive dependencies.
+// WriteZodSchemas writes Zod 4 validation schemas for all procedure input types,
+// the definitions [ZodOptions.Roots] names, and their transitive dependencies.
 func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, style typemap.ZodStyle, opts ZodOptions) error {
 	var config zodconfig.Config
 	if opts.Validation != nil {
 		config = opts.Validation.Config
 	}
 	var err error
-	procs, defs, err = specializeZodDefinitions(procs, defs)
+	procs, defs, err = specializeZodDefinitions(procs, defs, opts.Roots)
 	if err != nil {
 		return err
 	}
 	if err := uniqueDefinitionNames(defs); err != nil {
 		return err
 	}
-	inputTypeNames := make(map[string]bool)
+	roots := make(map[string]bool)
 	for _, p := range procs {
 		if p.InputTS != "void" {
-			name := stripGenericArgs(p.InputTS)
-			inputTypeNames[name] = true
+			roots[stripGenericArgs(p.InputTS)] = true
 		}
 	}
+	for _, name := range opts.Roots {
+		roots[name] = true
+	}
 
-	if len(inputTypeNames) == 0 {
+	if len(roots) == 0 {
 		return nil
 	}
 
@@ -78,7 +84,7 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, sty
 		defsByName[d.Name] = d
 	}
 
-	reachable := transitiveReachable(inputTypeNames, defsByName)
+	reachable := transitiveReachable(roots, defsByName)
 	// Unnamed scalar inputs have no schema, so a router with only those gets
 	// no module, as one with only void inputs.
 	if !slices.ContainsFunc(slices.Collect(maps.Keys(reachable)), func(name string) bool { _, ok := defsByName[name]; return ok }) {

@@ -30,7 +30,7 @@ func (w failingWriter) Write([]byte) (int, error) {
 
 func TestWriteEnumsEndToEnd(t *testing.T) {
 	dir := testdataDir("crosspkg")
-	result, err := analysis.Analyze([]string{"."}, dir)
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

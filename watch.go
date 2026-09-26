@@ -19,14 +19,12 @@ import (
 
 // watchOpts holds resolved paths for the watcher goroutine.
 type watchOpts struct {
-	dir         string
-	patterns    []string
-	output      string
-	zodOutput   string
-	enumsOutput string
-	zodStyle    typemap.ZodStyle
-	// The configuration compiles on every regeneration, so an invalid one
-	// keeps the previous files and is reported each time.
+	dir                   string
+	patterns              []string
+	output                string
+	zodOutput             string
+	enumsOutput           string
+	zodStyle              typemap.ZodStyle
 	zodValidation         zodconfig.Config
 	zodAllowUnknownFields bool
 }
@@ -39,8 +37,7 @@ type watcherConfig struct {
 }
 
 // startWatcher regenerates the TypeScript types and Zod schemas from source
-// whenever a .go file under the working directory changes. Broken source
-// keeps the previous output.
+// whenever a .go file under the working directory changes.
 func (r *Router) startWatcher() {
 	cfg, err := r.newWatcherConfig()
 	if err != nil {
@@ -171,7 +168,7 @@ func (r *Router) runWatcherLoop(cfg watcherConfig, after func(time.Duration) <-c
 	}
 }
 
-// absPath resolves a path to absolute. Returns "" for empty input.
+// absPath returns p as an absolute path, keeping an empty p empty.
 func absPath(p string) string {
 	if p == "" {
 		return ""
@@ -194,7 +191,7 @@ func regenerateFromSource(opts watchOpts) {
 		log.Printf("trpcgo: invalid Zod validation configuration, keeping previous generated files: %v", err)
 		return
 	}
-	result, err := analysis.Analyze(opts.patterns, opts.dir)
+	result, err := analysis.Analyze(opts.patterns, opts.dir, analysis.Options{})
 	if err != nil {
 		log.Printf("trpcgo: source has errors, keeping previous generated files")
 		return
@@ -226,8 +223,7 @@ func regenerateFromSource(opts watchOpts) {
 			return
 		}
 	}
-	// Complete every render before replacing files, so invalid configuration
-	// or validation metadata keeps all previous generated outputs together.
+	// Write nothing until every render has succeeded.
 	writeIfChanged(opts.output, buf.Bytes(), "types")
 	if opts.zodOutput != "" {
 		if zodBuf.Len() == 0 {

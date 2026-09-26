@@ -389,9 +389,9 @@ type DriftPublicUser struct {
 	ID string `json:"id"`
 }
 
-// TestGeneratedClientContracts checks actual tRPC calls and Zod inference, with
-// both positive and negative assertions. It intentionally does not snapshot the
-// generated text: formatting changes are harmless; weakening a type is not.
+// TestGeneratedClientContracts checks actual tRPC calls and Zod inference with
+// positive and negative assertions instead of a snapshot, so a formatting
+// change passes and a weakened type fails.
 func TestGeneratedClientContracts(t *testing.T) {
 	fixture := filepath.Join("testdata", "typecontracts")
 	for _, static := range []bool{false, true} {
@@ -406,7 +406,7 @@ func TestGeneratedClientContracts(t *testing.T) {
 				writeTestSources(t, dir, map[string]string{name: string(data)})
 			}
 			if static {
-				result, err := analysis.Analyze([]string{"."}, fixture)
+				result, err := analysis.Analyze([]string{"."}, fixture, analysis.Options{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -442,8 +442,6 @@ func TestGeneratedClientContracts(t *testing.T) {
 	}
 }
 
-// Both packages declare models.User. Their names, procedure inputs and runtime
-// schemas must stay distinct through each mapper and each Zod style.
 func TestGenerateDisambiguatesSamePackageNames(t *testing.T) {
 	forEachGeneration(t, func(t *testing.T, mini, static bool) {
 		dir := t.TempDir()
