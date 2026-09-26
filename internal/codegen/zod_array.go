@@ -36,7 +36,7 @@ func zodNeedsFixedArrays(defs map[string]typemap.TypeDef, reachable map[string]b
 func writeZodArrayHelpers(m *zodModule, order []string, defs map[string]typemap.TypeDef) {
 	m.addSource(`function $goEmbeddedPresent(value: unknown, names: readonly string[]): boolean {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  return ($goJSONEntries(value) ?? Object.entries(value)).some(([name, item]) => item !== undefined && $goJSONFieldName(name, names) !== undefined);
+  return Object.entries(value).some(([name, item]) => item !== undefined && names.includes(name));
 }
 
 function $goFixedArray<S extends z.core.$ZodType>(schema: S, length: number, zero: () => unknown, decode: (value: unknown, previous: unknown) => unknown) {

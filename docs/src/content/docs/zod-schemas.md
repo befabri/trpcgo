@@ -91,6 +91,8 @@ await client.user.create.mutate(parsed.data);
 
 Convert numeric and boolean form values before parsing; generated schemas do not coerce strings into those types. Fields tagged `json:",string"` are the exception: their schemas expect the string.
 
+For JSON text, call `JSON.parse` first: `CreateUserInputSchema.safeParse(JSON.parse(body))`. The schema cannot see a key repeated in the text, since `JSON.parse` keeps only the last one; strict input rejects it on the server.
+
 ## Compose UI Schemas
 
 Keep form rules in a separate schema so regenerating files preserves your changes. For example, add an email confirmation field to the generated user input:
@@ -241,23 +243,6 @@ type RangeInput struct {
 The generated schema checks the relationship between `end` and `start` after individual fields parse. The tag parameter uses the Go field name (`Start`); the generated comparison and error path use JSON names (`start` and `end`).
 
 Comparisons follow Go kinds rather than TypeScript types: `eqfield` between an `int` and an `int64` fails, and string ordering tags such as `gtfield` compare byte lengths. Nested paths such as `eqfield=Address.Code` are not supported and fail generation. See [Cross-Field Rules](/reference/zod-validation/#cross-field-rules) for how each kind compares.
-
-## Validate Raw JSON
-
-Every generated module exports `decodeGoJSON`. It decodes JSON text as Go's `encoding/json` does, then validates the result with a schema. Use it when you have the raw text, such as a request body:
-
-```ts
-import { CreateUserInputSchema, decodeGoJSON } from '../gen/zod.js';
-
-const result = decodeGoJSON(CreateUserInputSchema, body);
-if (!result.success) {
-  console.error(result.error.issues);
-}
-```
-
-It returns the same result as `safeParse`. Malformed JSON fails validation instead of throwing. Bundlers drop `decodeGoJSON` from applications that never call it.
-
-`JSON.parse` keeps only the last of a repeated key, and cannot tell that `"01"` and `"1"` name the same `map[int]` entry. When an object contains keys that collide like this, `safeParse` rejects it with an issue that points to `decodeGoJSON`. See [decodeGoJSON](/reference/zod-validation/#decodegojson) for how it matches Go.
 
 ## Validation Issues
 

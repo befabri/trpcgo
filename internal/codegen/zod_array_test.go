@@ -24,7 +24,6 @@ func TestArrayOmissionPreservesWireChecksAndWidensLiterals(t *testing.T) {
 			fmt.Fprintf(&out, "import * as z from %q;\n", imported)
 			var helpers zodModule
 			checks := newZodSchemaChecks()
-			writeZodJSONHelpers(&helpers)
 			writeZodMergeHelpers(&helpers, nil, nil, style)
 			writeZodWireChecks(&helpers, nil, nil, style, checks, false)
 			writeZodArrayRuleHelpers(&helpers, nil, nil)
@@ -39,7 +38,7 @@ for(const value of [['0',0],[0.1,0],[2,0]]) {
  if(schema.safeParse(value).success) throw new Error('omission bypassed type or element validation');
 }
 `)
-			runJSONHelperProgram(t, map[string]string{"main.ts": out.String()})
+			runHelperProgram(t, map[string]string{"main.ts": out.String()})
 		})
 	}
 }

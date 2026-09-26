@@ -500,25 +500,14 @@ func writeZodMissingCustomChecks(ew *errWriter, fields []typemap.Field) {
 // zodSchemaChecks declares, once per module, each schema that a predicate
 // tests. A schema written inside the predicate would be built again on every
 // call. Each declaration builds its schema on first use, so it may reference
-// schemas the module declares later, including recursive ones. It also keeps
-// the runes of the JSON field names decodeGoJSON matches, for their folding.
+// schemas the module declares later, including recursive ones.
 type zodSchemaChecks struct {
-	names      map[string]string
-	schemas    []string
-	fieldRunes map[rune]bool
+	names   map[string]string
+	schemas []string
 }
 
 func newZodSchemaChecks() *zodSchemaChecks {
-	return &zodSchemaChecks{names: map[string]string{}, fieldRunes: map[rune]bool{}}
-}
-
-// fieldName returns the literal for a JSON field name that decodeGoJSON
-// matches case-insensitively, recording its runes for the module's folds.
-func (c *zodSchemaChecks) fieldName(name string) string {
-	for _, r := range name {
-		c.fieldRunes[r] = true
-	}
-	return typemap.ZodStringLiteral(name)
+	return &zodSchemaChecks{names: map[string]string{}}
 }
 
 // check returns the name of the predicate that tests a value against schema.
@@ -538,10 +527,10 @@ func (c *zodSchemaChecks) call(schema, value string) string {
 	return c.check(schema) + "(" + value + ")"
 }
 
-// declarations declares the checks and the field name folds. Declaring one
-// builds nothing, so a bundler may drop the checks an application never calls.
+// declarations declares the checks. Declaring one builds nothing, so a
+// bundler may drop the checks an application never calls.
 func (c *zodSchemaChecks) declarations() []string {
-	declarations := []string{zodGoFolds(c.fieldRunes)}
+	var declarations []string
 	for i, schema := range c.schemas {
 		declarations = append(declarations, "const $goCheck"+strconv.Itoa(i)+" = /* @__PURE__ */ "+typemap.ZodSchemaCheck(schema)+";")
 	}

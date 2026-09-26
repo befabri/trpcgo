@@ -126,11 +126,9 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, sty
 	collections := zodRootCollections(defsByName, reachable)
 	unvalidated := zodUnvalidatedTypes(defsByName, reachable, collections)
 	emitter := zodSchemaEmitter{arrayContexts: arrayContexts, unvalidatedTypes: unvalidated, rootCollections: collections, passthroughTypes: passthrough, style: style, allowUnknownFields: opts.AllowUnknownFields, structRules: structRules, checks: newZodSchemaChecks()}
-	// Every helper is declared here and written only if the module uses it.
-	// The decoding helpers serve decodeGoJSON, and a bundler drops them from an
-	// application that never calls it; integer maps and fixed arrays also
-	// decode JavaScript values.
-	writeZodJSONHelpers(&body)
+	// Every helper is declared here and written only if the module uses it:
+	// integer maps and fixed arrays decode values as Go does before their
+	// schemas validate them.
 	writeZodWireChecks(&body, plan.Order, defsByName, style, emitter.checks, emitter.allowUnknownFields)
 	writeZodMergeHelpers(&body, plan.Order, defsByName, style)
 	writeZodIntegerMapHelpers(&body)
@@ -163,7 +161,6 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, sty
 			schema(plain, def)
 		}
 	}
-	writeZodJSONDecoder(&body, plan.Order, defsByName)
 
 	// The schemas have now registered every check they call, and the checks
 	// are declared before them.
@@ -350,8 +347,7 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 	style := e.style
 	// Go decodes each fixed-array element into its zero value, so those
 	// private variants merge supplied objects onto it before validation.
-	// Every other object schema stays a plain object; raw JSON is decoded
-	// once, before validation, by decodeGoJSON.
+	// Every other object schema stays a plain object.
 	decodeStruct := e.arrayContext
 	if decodeStruct {
 		ew.print("$goDecodeStruct(")
@@ -457,7 +453,6 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 		ew.print(e.structRuleChecks(def.Name))
 	}
 	if decodeStruct {
-		ew.print(", (value: unknown, path: readonly PropertyKey[]) => " + zodWireObjectCheck(def.Fields, "value", "path", style, e.checks))
 		ew.print(", (value) => " + zodMergeObjectExpression(def, "value", zodZeroObjectForValue(def, "value")) + ")")
 	}
 }

@@ -111,7 +111,7 @@ var goKinds = []string{"bool", "string", "int", "int8", "int16", "int32", "int64
 
 // Generated schemas use these ECMAScript globals directly. An imported
 // namespace must not change the meaning of a built-in parser or helper.
-var reservedBindings = strings.Fields("z decodeGoJSON await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield arguments eval undefined NaN Infinity globalThis Math Object JSON Number String Boolean Array Set Map WeakMap WeakSet BigInt Symbol Date RegExp Error TypeError RangeError SyntaxError Promise TextEncoder TextDecoder Uint8Array ArrayBuffer DataView Function Reflect Proxy Intl parseInt parseFloat isNaN isFinite atob btoa")
+var reservedBindings = strings.Fields("z await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield arguments eval undefined NaN Infinity globalThis Math Object JSON Number String Boolean Array Set Map WeakMap WeakSet BigInt Symbol Date RegExp Error TypeError RangeError SyntaxError Promise TextEncoder TextDecoder Uint8Array ArrayBuffer DataView Function Reflect Proxy Intl parseInt parseFloat isNaN isFinite atob btoa")
 
 // Clone detaches mutable collections from the caller's configuration.
 func (c Config) Clone() Config {

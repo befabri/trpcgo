@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -105,18 +106,24 @@ type InheritanceOrderOuter struct {
 	Arr                  [2]int `json:"arr"`
 }
 
-// encoding/json resolves a case-insensitive key against fields in declaration
-// order, including promoted fields at their embedded position. The flattened
-// schema must present the same order to its key matcher.
-func TestZodInheritanceKeepsGoKeyMatchOrder(t *testing.T) {
+type InheritanceOrderSlot struct {
+	Slot [1]InheritanceOrderOuter `json:"slot"`
+}
+
+// A fixed-array element matches keys to fields exactly, promoted fields
+// included, so safeParse rejects a case variant as strict input does.
+func TestZodFixedArrayElementsMatchKeysExactly(t *testing.T) {
 	r := trpcgo.NewRouter()
-	trpcgo.MustQuery(r, "outer", func(context.Context, InheritanceOrderOuter) (string, error) { return "", nil })
+	trpcgo.MustQuery(r, "outer", func(context.Context, InheritanceOrderSlot) (string, error) { return "", nil })
+	_, err := r.RawCall(t.Context(), "outer", json.RawMessage(`{"slot":[{"Ab":7,"ab":1,"arr":[1,2]}]}`))
+	if trpcErr, ok := errors.AsType[*trpcgo.Error](err); !ok || trpcErr.Message != `key "Ab" must be spelled "aB"` {
+		t.Fatalf("strict input error = %v, want the case variant rejected", err)
+	}
 	checkGeneratedZod(t, r, `
-import { InheritanceOrderOuterSchema as schema, decodeGoJSON } from './schemas.ts';
-const result = decodeGoJSON(schema, '{"Ab":7,"ab":1,"arr":[1,2]}');
-if (!result.success) throw new Error('folded key must select the first Go field: ' + JSON.stringify(result.error.issues));
-const data = result.data as { aB: number; ab: number };
-if (data.aB !== 7 || data.ab !== 1) throw new Error('folded key landed on the wrong field: ' + JSON.stringify(data));
+import { InheritanceOrderSlotSchema as schema } from './schemas.ts';
+if (schema.safeParse({ slot: [{ Ab: 7, ab: 1, arr: [1, 2] }] }).success) throw new Error('a case variant selected a field');
+const data = schema.parse({ slot: [{ aB: 7, ab: 1 }] }).slot[0] as { aB: number; ab: number; arr: number[] };
+if (data.aB !== 7 || data.ab !== 1 || data.arr.join() !== '0,0') throw new Error('exact keys did not merge onto the zero value: ' + JSON.stringify(data));
 `)
 }
 
@@ -132,23 +139,9 @@ type GoDecodingInput struct {
 	Extra   any               `json:"extra,omitempty"`
 }
 
-// goDecodingNested nests arrays inside the extra field, depth levels deep in
-// total, as the TypeScript contract below does.
-func goDecodingNested(depth int) string {
-	return `{"profile":{"name":"x","email":"a@example.com"},"scores":{},"slots":[],"extra":` + strings.Repeat("[", depth-1) + strings.Repeat("]", depth-1) + "}"
-}
-
 // Integer maps and fixed arrays need Go decoding, but only for their own
-// fields. Exported object schemas stay plain objects with the full object API,
-// and raw JSON is decoded by decodeGoJSON before any schema sees it.
+// fields. Exported object schemas stay plain objects with the full object API.
 func TestZodGoDecodingKeepsPlainObjectSchemas(t *testing.T) {
-	// The contract below assumes encoding/json's nesting limit.
-	for depth, valid := range map[int]bool{10000: true, 10001: false} {
-		var input GoDecodingInput
-		if err := json.Unmarshal([]byte(goDecodingNested(depth)), &input); (err == nil) != valid {
-			t.Fatalf("encoding/json nesting depth %d: err = %v, want valid=%v", depth, err, valid)
-		}
-	}
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
 		trpcgo.MustQuery(r, "decoding", func(context.Context, GoDecodingInput) (string, error) { return "", nil })
@@ -161,12 +154,9 @@ const extended = z.extend(profile, { nickname: z.string() });
 const picked = z.pick(profile, { name: true });`
 		}
 		checkGeneratedZod(t, r, imports+`
-import { GoDecodingProfileSchema as profile, GoDecodingInputSchema as input, decodeGoJSON } from './schemas.ts';
+import { GoDecodingProfileSchema as profile, GoDecodingInputSchema as input } from './schemas.ts';
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
-}
-function throwsTypeError(run: () => unknown): boolean {
-  try { run(); return false; } catch (error) { return error instanceof TypeError; }
 }
 
 for (const schema of [profile, input]) assert(schema._zod.def.type === 'object', 'exported schema is not a plain object');
@@ -180,42 +170,24 @@ assert(!extended.safeParse({ name: '', email: 'a@example.com', nickname: 'n' }).
 assert(JSON.stringify(picked.parse({ name: 'x' })) === '{"name":"x"}', 'pick changed the schema');
 void name;
 
-// Ordinary objects keep the per-field Go decoding without decodeGoJSON.
+// Objects keep the per-field Go decoding.
 const ordinary = input.parse({ profile: { name: 'x', email: 'a@example.com' }, scores: { '01': 1 }, slots: ['a'] });
 assert(JSON.stringify(ordinary) === '{"profile":{"name":"x","email":"a@example.com"},"scores":{"1":1},"slots":["a",""]}', 'ordinary object lost field decoding: ' + JSON.stringify(ordinary));
-
-const folded = decodeGoJSON(input, '{"PROFILE":{"Name":"x","EMAIL":"a@example.com"},"scores":{"01":1,"1":2},"slots":["a"]}');
-assert(folded.success, 'raw JSON with Go field matching was rejected');
-const data: { profile: { name: string } } = folded.data;
-assert(JSON.stringify(data) === '{"profile":{"name":"x","email":"a@example.com"},"scores":{"1":2},"slots":["a",""]}', 'raw JSON did not decode as Go: ' + JSON.stringify(data));
-const invalid = decodeGoJSON(input, '{"profile":{"name":"","email":"a@example.com"},"scores":{},"slots":[]}');
-assert(!invalid.success && invalid.error.issues.length === 1, 'invalid final value was accepted or reported twice');
-assert(invalid.error.issues[0]!.code === 'too_small' && invalid.error.issues[0]!.path.join('.') === 'profile.name', 'final value lost its schema issue');
-// A value Go fails to decode reports Zod's issue for it at its raw JSON path,
-// even when a later occurrence overwrites it with a valid value.
-function failure(raw: string) {
-  const result = decodeGoJSON(input, raw);
-  assert(!result.success, 'raw JSON was accepted: ' + raw);
-  assert(result.error.issues.length === 1, 'raw JSON reported several issues: ' + JSON.stringify(result.error.issues));
-  const issue = result.error.issues[0] as { code: string; path: PropertyKey[]; format?: string; message: string };
-  return { code: issue.code, path: issue.path.join('.'), format: issue.format, message: issue.message };
+const invalid = input.safeParse({ profile: { name: '', email: 'a@example.com' }, scores: {}, slots: [] });
+assert(!invalid.success && invalid.error.issues.length === 1, 'invalid value was accepted or reported twice');
+assert(invalid.error.issues[0]!.code === 'too_small' && invalid.error.issues[0]!.path.join('.') === 'profile.name', 'invalid value lost its schema issue');
+// A value Go fails to decode reports Zod's issue for it at its path.
+function failure(value: unknown) {
+  const result = input.safeParse(value);
+  assert(!result.success, 'input was accepted: ' + JSON.stringify(value));
+  assert(result.error.issues.length === 1, 'input reported several issues: ' + JSON.stringify(result.error.issues));
+  const issue = result.error.issues[0] as { code: string; path: PropertyKey[] };
+  return { code: issue.code, path: issue.path.join('.') };
 }
-const overwritten = failure('{"profile":{"name":1,"NAME":"x","email":"a@example.com"},"scores":{},"slots":[]}');
-assert(overwritten.code === 'invalid_type' && overwritten.path === 'profile.name', 'overwritten field lost its issue: ' + JSON.stringify(overwritten));
-const entry = failure('{"profile":{"name":"x","email":"a@example.com"},"scores":{"1":"bad","01":2},"slots":[]}');
-assert(entry.code === 'invalid_type' && entry.path === 'scores.1', 'overwritten map entry lost its issue: ' + JSON.stringify(entry));
-const key = failure('{"profile":{"name":"x","email":"a@example.com"},"scores":{"x":1},"slots":[]}');
+const entry = failure({ profile: { name: 'x', email: 'a@example.com' }, scores: { '1': 'bad', '02': 2 }, slots: [] });
+assert(entry.code === 'invalid_type' && entry.path === 'scores.1', 'map entry lost its issue: ' + JSON.stringify(entry));
+const key = failure({ profile: { name: 'x', email: 'a@example.com' }, scores: { x: 1 }, slots: [] });
 assert(key.code === 'invalid_key' && key.path === 'scores.x', 'invalid map key lost its issue: ' + JSON.stringify(key));
-const malformed = failure('{"profile":');
-assert(malformed.code === 'invalid_format' && malformed.format === 'json_string' && malformed.path === '', 'malformed JSON did not fail as a JSON string');
-// encoding/json decodes JSON nested 10000 levels deep, here into an any
-// field, and rejects deeper JSON as malformed.
-const nested = (depth: number) => '{"profile":{"name":"x","email":"a@example.com"},"scores":{},"slots":[],"extra":' + '['.repeat(depth - 1) + ']'.repeat(depth - 1) + '}';
-assert(decodeGoJSON(input, nested(10000)).success, 'JSON nested as deep as Go allows was rejected');
-const deep = failure(nested(10001));
-assert(deep.code === 'invalid_format' && deep.format === 'json_string', 'JSON nested deeper than Go allows did not fail as a JSON string');
-// @ts-expect-error decodeGoJSON only accepts schemas exported by this module
-assert(throwsTypeError(() => decodeGoJSON(z.string(), '""')), 'a foreign schema was accepted');
 `)
 	})
 }

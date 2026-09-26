@@ -16,6 +16,7 @@ type Record struct {
 	Kind   class             `json:"kind"`
 	Meta   object            `json:"meta"`
 	Errors []Error           `json:"errors" validate:"dive"`
+	Ranks  map[int]string    `json:"ranks"`
 }
 
 // Error is named after the built-in Error.
@@ -48,7 +49,7 @@ type object struct {
 }
 
 // GoWire is recursive, so the Zod module declares its shape type $GoWire,
-// which is also the name of a decoding helper.
+// which is also the name of a helper the Record's integer map uses.
 type GoWire struct {
 	Next *GoWire `json:"next,omitempty"`
 }

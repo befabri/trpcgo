@@ -113,7 +113,7 @@ var FixedArrayCases = []Case{
 	{Name: "fixed-array/embedded/nil-owner-padding", Type: "FixedArrayEmbeddedPointers", JSON: `{"values":[]}`, Valid: true},
 	{Name: "fixed-array/embedded/nil-owner-present-item", Type: "FixedArrayEmbeddedPointers", JSON: `{"values":[{"label":"x"}]}`, Valid: true},
 	{Name: "fixed-array/embedded/allocate-parent", Type: "FixedArrayEmbeddedPointers", JSON: `{"values":[{"name":"ok"}]}`, Valid: true},
-	{Name: "fixed-array/embedded/allocate-parent-case-fold", Type: "FixedArrayEmbeddedPointers", JSON: `{"values":[{"NAME":"ok"}]}`, Valid: true},
+	{Name: "fixed-array/embedded/allocate-parent-case-fold", Type: "FixedArrayEmbeddedPointers", JSON: `{"values":[{"NAME":"ok"}]}`, Valid: true, Raw: true},
 	{Name: "fixed-array/embedded/allocated-parent-required-sibling", Type: "FixedArrayEmbeddedPointers", JSON: `{"values":[{"count":1}]}`, Valid: false},
 	{Name: "fixed-array/embedded/allocated-parent-invalid-child", Type: "FixedArrayEmbeddedPointers", JSON: `{"values":[{"name":"ok","items":[0]}]}`, Valid: false},
 	{Name: "fixed-array/embedded/allocated-parent-retained", Type: "FixedArrayEmbeddedPointers", JSON: `{"values":[{"name":"ok","count":2}],"values":[{}]}`, Valid: true, Raw: true},

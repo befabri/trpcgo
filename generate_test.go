@@ -722,8 +722,8 @@ func TestGenerateRecursiveGenericContracts(t *testing.T) {
 			trpcgo.MustQuery(r, "text", func(_ context.Context, in GenRecursive[string]) (GenRecursive[string], error) { return in, nil })
 			checkGeneratedZod(t, r, `
 import * as schemas from './schemas.ts';
-// Private $go variants and decodeGoJSON sit beside the public schemas; only
-// public schemas count.
+// Private $go variants sit beside the public schemas; only public schemas
+// count.
 const all = Object.entries(schemas).filter(([name]) => !name.startsWith('$') && name.endsWith('Schema')).map(([, schema]) => schema as { safeParse(input: unknown): { success: boolean } });
 if (all.length !== 2) throw new Error('instantiations were not specialized');
 for (const value of [1, 'text']) {

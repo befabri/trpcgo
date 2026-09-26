@@ -16,10 +16,10 @@
 //
 // Cases model client input: JSON a caller of the generated TypeScript types
 // can send. A key that type requires is always present, so Go's zero value for
-// a missing key is exercised by sending that zero value explicitly. Both
-// decodeGoJSON and safeParse of the parsed object must match Go on them. Cases
-// with repeated, case-folded or aliased keys set Raw, since only raw JSON text
-// carries what Go decodes from those keys.
+// a missing key is exercised by sending that zero value explicitly. safeParse
+// of the parsed object must match Go on them. Cases with repeated, case-folded
+// or aliased keys set Raw, since only raw JSON text carries what Go decodes
+// from those keys; only the Go suite checks them.
 package validationcontract
 
 import (
@@ -34,9 +34,9 @@ import (
 // Names remain stable when cases move between feature files.
 //
 // Raw marks JSON that no client of the generated types sends, such as repeated
-// or case-folded keys. JSON.parse discards what Go decodes from it, so only
-// decodeGoJSON must match Go. For every other case, the object JSON.parse
-// returns must also validate exactly as the raw text does.
+// or case-folded keys. JSON.parse discards what Go decodes from it, so only the
+// Go suite checks it. For every other case, the object JSON.parse returns must
+// validate as Go decodes and validates the text.
 type Case struct {
 	Name  string `json:"name"`
 	Type  string `json:"type"`

@@ -44,7 +44,7 @@ trpcgo uses Go handlers, structs, and struct tags as the source of truth. It reg
 - [Code Generation](${href('/code-generation/')}): static analysis, CLI flags, runtime generation, dev watch mode, generated exports, and \`--export-types\` for types no procedure uses.
 - [Frontend Setup](${href('/frontend-setup/')}): vanilla tRPC client, React Query, TanStack helpers, batching, subscriptions, and credentials.
 - [Struct Tags](${href('/struct-tags/')}): \`json\` and \`tstype\` tags, optional and readonly fields, doc comments, and embedded structs.
-- [Zod Schemas](${href('/zod-schemas/')}): generated schemas from Go \`validate\` tags, \`zod\` vs \`zod/mini\`, raw JSON decoding, and custom rules.
+- [Zod Schemas](${href('/zod-schemas/')}): generated schemas from Go \`validate\` tags, \`zod\` vs \`zod/mini\`, and custom rules.
 
 ## Operations And Reference
 

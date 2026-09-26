@@ -1377,6 +1377,7 @@ const record: ReservednamesRecord = {
   kind: ReservednamesclassEnum.secret,
   meta: { depth: 1 },
   errors: [{ message: "late" }],
+  ranks: { 1: "first" },
 };
 const input: RouterInputs["record"]["save"] = record;
 const saved: RouterOutputs["record"]["save"] = { records: {} };
@@ -1476,7 +1477,7 @@ func TestGenericBasicTypesGenerateValidTypeScript(t *testing.T) {
 			"zod.ts":   schemas.String(),
 			"enums.ts": enums.String(),
 			"main.ts": `import type { Input } from "./trpc";
-import { InputSchema, KindSchema, decodeGoJSON } from "./zod";
+import { InputSchema, KindSchema } from "./zod";
 import { KindEnum } from "./enums";
 
 const input: Input = {
@@ -1497,7 +1498,6 @@ KindSchema.parse("anything");
 for (const invalid of [{ ...input, exit: "queued" }, { ...input, id: "" }, { ...input, issues: [{ count: -1 }, { count: 0 }] }, { ...input, issue: { email: "ana", next: undefined } }]) {
   if (InputSchema.safeParse(invalid).success) throw new Error("accepted " + JSON.stringify(invalid));
 }
-if (!decodeGoJSON(InputSchema, JSON.stringify(input)).success) throw new Error("decodeGoJSON rejected the input");
 `,
 		}, "main.ts")
 	}

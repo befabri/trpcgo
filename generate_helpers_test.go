@@ -75,8 +75,6 @@ import type { Assert, Equal } from './assertions';
 type Result = { success: true; data: unknown } | { success: false };
 type Schema = { safeParse(input: unknown): Result };
 const exports: Record<string, unknown> = schemas;
-const decode = exports.decodeGoJSON as ((schema: Schema, raw: string) => Result) | undefined;
-if (decode === undefined) throw new Error('the module does not export decodeGoJSON');
 const cases = ` + string(encoded) + `;
 function run(parse: () => Result) {
   try {
@@ -88,12 +86,12 @@ function run(parse: () => Result) {
     return { success: false, data: null, exception: String(error) };
   }
 }
-// decodeGoJSON decodes the raw text as Go does. The object parsed from the
-// same text reaches the schema directly, as a client's input does.
+// The object parsed from the case's text reaches the schema, as a client's
+// input does.
 const results = cases.map(test => {
   const schema = exports[test.type + 'Schema'] as Schema | undefined;
   if (!schema || typeof schema.safeParse !== 'function') throw new Error('Missing schema for ' + test.type);
-  return { raw: run(() => decode(schema, test.json)), object: run(() => schema.safeParse(JSON.parse(test.json))) };
+  return run(() => schema.safeParse(JSON.parse(test.json)));
 });
 ` + strings.Join(c.assertions, "\n") + "\nconsole.log(JSON.stringify(results));\n"
 
@@ -147,7 +145,7 @@ const results = cases.map(test => {
 						Data      json.RawMessage `json:"data"`
 						Exception *string         `json:"exception"`
 					}
-					var results []struct{ Raw, Object result }
+					var results []result
 					if err := json.Unmarshal(data, &results); err != nil {
 						t.Fatalf("invalid contract results: %v\n%s", err, data)
 					}
@@ -156,26 +154,18 @@ const results = cases.map(test => {
 					}
 					for i, tc := range c.cases {
 						t.Run(tc.Name, func(t *testing.T) {
-							raw, object := results[i].Raw, results[i].Object
-							if raw.Exception != nil {
-								t.Fatalf("%s %s: decodeGoJSON threw: %s", tc.Type, tc.JSON, *raw.Exception)
-							}
-							if raw.Success != tc.Valid {
-								t.Fatalf("%s %s: Zod accepted=%v, Go contract=%v", tc.Type, tc.JSON, raw.Success, tc.Valid)
-							}
-							if tc.Valid {
-								assertGoValue(t, tc, raw.Data)
-							}
-							// JSON a client can send reaches Go unchanged, so the object
-							// parsed from it must validate exactly as the raw text does.
+							// JSON.parse discards what Go decodes from raw text alone,
+							// such as a repeated key. TestValidationContractMatchesGo in
+							// examples/start-trpc/server checks those cases against Go.
 							if tc.Raw {
-								return
+								t.Skip("raw JSON text is checked against Go only")
 							}
+							object := results[i]
 							if object.Exception != nil {
 								t.Fatalf("%s %s: safeParse threw: %s", tc.Type, tc.JSON, *object.Exception)
 							}
-							if object.Success != raw.Success {
-								t.Fatalf("%s %s: safeParse accepted=%v, decodeGoJSON accepted=%v; mark a case that depends on raw JSON as Raw", tc.Type, tc.JSON, object.Success, raw.Success)
+							if object.Success != tc.Valid {
+								t.Fatalf("%s %s: Zod accepted=%v, Go contract=%v", tc.Type, tc.JSON, object.Success, tc.Valid)
 							}
 							if tc.Valid {
 								assertGoValue(t, tc, object.Data)
@@ -266,10 +256,9 @@ func sameGoValue(a, b reflect.Value) bool {
 }
 
 // assertValidationBuildsNoSchemas checks that once a first pass over the cases
-// has bound the lazily built schemas, a second pass through safeParse and
-// decodeGoJSON, including malformed JSON, calls no Zod factory. It runs a copy
-// of schemas.ts whose z is a counting proxy, without type-checking it, since
-// the proxy is not a type namespace.
+// has bound the lazily built schemas, a second pass through safeParse calls no
+// Zod factory. It runs a copy of schemas.ts whose z is a counting proxy,
+// without type-checking it, since the proxy is not a type namespace.
 func assertValidationBuildsNoSchemas(t *testing.T, dir string, mini bool, cases []byte) {
 	t.Helper()
 	source, err := os.ReadFile(filepath.Join(dir, "schemas.ts"))
@@ -306,16 +295,11 @@ export const z = new Proxy({ ...zod }, {
 import { calls, counting } from './counted-zod';
 type Schema = { safeParse(input: unknown): unknown };
 const exports: Record<string, unknown> = schemas;
-const decode = exports.decodeGoJSON as ((schema: Schema, raw: string) => unknown) | undefined;
 const cases: { type: string; json: string }[] = ` + string(cases) + `;
 function validateAll() {
   for (const test of cases) {
     const schema = exports[test.type + 'Schema'] as Schema;
-    const runs = [() => schema.safeParse(JSON.parse(test.json))];
-    if (decode) runs.push(() => decode(schema, test.json), () => decode(schema, test.json.slice(1)));
-    for (const run of runs) {
-      try { run(); } catch { /* the runtime subtest checks results; this one counts schema construction */ }
-    }
+    try { schema.safeParse(JSON.parse(test.json)); } catch { /* the runtime subtest checks results; this one counts schema construction */ }
   }
 }
 validateAll();

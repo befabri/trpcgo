@@ -33,6 +33,7 @@ Format checks are tested against Go 1.26, Go 1.27, and validator v10.30.4. Email
 - A slice or map of structs validates its elements only after `dive`. Without it, elements are checked for JSON shape only. Struct fields and pointers to structs are always validated.
 - The exported schema of a named slice, array, or map type validates every struct its elements reach, as `StructValidator` does for a procedure input. A struct field of that type still validates its elements only after `dive`.
 - Integer map keys must fit the Go key type. `"01"`, `"+1"`, and `"1"` name the same entry: keys are normalized to decimal before length, `unique`, key rules, and `dive` run. Parsed output uses the normalized keys and leaves the input unchanged.
+- An object holding two keys for one integer map entry, such as `"01"` and `"1"`, is rejected. Go keeps whichever comes last in the JSON text, and the object has lost that order.
 - Map keys of a named scalar type accept any value of that type. Declared constants neither require entries nor restrict keys.
 - `[]byte` fields are Base64 in JSON. Size rules count decoded bytes, and element rules validate those bytes.
 - `unique` works on comparable values, and `unique=Field` on struct elements.
@@ -47,6 +48,7 @@ Format checks are tested against Go 1.26, Go 1.27, and validator v10.30.4. Email
 - A non-nil pointer or an empty map or slice inside an array counts as nonzero.
 - A missing optional array is validated as the zero array Go creates.
 - Element rules run only after `dive`. JSON type and range checks always apply.
+- Element keys match field names exactly, as strict input requires.
 - A `time.Time` element is zero only when it is Go's zero time in UTC, as `reflect.Value.IsZero` sees it. Fractional digits after the ninth are dropped, and any explicit offset, even `+00:00`, makes the value nonzero.
 - Zero-value rules that depend on fields JSON cannot set, or on the zero values of `json.Number` and `json.RawMessage`, fail generation.
 
@@ -95,26 +97,11 @@ The TypeScript property is a string, and the schema validates the integer with `
 - Go's `time.Time.UnmarshalJSON` can tell escaped timestamp characters from literal ones. `JSON.parse` has already decoded them, so schemas cannot.
 - `min`, `max`, `gt`, `gte`, `lt`, and `lte` on `time.Time` compare with the server's current time in Go and become comments in the schema.
 
-## decodeGoJSON
-
-[`decodeGoJSON`](/zod-schemas/#validate-raw-json) decodes JSON text as Go does before validating it:
-
-- Field names match case-insensitively, with Go's case folding.
-- Repeated struct fields merge according to their Go types. Repeated map fields combine entries, and each map entry decodes into a fresh value.
-- A value Go cannot decode fails at its path in the text, even if a later key overwrote it.
-- Validator rules apply to the final value of each field or entry.
-- Unknown keys are checked at every occurrence in the text.
-- JSON nested more than 10,000 levels deep fails, as in Go.
-
-`safeParse` on an object from `JSON.parse` cannot see overwritten keys, but it rejects keys that name the same Go entry, such as `"01"` and `"1"` in a `map[int]` field.
-
-`decodeGoJSON` is not a complete Go decoder. It does not run custom `UnmarshalJSON` or `UnmarshalText` methods, and map key types it cannot decode fail generation.
-
 ## Go Versions
 
 Schemas follow the Go toolchain that generates them: its Unicode tables and its `encoding/json` decoder. Go 1.27 moved to Unicode 17 and to `encoding/json/v2`. Building with `GOEXPERIMENT=nojsonv2` keeps the original decoder.
 
-- `alphaunicode`, `alphanumunicode`, `lowercase`, `uppercase`, and field-name matching use the generating Go's Unicode tables.
+- `alphaunicode`, `alphanumunicode`, `lowercase`, and `uppercase` use the generating Go's Unicode tables.
 - `url` follows the generating Go's `net/url`, including its `urlstrictcolons` GODEBUG setting. Go 1.27 rejects a bracket after the first character of a host and accepts extra host colons for every scheme but `http` and `https`.
 - A tag naming a key Go rejects keeps the Go field name. Go 1.27's default decoder accepts symbols such as emoji, and ignores a field whose tag name holds a backslash or quote.
 - Go 1.27's default decoder accepts a leading `+` in quoted integers, and any `strconv.ParseFloat` syntax in quoted floats, including `Inf` and `NaN`.
@@ -136,14 +123,14 @@ Schemas follow the Go toolchain that generates them: its Unicode tables and its 
 
 ## Zod-Only Omit
 
-- A `zod_omit` field becomes an optional property with no runtime check, typed as the field's TypeScript type, such as `z.custom<string>().optional()`. Strict schemas accept the key, and its value passes through unchanged, including through `decodeGoJSON`.
+- A `zod_omit` field becomes an optional property with no runtime check, typed as the field's TypeScript type, such as `z.custom<string>().optional()`. Strict schemas accept the key, and its value passes through unchanged.
 - Named types used only by omitted fields get type-only declarations and no schema, so their rules never run.
 
 ## Limits
 
-- JSON `null` on a non-pointer field and a missing required key are rejected, although Go leaves the zero value for both. Clients of the generated types cannot send either, and `decodeGoJSON` rejects them too.
+- JSON `null` on a non-pointer field and a missing required key are rejected, although Go leaves the zero value for both. Clients of the generated types cannot send either.
 - Go validator functions and options are not read from `WithValidator`. Declare client counterparts with [custom validation rules](/zod-schemas/#custom-validation-rules).
 - Conditional tags such as `required_if` and `excluded_with`, and nested field namespaces, are not supported.
 - Values of a recursive type nested a few thousand levels deep can exceed the JavaScript stack, although Go decodes up to 10,000 levels.
-- Objects reject unknown keys by default, matching strict input. `WithStrictInput(false)` or `--zod-allow-unknown-fields` generates objects that keep them.
+- Objects reject unknown keys by default, matching strict input. `WithStrictInput(false)` or `--zod-allow-unknown-fields` generates objects that keep them unvalidated, including a key that differs from a field only in case, which Go's decoder assigns to the field.
 - Nullability, coercion, defaults, and transformations are not inferred.

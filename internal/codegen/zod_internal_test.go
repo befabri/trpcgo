@@ -246,7 +246,7 @@ if (!InputSchema.shape.value) throw new Error('object shape API lost');
 				if style == typemap.ZodStandard {
 					program += `if(!InputSchema.safeExtend({additional:z.string()}).safeParse({...valid,additional:'ok'}).success) throw new Error('safeExtend unavailable');`
 				}
-				runJSONHelperProgram(t, map[string]string{"main.ts": program})
+				runHelperProgram(t, map[string]string{"main.ts": program})
 			})
 		}
 	}

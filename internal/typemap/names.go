@@ -150,7 +150,7 @@ var generatedTypeNames = []string{
 	"AppRouter", "AppRouterRecord", "RouterInputs", "RouterOutputs",
 	"TRPCMutationProcedure", "TRPCQueryProcedure", "TRPCRouterCaller", "TRPCRouterDef", "TRPCSubscriptionProcedure",
 	"inferRouterInputs", "inferRouterOutputs",
-	"GoCheck", "GoJSONDecoder", "GoJSONEntries", "GoWire", "GoWireFailure",
+	"GoCheck", "GoJSONDecoder", "GoWire", "GoWireFailure",
 	"ZodOutdated", "ZodSupported", "ZodVersionCheck",
 }
 

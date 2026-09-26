@@ -88,7 +88,7 @@ func TestZodIntegerMapDecodingContract(t *testing.T) {
 
 const integerMapContractScript = `
 import type * as z from 'zod';
-import {IntegerMapInputSchema, RecursiveIntegerMapSchema, decodeGoJSON} from './schemas';
+import {IntegerMapInputSchema, RecursiveIntegerMapSchema} from './schemas';
 import type {IntegerMapInput, RecursiveIntegerMap} from './trpc';
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -116,8 +116,8 @@ equal(normalized, {values:{0:3,1:1,2:2},nested:{1:{2:4}},recursive:{1:{2:{}}}}, 
 assert(JSON.stringify(original) === before, 'normalization mutated the input');
 assert(normalized.values !== original.values && normalized.nested !== original.nested, 'normalization reused mutable input maps');
 
-// Every pair of distinct spellings is ambiguous after ordinary JSON.parse,
-// even when both values happen to be equal.
+// Every pair of distinct spellings is ambiguous in an object, which has lost
+// the order that decides between them in Go, even when both values are equal.
 for (const aliases of [['1','01','+1','+01','001'],['0','-0','+0','00','-00','+00'],['-1','-01','-001']]) {
  for (let i = 0; i < aliases.length; i++) for (let j = i + 1; j < aliases.length; j++) {
   for (const values of [[1,1],[1,2]]) {
@@ -127,31 +127,20 @@ for (const aliases of [['1','01','+1','+01','001'],['0','-0','+0','00','-00','+0
  }
 }
 
-function decode(raw: string): IntegerMapInput {
- const result = decodeGoJSON(IntegerMapInputSchema, raw);
- if (!result.success) throw new Error('raw JSON rejected: ' + raw + ': ' + JSON.stringify(result.error.issues));
- return result.data;
-}
-equal(decode('{"values":{"01":7,"1":2},"nested":{},"recursive":{}}').values, {1:2}, 'source order was not used for colliding aliases');
-equal(decode('{"values":{"1":1,"\\u0031":2,"1":3},"nested":{},"recursive":{}}').values, {1:3}, 'exact or escaped duplicate keys lost source order');
-for (const raw of [
- '{"values":{"01":"bad","1":2},"nested":{},"recursive":{}}',
- '{"values":{"01":128,"1":2},"nested":{},"recursive":{}}',
- '{"values":{"128":1,"1":2},"nested":{},"recursive":{}}',
-]) assert(!decodeGoJSON(IntegerMapInputSchema, raw).success, 'overwritten decoder failure was ignored: '+raw);
-
-// Only decodeGoJSON knows source order. An ordinary object stays ambiguous,
-// even when it carries metadata under the formerly global symbol.
+// No property of the object can supply the order either.
 const pair = (name: string, value: unknown) => Object.freeze([name, value] as const);
 const forged = {...empty, values: {'01':1,'1':2}};
 Object.defineProperty(forged.values, Symbol.for('trpcgo.go-json.entries.v1'), {
  value: Object.freeze({entries: Object.freeze([pair('01',1), pair('1',2)]), snapshot: Object.freeze([pair('1',2), pair('01',1)])}),
 });
-assert(!IntegerMapInputSchema.safeParse(forged).success, 'ordinary object supplied trusted source order');
+assert(!IntegerMapInputSchema.safeParse(forged).success, 'an object property supplied the order of aliases');
 
-const nested = decode('{"values":{},"nested":{"01":{"01":1,"1":2},"1":{"002":3}},"recursive":{"01":{"01":{},"1":{}},"1":{"2":{}}}}');
-equal(nested.nested, {1:{2:3}}, 'nested map alias order lost');
-equal(nested.recursive, {1:{2:{}}}, 'recursive map alias order lost');
+// A value Go cannot decode fails even beside a key it collides with.
+for (const values of [{'01':'bad','1':2}, {'01':128,'1':2}, {'128':1,'1':2}]) {
+ assert(!IntegerMapInputSchema.safeParse({...empty,values}).success, 'undecodable entry accepted: '+JSON.stringify(values));
+}
+
+equal(IntegerMapInputSchema.parse({...empty,nested:{'01':{'002':3}},recursive:{'01':{'002':{}}}}).nested, {1:{2:3}}, 'nested map keys were not canonicalized');
 assert(!IntegerMapInputSchema.safeParse({...empty,nested:{1:{'01':1,'1':2}}}).success, 'nested plain aliases accepted');
 assert(!IntegerMapInputSchema.safeParse({...empty,recursive:{1:{'01':{},'1':{}}}}).success, 'recursive plain aliases accepted');
 `
@@ -284,8 +273,8 @@ func TestZodIntegerMapObjectContract(t *testing.T) {
 	testZodValidationCases(t, validationcontract.MapDecodingCases, mapObjectAssertions)
 }
 
-// Exercise the ordinary object API separately from the raw JSON oracle. These
-// assertions also ensure preprocessing preserves precise public schema types.
+// Exercise the object API beyond the contract cases. These assertions also
+// ensure preprocessing preserves precise public schema types.
 const mapObjectAssertions = `
 import type { core } from 'zod';
 type MapInput = core.input<typeof schemas.MapRoundtripSchema>;
@@ -304,12 +293,12 @@ function assertMap(condition: unknown, message: string): asserts condition {
 for (const values of [{ '1': 1, '01': 2 }, { '+1': 1, '1': 2 }, { '-0': 1, '0': 2 }]) {
   const result = schemas.MapRoundtripSchema.safeParse({ values });
   assertMap(!result.success, 'ordinary object accepted ambiguous aliases');
-  assertMap(result.error.issues.some(issue => issue.message.includes('decodeGoJSON') && issue.path[0] === 'values'), 'ambiguous aliases need an actionable field error');
+  assertMap(result.error.issues.some(issue => issue.message.includes('both decode to map key') && issue.path[0] === 'values'), 'ambiguous aliases need an actionable field error');
 }
+const aliased = schemas.MapRoundtripSchema.safeParse({ values: { '01': 1, '1': 2 } });
+assertMap(!aliased.success && aliased.error.issues.some(issue => issue.message === 'Keys "1" and "01" both decode to map key 1'), 'alias message does not name both keys and the entry: ' + JSON.stringify(aliased.error?.issues));
 const distinct = schemas.MapRoundtripSchema.parse({ values: { '01': 7, '2': 2 } });
 assertMap(JSON.stringify(distinct) === '{"values":{"1":7,"2":2}}', 'unambiguous object did not normalize Go keys');
-const raw = schemas.decodeGoJSON(schemas.MapRoundtripSchema, '{"values":{"01":7,"1":2}}');
-assertMap(raw.success && JSON.stringify(raw.data) === '{"values":{"1":2}}', 'raw source order was lost');
 for (const values of [null, [], 'wrong', 1, { 'invalid': 1 }, { '1': 'wrong' }]) {
   assertMap(!schemas.MapRoundtripSchema.safeParse({ values }).success, 'normalization bypassed the map schema');
 }
@@ -635,14 +624,13 @@ func TestZodNamedConstantWireKinds(t *testing.T) {
 		symlinkNodeModules(t, dir)
 		writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{})
 		script := `
-import { FlagInputSchema, FlagSchema, decodeGoJSON } from './schemas';
+import { FlagInputSchema, FlagSchema } from './schemas';
 for (const raw of ['{"flag":true,"level":1}', '{"flag":false,"level":-128}']) {
  if (!FlagInputSchema.safeParse(JSON.parse(raw)).success) throw new Error('named boolean rejected: ' + raw);
- if (!decodeGoJSON(FlagInputSchema, raw).success) throw new Error('raw named boolean rejected: ' + raw);
 }
-if (!decodeGoJSON(FlagSchema, 'true').success) throw new Error('raw named boolean schema rejected true');
+if (!FlagSchema.safeParse(true).success) throw new Error('named boolean schema rejected true');
 for (const raw of ['{"flag":1,"level":1}', '{"flag":"true","level":1}', '{"flag":null,"level":128}', '{"flag":true,"level":1.5}', 'null']) {
- if (raw === 'null' ? decodeGoJSON(FlagSchema, '1').success : decodeGoJSON(FlagInputSchema, raw).success) throw new Error('wrong wire kind accepted: ' + raw);
+ if (raw === 'null' ? FlagSchema.safeParse(1).success : FlagInputSchema.safeParse(JSON.parse(raw)).success) throw new Error('wrong wire kind accepted: ' + raw);
 }
 `
 		writeTestSources(t, dir, map[string]string{"validate.ts": script})

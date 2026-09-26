@@ -10,7 +10,7 @@ func TestDecodeRejectsInvalidConfiguration(t *testing.T) {
 		`null`, `[]`, `{} {}`, `{"alias":{"a":"required"}}`,
 		`{"rules":{"custom":{}}}`, `{"rules":{"custom":{"predicate":"x => true","serverOnly":true}}}`,
 		`{"rules":{"custom":{"predicate":"x => true","goKinds":["integer"]}}}`,
-		`{"imports":{"class":"./rules"}}`, `{"imports":{"decodeGoJSON":"./rules"}}`,
+		`{"imports":{"class":"./rules"}}`, `{"imports":{"z":"./rules"}}`,
 		`{"imports":{"Math":"./rules"}}`, `{"imports":{"Object":"./rules"}}`, `{"imports":{"JSON":"./rules"}}`,
 		`{"imports":{"$goString":"./rules"}}`, `{"structRules":{"Input":[{}]}}`,
 	} {
