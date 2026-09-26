@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -1334,4 +1335,117 @@ func TestExportedTypesComposeWithProcedures(t *testing.T) {
 			t.Errorf("procedure schema lost when roots were added: %s", line)
 		}
 	}
+}
+
+// Every name the generated files declare or import for themselves is
+// reserved, so no Go type can take it. A helper added without reserving its
+// name fails here.
+func TestGeneratedDeclarationsAreReserved(t *testing.T) {
+	result, err := analysis.Analyze([]string{"."}, testdataDir("reservednames"), analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	procs := append(slices.Clone(gen.Procs), codegen.ProcEntry{Path: "events", ProcType: "subscription", InputTS: "void", OutputTS: "string"})
+	var router, schemas bytes.Buffer
+	if err := codegen.WriteAppRouter(&router, procs, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	fromGo := make(map[string]bool)
+	for _, def := range gen.Defs {
+		fromGo[def.Name] = true
+	}
+	declaration := regexp.MustCompile(`(?m)^(?:export )?(?:type|interface) ([$\w]+)`)
+	var own []string
+	for _, match := range declaration.FindAllStringSubmatch(router.String(), -1) {
+		if name := match[1]; !strings.HasPrefix(name, "$") && !fromGo[name] {
+			own = append(own, name)
+		}
+	}
+	imports := regexp.MustCompile(`(?s)import type \{(.*?)\} from '@trpc/server'`).FindStringSubmatch(router.String())
+	if imports == nil {
+		t.Fatalf("router imports nothing from @trpc/server:\n%s", router.String())
+	}
+	for name := range strings.FieldsFuncSeq(imports[1], func(r rune) bool { return r == ',' || r == ' ' || r == '\n' }) {
+		own = append(own, name)
+	}
+	// The Zod module declares a Go type's shape type as $ plus its name, next
+	// to helpers named the same way.
+	for _, match := range declaration.FindAllStringSubmatch(schemas.String(), -1) {
+		if name, ok := strings.CutPrefix(match[1], "$"); ok && !strings.HasPrefix(name, "$") && !fromGo[name] {
+			own = append(own, name)
+		}
+	}
+	for _, want := range []string{"AppRouter", "TRPCSubscriptionProcedure", "inferRouterInputs", "GoWire", "ZodVersionCheck"} {
+		if !slices.Contains(own, want) {
+			t.Fatalf("extraction missed %s, found %v", want, own)
+		}
+	}
+	short := func(id string) string { return id[strings.LastIndexByte(id, '.')+1:] }
+	pkg := func(id string) string { return id[:strings.LastIndexByte(id, '.')] }
+	for _, name := range own {
+		id := "example.com/models." + name
+		if got := typemap.UniqueTypeNames([]string{id}, short, pkg)[id]; got == name {
+			t.Errorf("generated files declare %s, but a Go type may still take that name", name)
+		}
+	}
+}
+
+// Go types named after TypeScript's Record and Partial, the built-in Error,
+// keywords and the generated AppRouter and $GoWire declarations produce
+// files that compile and validate.
+func TestReservedTypeNamesGenerateValidTypeScript(t *testing.T) {
+	result, err := analysis.Analyze([]string{"."}, testdataDir("reservednames"), analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	var names []string
+	for _, def := range gen.Defs {
+		names = append(names, def.Name)
+	}
+	want := []string{"Level", "ReservednamesAppRouter", "ReservednamesError", "ReservednamesGoWire", "ReservednamesPartial", "ReservednamesRecord", "Reservednamesclass", "Reservednamesobject"}
+	if !slices.Equal(names, want) {
+		t.Fatalf("definitions = %v, want %v", names, want)
+	}
+	var router, schemas, enums bytes.Buffer
+	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := codegen.WriteEnums(&enums, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	tstest.Run(t, map[string]string{
+		"trpc.ts":  router.String(),
+		"zod.ts":   schemas.String(),
+		"enums.ts": enums.String(),
+		"main.ts": `import type { RouterInputs, RouterOutputs, ReservednamesRecord } from "./trpc";
+import { ReservednamesRecordSchema, ReservednamesGoWireSchema } from "./zod";
+import { ReservednamesclassEnum } from "./enums";
+
+const record: ReservednamesRecord = {
+  id: "r1",
+  labels: { env: "test" },
+  seen: { low: true },
+  kind: ReservednamesclassEnum.secret,
+  meta: { depth: 1 },
+  errors: [{ message: "late" }],
+};
+const input: RouterInputs["record"]["save"] = record;
+const saved: RouterOutputs["record"]["save"] = { records: {} };
+const labels: Record<string, string> = input.labels;
+if (!(new Error("built-in") instanceof Error) || labels.env !== "test" || Object.keys(saved.records).length) throw new Error("built-ins shadowed");
+ReservednamesRecordSchema.parse(record);
+ReservednamesGoWireSchema.parse({ next: { next: {} } });
+for (const invalid of [{ ...record, id: "" }, { ...record, errors: [{ message: "" }] }]) {
+  if (ReservednamesRecordSchema.safeParse(invalid).success) throw new Error("accepted " + JSON.stringify(invalid));
+}
+`,
+	}, "main.ts")
 }

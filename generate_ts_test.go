@@ -113,7 +113,6 @@ func TestOutputParserTransformTypegenDriftTS(t *testing.T) {
 		return DriftPublicUser{ID: u.ID}, nil
 	}))
 
-	// Runtime behavior: parser strips secretToken.
 	resp := mustGet(t, newTestServer(t, trpc.NewHandler(r, "/trpc")), "/trpc/user.get")
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
@@ -132,8 +131,6 @@ func TestOutputParserTransformTypegenDriftTS(t *testing.T) {
 		t.Fatalf("runtime leak: secretToken should be stripped, got data=%v", data)
 	}
 
-	// Type contract expectation: codegen should follow the post-parser shape and
-	// therefore must not expose stripped fields.
 	ts := generateTS(t, r)
 	if strings.Contains(ts, "secretToken: string") {
 		t.Fatalf("generated TS leaked stripped field secretToken; expected output contract to match parser-transformed shape:\n%s", ts)
@@ -152,7 +149,6 @@ func TestOutputParserTransformTypegenDriftSubscriptionTS(t *testing.T) {
 		return DriftPublicUser{ID: u.ID}, nil
 	}))
 
-	// Runtime behavior: parser strips secretToken from emitted subscription items.
 	server := newTestServer(t, trpc.NewHandler(r, "/trpc"))
 	resp, err := http.Get(server.URL + "/trpc/user.stream")
 	if err != nil {
@@ -171,8 +167,6 @@ func TestOutputParserTransformTypegenDriftSubscriptionTS(t *testing.T) {
 		t.Fatalf("missing transformed SSE item in body:\n%s", bodyStr)
 	}
 
-	// Type contract expectation: codegen should follow parser output shape for
-	// subscription items as well.
 	ts := generateTS(t, r)
 	if strings.Contains(ts, "secretToken: string") {
 		t.Fatalf("generated TS leaked stripped field secretToken for subscription output; expected parser-transformed contract:\n%s", ts)
@@ -192,14 +186,11 @@ func TestGenerateTSGenericInstantiation(t *testing.T) {
 	ts := generateTS(t, r)
 	t.Log("Generated TypeScript:\n" + ts)
 
-	// Must NOT contain Go-style generic bracket syntax in type names.
-	// (Array notation like "string[]" is fine — we check specifically for
-	// the pattern TypeName[...pkg...] which is the Go reflect name.)
+	// Only GenPage[ is Go's instantiation syntax; string[] is a TypeScript array.
 	if regexp.MustCompile(`GenPage\[`).MatchString(ts) {
 		t.Error("output contains Go-style generic syntax 'GenPage[...]'; expected TypeScript '<>' syntax")
 	}
 
-	// Must NOT contain Go package paths anywhere in the output.
 	if strings.Contains(ts, "github.com/") {
 		t.Error("output contains Go package paths (github.com/...)")
 	}
@@ -217,7 +208,6 @@ func TestGenerateTSGenericInstantiation(t *testing.T) {
 func TestGenerateTSGenericInterfaceDeduplication(t *testing.T) {
 	r := trpcgo.NewRouter()
 
-	// Three different instantiations of GenPage.
 	trpcgo.Query(r, "a.list", func(_ context.Context, _ struct{}) (GenPage[GenAlpha], error) {
 		return GenPage[GenAlpha]{}, nil
 	})
@@ -239,7 +229,6 @@ func TestGenerateTSGenericInterfaceDeduplication(t *testing.T) {
 		t.Errorf("expected 3 concrete GenPage declarations, got %d", count)
 	}
 
-	// Each concrete type should still have its own interface.
 	for _, name := range []string{"GenAlpha", "GenBeta", "GenGamma"} {
 		if countPattern(ts, `(?m)^export interface `+name+`\b`) != 1 {
 			t.Errorf("expected exactly 1 interface declaration for %s", name)
@@ -261,7 +250,6 @@ func TestGenerateTSMultiParamGeneric(t *testing.T) {
 		t.Errorf("missing concrete pair fields:\n%s", ts)
 	}
 
-	// Must NOT contain Go bracket syntax.
 	if regexp.MustCompile(`GenPair\[`).MatchString(ts) {
 		t.Error("output contains Go-style generic syntax 'GenPair[...]'")
 	}
@@ -274,7 +262,6 @@ func TestGenerateTSMultiParamGeneric(t *testing.T) {
 func TestGenerateTSNoDuplicateInterfaceNames(t *testing.T) {
 	r := trpcgo.NewRouter()
 
-	// Register several procedures with different types.
 	trpcgo.Query(r, "a.list", func(_ context.Context, _ struct{}) (GenPage[GenAlpha], error) {
 		return GenPage[GenAlpha]{}, nil
 	})
@@ -287,7 +274,6 @@ func TestGenerateTSNoDuplicateInterfaceNames(t *testing.T) {
 
 	ts := generateTS(t, r)
 
-	// Extract all interface names.
 	re := regexp.MustCompile(`(?m)^export interface (\w+)`)
 	matches := re.FindAllStringSubmatch(ts, -1)
 
@@ -312,7 +298,6 @@ func TestGenerateTSGenericFieldTypes(t *testing.T) {
 	ts := generateTS(t, r)
 	t.Log("Generated TypeScript:\n" + ts)
 
-	// Extract the GenPage interface body.
 	re := regexp.MustCompile(`(?s)export interface GenPage_[a-f0-9]+ \{(.+?)\}`)
 	m := re.FindStringSubmatch(ts)
 	if m == nil {
@@ -326,7 +311,6 @@ func TestGenerateTSGenericFieldTypes(t *testing.T) {
 		t.Errorf("expected 'items: %s' in GenPage body, got:\n%s", expectedItems, body)
 	}
 
-	// Non-generic fields should remain concrete.
 	if !strings.Contains(body, "total: number") {
 		t.Errorf("expected 'total: number' in GenPage body, got:\n%s", body)
 	}
@@ -485,7 +469,6 @@ func TestGenerateTSTypeEdgeCases(t *testing.T) {
 		if !strings.Contains(ts, "readonly id: string;") {
 			t.Errorf("readonly modifier should be present:\n%s", ts)
 		}
-		// name should NOT be readonly.
 		if strings.Contains(ts, "readonly name") {
 			t.Errorf("name should not be readonly:\n%s", ts)
 		}
@@ -541,7 +524,6 @@ func TestGenerateTSTypeEdgeCases(t *testing.T) {
 		if !strings.Contains(ts, "name: string;") {
 			t.Errorf("own Name field should be present:\n%s", ts)
 		}
-		// PtrBase should NOT appear as a separate interface.
 		if strings.Contains(ts, "export interface PtrBase") {
 			t.Errorf("embedded PtrBase should not be a separate interface:\n%s", ts)
 		}
@@ -659,7 +641,6 @@ func TestGenerateTSInlineStructs(t *testing.T) {
 			return "", nil
 		})
 		ts := generateTS(t, r)
-		// Inline structs are emitted directly in the procedure type.
 		if !strings.Contains(ts, "name: string") {
 			t.Errorf("inline struct should have name field:\n%s", ts)
 		}
@@ -752,7 +733,6 @@ func TestGenerateTSAllProcTypes(t *testing.T) {
 
 	ts := generateTS(t, r)
 
-	// All three helper types should be present.
 	for _, helper := range []string{
 		`type $Query<TInput, TOutput>`,
 		`type $Mutation<TInput, TOutput>`,
@@ -763,7 +743,6 @@ func TestGenerateTSAllProcTypes(t *testing.T) {
 		}
 	}
 
-	// Check each procedure type.
 	checks := []string{
 		"q: $Query<CgAddress, CgAddress>",
 		"vq: $Query<void, string>",
@@ -929,12 +908,10 @@ func TestGenerateTSKitchenSink(t *testing.T) {
 
 	ts := generateTS(t, r)
 
-	// No Go package paths should leak.
 	if strings.Contains(ts, "github.com/") {
 		t.Errorf("output contains Go package paths:\n%s", ts)
 	}
 
-	// All named interfaces should be emitted exactly once.
 	expectedInterfaces := []string{
 		"CgAddress", "AllNumerics", "WithNested", "TreeNode", "WithBool",
 		"WithIntKeyMap", "WithBytes", "WithReadonly", "WithRequired",
@@ -947,14 +924,12 @@ func TestGenerateTSKitchenSink(t *testing.T) {
 		}
 	}
 
-	// All three procedure helper types.
 	for _, h := range []string{"$Query", "$Mutation", "$Subscription"} {
 		if !strings.Contains(ts, "type "+h+"<") {
 			t.Errorf("missing helper type %s:\n%s", h, ts)
 		}
 	}
 
-	// RouterInputs and RouterOutputs.
 	if !strings.Contains(ts, "export type RouterInputs =") {
 		t.Errorf("missing RouterInputs:\n%s", ts)
 	}
@@ -962,7 +937,6 @@ func TestGenerateTSKitchenSink(t *testing.T) {
 		t.Errorf("missing RouterOutputs:\n%s", ts)
 	}
 
-	// AppRouter structure.
 	if !strings.Contains(ts, "export type AppRouter =") {
 		t.Errorf("missing AppRouter:\n%s", ts)
 	}
@@ -1089,27 +1063,21 @@ func TestGenerateTSOmitzero(t *testing.T) {
 		})
 		ts := generateTS(t, r)
 
-		// Required: no pointer, no omit*.
 		if !strings.Contains(ts, "always: string;") {
 			t.Errorf("always should be required:\n%s", ts)
 		}
-		// omitempty → optional.
 		if !strings.Contains(ts, "omitE?: string;") {
 			t.Errorf("omitempty should be optional:\n%s", ts)
 		}
-		// omitzero → optional.
 		if !strings.Contains(ts, "omitZ?: string;") {
 			t.Errorf("omitzero should be optional:\n%s", ts)
 		}
-		// pointer → optional.
 		if !strings.Contains(ts, "ptr?: string;") {
 			t.Errorf("pointer should be optional:\n%s", ts)
 		}
-		// pointer + omitempty → optional.
 		if !strings.Contains(ts, "ptrOmitE?: string;") {
 			t.Errorf("pointer+omitempty should be optional:\n%s", ts)
 		}
-		// pointer + tstype required → required.
 		if !strings.Contains(ts, "forcedReq: string;") {
 			t.Errorf("tstype required should override pointer optional:\n%s", ts)
 		}
@@ -1129,25 +1097,21 @@ func TestGenerateTSMultipleEmbedded(t *testing.T) {
 		if !strings.Contains(ts, "export interface FullEntity {") {
 			t.Errorf("FullEntity interface should be emitted:\n%s", ts)
 		}
-		// Fields from Timestamps should be flattened.
 		if !strings.Contains(ts, "createdAt: string;") {
 			t.Errorf("Timestamps.CreatedAt should be flattened:\n%s", ts)
 		}
 		if !strings.Contains(ts, "updatedAt: string;") {
 			t.Errorf("Timestamps.UpdatedAt should be flattened:\n%s", ts)
 		}
-		// Fields from Metadata should be flattened.
 		if !strings.Contains(ts, "version: number;") {
 			t.Errorf("Metadata.Version should be flattened:\n%s", ts)
 		}
 		if !strings.Contains(ts, "source: string;") {
 			t.Errorf("Metadata.Source should be flattened:\n%s", ts)
 		}
-		// Own field.
 		if !strings.Contains(ts, "name: string;") {
 			t.Errorf("own Name field should be present:\n%s", ts)
 		}
-		// Embedded types should NOT appear as separate interfaces.
 		if strings.Contains(ts, "export interface Timestamps") {
 			t.Errorf("Timestamps should not be a separate interface:\n%s", ts)
 		}
@@ -1164,14 +1128,12 @@ func TestGenerateTSFieldsWithoutJSONTag(t *testing.T) {
 			return NoJSONTags{}, nil
 		})
 		ts := generateTS(t, r)
-		// Exported fields should use their Go name.
 		if !strings.Contains(ts, "PublicName: string;") {
 			t.Errorf("exported field without json tag should use Go name:\n%s", ts)
 		}
 		if !strings.Contains(ts, "PublicCount: number;") {
 			t.Errorf("exported field without json tag should use Go name:\n%s", ts)
 		}
-		// Unexported field should be excluded.
 		if strings.Contains(ts, "privateVal") || strings.Contains(ts, "private") {
 			t.Errorf("unexported field should be excluded:\n%s", ts)
 		}
@@ -1243,18 +1205,15 @@ func TestGenerateTSExtends(t *testing.T) {
 		})
 		ts := generateTS(t, r)
 		t.Log(ts)
-		// ExUser should extend ExBase.
 		if !strings.Contains(ts, "export interface ExUser extends ExBase {") {
 			t.Errorf("should produce extends clause:\n%s", ts)
 		}
-		// ExBase should be emitted as its own interface.
 		if !strings.Contains(ts, "export interface ExBase {") {
 			t.Errorf("ExBase should be emitted as separate interface:\n%s", ts)
 		}
 		if !strings.Contains(ts, "id: string;") {
 			t.Errorf("ExBase should have id field:\n%s", ts)
 		}
-		// ExUser's own fields should be present but not ExBase's.
 		if !strings.Contains(ts, "name: string;") {
 			t.Errorf("ExUser should have name field:\n%s", ts)
 		}
@@ -1294,11 +1253,9 @@ func TestGenerateTSExtends(t *testing.T) {
 		if !strings.Contains(ts, "extends ExBase, ExAuditFields") {
 			t.Errorf("should extend both bases:\n%s", ts)
 		}
-		// Own field should be present.
 		if !strings.Contains(ts, "title: string;") {
 			t.Errorf("own field should be present:\n%s", ts)
 		}
-		// Both base interfaces should be emitted.
 		if !strings.Contains(ts, "export interface ExBase {") {
 			t.Errorf("ExBase should be emitted:\n%s", ts)
 		}
@@ -1316,14 +1273,12 @@ func TestGenerateTSTsDoc(t *testing.T) {
 	ts := generateTS(t, r)
 	t.Log(ts)
 
-	// Fields with ts_doc should have JSDoc comments.
 	if !strings.Contains(ts, "/** The hostname to connect to */") {
 		t.Errorf("host field should have JSDoc:\n%s", ts)
 	}
 	if !strings.Contains(ts, "/** Port number (1-65535) */") {
 		t.Errorf("port field should have JSDoc:\n%s", ts)
 	}
-	// Field without ts_doc should have no JSDoc.
 	if strings.Contains(ts, "/** name") {
 		t.Errorf("name field should not have JSDoc:\n%s", ts)
 	}
@@ -1332,7 +1287,6 @@ func TestGenerateTSTsDoc(t *testing.T) {
 func TestGenerateTSTsc(t *testing.T) {
 	tscPath := typeScriptCompiler(t)
 
-	// Build a router exercising many type paths.
 	r := trpcgo.NewRouter()
 	trpcgo.Query(r, "addr.get", func(_ context.Context, _ CgAddress) (CgAddress, error) {
 		return CgAddress{}, nil
@@ -1367,7 +1321,6 @@ func TestGenerateTSTsc(t *testing.T) {
 
 	ts := generateTS(t, r)
 
-	// Write generated TS and tsconfig to temp dir.
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "trpc.ts"), []byte(ts), 0o644); err != nil {
 		t.Fatal(err)
@@ -1398,7 +1351,6 @@ func TestGenerateTSTsc(t *testing.T) {
 func TestGenerateEnumsTsc(t *testing.T) {
 	tscPath := typeScriptCompiler(t)
 
-	// Covers awkward enum values that still need to compile as TypeScript.
 	defs := []typemap.TypeDef{
 		{Name: "Role", Kind: typemap.TypeDefUnion, UnionMembers: []string{`"viewer"`, `"admin"`}},
 		{Name: "Word", Kind: typemap.TypeDefUnion, UnionMembers: []string{`"default"`, `"in"`, `"class"`}},
@@ -1449,12 +1401,10 @@ func TestGenerateEnumsTsc(t *testing.T) {
 }
 
 func TestGenerateTSTscExtended(t *testing.T) {
-	// Extended tsc validation covering all new patterns from typescriptify/tygo.
 	tscPath := typeScriptCompiler(t)
 
 	r := trpcgo.NewRouter()
 
-	// Nested collections.
 	trpcgo.VoidQuery(r, "nested.mapmap", func(_ context.Context) (NestedMapConfig, error) {
 		return NestedMapConfig{}, nil
 	})
@@ -1474,7 +1424,6 @@ func TestGenerateTSTscExtended(t *testing.T) {
 		return DeeplyNestedMap{}, nil
 	})
 
-	// Optional strategies.
 	trpcgo.VoidQuery(r, "opt.omitzero", func(_ context.Context) (WithOmitzero, error) {
 		return WithOmitzero{}, nil
 	})
@@ -1482,22 +1431,18 @@ func TestGenerateTSTscExtended(t *testing.T) {
 		return OptionalVariants{}, nil
 	})
 
-	// Multiple embedded.
 	trpcgo.VoidQuery(r, "entity.full", func(_ context.Context) (FullEntity, error) {
 		return FullEntity{}, nil
 	})
 
-	// Fields without JSON tags.
 	trpcgo.VoidQuery(r, "raw.nojson", func(_ context.Context) (NoJSONTags, error) {
 		return NoJSONTags{}, nil
 	})
 
-	// Recursive.
 	trpcgo.VoidQuery(r, "tree.get", func(_ context.Context) (TreeNode, error) {
 		return TreeNode{}, nil
 	})
 
-	// Top-level complex types.
 	trpcgo.VoidQuery(r, "complex.sliceslice", func(_ context.Context) ([][]CgAddress, error) {
 		return nil, nil
 	})
@@ -1505,7 +1450,6 @@ func TestGenerateTSTscExtended(t *testing.T) {
 		return nil, nil
 	})
 
-	// Tags: readonly, required, override, skip.
 	trpcgo.VoidQuery(r, "tags.readonly", func(_ context.Context) (WithReadonly, error) {
 		return WithReadonly{}, nil
 	})
@@ -1579,7 +1523,6 @@ func TestGenerateTSNodeExecution(t *testing.T) {
 	}
 	symlinkNodeModules(t, dir)
 
-	// Write a structural check file that validates types via satisfies.
 	check := `import type { CgAddress, AllNumerics, TreeNode, WithBool, ExUser, ExBase, WithTSDoc } from "./trpc.js";
 
 // Structural validation — these fail at compile time if types are wrong.
@@ -1676,7 +1619,6 @@ func TestGenerateTS(t *testing.T) {
 	})
 
 	t.Run("UserOutput interface fields", func(t *testing.T) {
-		// Must contain the interface with correct field types.
 		mustContain := []string{
 			"export interface UserOutput {",
 			"name: string;",
@@ -1690,7 +1632,6 @@ func TestGenerateTS(t *testing.T) {
 	})
 
 	t.Run("embedded struct fields flattened", func(t *testing.T) {
-		// Base fields should appear in UserOutput, not as a separate Base type.
 		if !strings.Contains(output, "id: string;") {
 			t.Errorf("embedded Base.ID field missing from UserOutput:\n%s", output)
 		}
@@ -1700,7 +1641,6 @@ func TestGenerateTS(t *testing.T) {
 	})
 
 	t.Run("optional fields", func(t *testing.T) {
-		// Pointer field and omitempty field should be optional.
 		if !strings.Contains(output, "deletedAt?:") {
 			t.Errorf("pointer field should be optional:\n%s", output)
 		}
@@ -1719,11 +1659,9 @@ func TestGenerateTS(t *testing.T) {
 	})
 
 	t.Run("type mappings", func(t *testing.T) {
-		// []string → string[]
 		if !strings.Contains(output, "string[]") {
 			t.Errorf("[]string should map to string[]:\n%s", output)
 		}
-		// map[string]string → Record<string, string>
 		if !strings.Contains(output, "Record<string, string>") {
 			t.Errorf("map[string]string should map to Record<string, string>:\n%s", output)
 		}
@@ -1778,11 +1716,9 @@ func TestGenerateTSNoProcedures(t *testing.T) {
 	}
 	output := string(data)
 
-	// Should still produce valid TypeScript with empty router record.
 	if !strings.Contains(output, "export type AppRouter =") {
 		t.Errorf("empty router should still produce AppRouter type:\n%s", output)
 	}
-	// Should not contain any interfaces.
 	if strings.Contains(output, "export interface") {
 		t.Errorf("empty router should not produce interfaces:\n%s", output)
 	}
@@ -1808,7 +1744,6 @@ func TestGenerateTSVoidInput(t *testing.T) {
 	if !strings.Contains(output, "$Query<void, string>") {
 		t.Errorf("expected $Query<void, string>, got:\n%s", output)
 	}
-	// Should have no interfaces for primitive types.
 	if strings.Contains(output, "export interface") {
 		t.Errorf("primitive-only procedures should not generate interfaces:\n%s", output)
 	}
@@ -1891,4 +1826,43 @@ const listed: string[] = parsed.listed;
 if (count !== 1 || flag !== true || label !== 'x' || id !== 2 || name !== 'y' || listed[0] !== 'north') throw new Error('generic maps lost values: ' + JSON.stringify(parsed));
 `
 	runTypeGraphContract(t, []string{"GenericMapInput"}, script)
+}
+
+// Record, Partial and Error are named after TypeScript built-ins; generated
+// files use Record and Partial for maps.
+type Record struct {
+	Labels map[string]string `json:"labels"`
+	Errors []Error           `json:"errors" validate:"dive"`
+}
+
+type Partial struct {
+	Records map[string]Record `json:"records"`
+}
+
+type Error struct {
+	Message string `json:"message" validate:"min=1"`
+}
+
+// Reflection names types as static analysis does, so a Go type never takes a
+// TypeScript built-in's name and both generated files compile.
+func TestGenerateReservedTypeNames(t *testing.T) {
+	r := trpcgo.NewRouter()
+	trpcgo.Mutation(r, "record.save", func(_ context.Context, in Record) (Partial, error) {
+		return Partial{Records: map[string]Record{"r1": in}}, nil
+	})
+	ts := generateTS(t, r)
+	for _, want := range []string{"export interface Trpcgo_testRecord {", "export interface Trpcgo_testPartial {", "export interface Trpcgo_testError {", "labels: Record<string, string>;"} {
+		if !strings.Contains(ts, want) {
+			t.Errorf("types missing %q:\n%s", want, ts)
+		}
+	}
+	checkGeneratedRouterContract(t, r, `import type { RouterInputs } from './trpc';
+const input: RouterInputs['record']['save'] = { labels: { env: 'test' }, errors: [{ message: 'late' }] };
+const labels: Record<string, string> = input.labels;
+if (!(new Error('built-in') instanceof Error) || labels.env !== 'test') throw new Error('built-ins shadowed');
+`)
+	checkGeneratedZod(t, r, `import { Trpcgo_testRecordSchema } from './schemas';
+Trpcgo_testRecordSchema.parse({ labels: { env: 'test' }, errors: [{ message: 'late' }] });
+if (Trpcgo_testRecordSchema.safeParse({ labels: {}, errors: [{ message: '' }] }).success) throw new Error('empty message accepted');
+`)
 }

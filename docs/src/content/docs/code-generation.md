@@ -118,6 +118,8 @@ Generated `trpc.ts` includes:
 - Exported `AppRouter`.
 - `RouterInputs` and `RouterOutputs` helpers when procedures exist.
 
+Each Go type keeps its name unless the name is taken: when two packages declare the same name, or the name is a TypeScript keyword, a built-in type such as `Record` or `Error`, or one trpcgo declares, such as `AppRouter`. A taken name gets a prefix from its package path: `wire.Error` generates `WireError`, and `a/models.User` and `b/models.User` generate `AModelsUser` and `BModelsUser`.
+
 Procedure paths become nested objects:
 
 ```go
