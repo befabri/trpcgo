@@ -118,7 +118,16 @@ type DeleteResult struct {
 	Deleted bool `json:"deleted"`
 }
 
-// Middleware
+// Guards and middleware
+
+// requireRequestID rejects a call without an X-Request-ID header. As a guard
+// it runs before the call's input is read.
+func requireRequestID(ctx context.Context) (context.Context, error) {
+	if ctx.Value(contextKeyRequestID) == nil {
+		return nil, trpcgo.NewError(trpcgo.CodeBadRequest, "X-Request-ID header required")
+	}
+	return ctx, nil
+}
 
 func requestTimer(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
 	return func(ctx context.Context, input any) (any, error) {
@@ -134,15 +143,6 @@ func logMutation(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
 	return func(ctx context.Context, input any) (any, error) {
 		meta, _ := trpcgo.GetProcedureMeta(ctx)
 		log.Printf("mutation %s called with %+v", meta.Path, input)
-		return next(ctx, input)
-	}
-}
-
-func requireRequestID(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
-	return func(ctx context.Context, input any) (any, error) {
-		if ctx.Value(contextKeyRequestID) == nil {
-			return nil, trpcgo.NewError(trpcgo.CodeBadRequest, "X-Request-ID header required")
-		}
 		return next(ctx, input)
 	}
 }
@@ -404,7 +404,7 @@ func main() {
 	)
 	trpcgo.Mutation(router, "user.delete", svc.DeleteUser)
 	trpcgo.VoidMutation(router, "system.reset", svc.ResetDemo(router),
-		trpcgo.Use(requireRequestID),
+		trpcgo.UseGuard(requireRequestID),
 	)
 
 	// Subscriptions

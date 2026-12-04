@@ -1,7 +1,39 @@
 ---
 title: Middleware & Metadata
-description: Wrap procedure handlers, attach metadata, and derive request context.
+description: Guard and wrap procedure handlers, attach metadata, and derive request context.
 ---
+
+A call runs its guards, then decodes and validates its input, then runs its middleware and handler.
+
+## Guards
+
+A guard admits or rejects a call before its input is decoded:
+
+```go
+type Guard func(ctx context.Context) (context.Context, error)
+```
+
+Authenticate in guards. A rejected request never reaches your input types' decoders, the validator, or any middleware, and a client sending invalid input gets `UNAUTHORIZED` instead of validation details:
+
+```go
+func requireUser(ctx context.Context) (context.Context, error) {
+    user, err := sessions.Lookup(ctx)
+    if err != nil {
+        return nil, trpcgo.NewError(trpcgo.CodeUnauthorized, "login required")
+    }
+    return context.WithValue(ctx, userKey, user), nil
+}
+
+router.UseGuard(rateLimit)
+
+trpcgo.MustMutation(router, "user.update", updateUser,
+    trpcgo.UseGuard(requireUser),
+)
+```
+
+The returned context carries on to later guards, middleware, and the handler; return `ctx` to keep it as it is. Global guards run first, then per-procedure guards in the order you pass them. Add global guards before creating the HTTP handler, as with middleware. A guard sees the procedure through `GetProcedureMeta(ctx)` but not its input, so keep checks that need the input, such as access to the record it names, in middleware.
+
+## Middleware
 
 Middleware has this shape:
 
@@ -11,7 +43,7 @@ type Middleware func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc
 
 `HandlerFunc` receives the decoded Go input, or `nil` for a void procedure. Input decoding and any configured validation happen before middleware, so invalid requests never enter the middleware chain.
 
-## Global Middleware
+### Global Middleware
 
 Global middleware applies to every procedure on a router. Add it before creating the HTTP handler, which captures the current middleware chain.
 
@@ -29,13 +61,13 @@ router.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
 })
 ```
 
-## Per-Procedure Middleware
+### Per-Procedure Middleware
 
 Use `trpcgo.Use(...)` on a single procedure or a base procedure builder.
 
 ```go
 trpcgo.MustMutation(router, "user.create", createUser,
-    trpcgo.Use(requireAuth, rateLimit),
+    trpcgo.Use(auditLog, requireOrgAccess),
 )
 ```
 
@@ -51,7 +83,7 @@ user, err := trpcgo.Call[CreateUserInput, User](router, ctx, "user.create", inpu
 result, err := router.RawCall(ctx, "user.create", json.RawMessage(`{"name":"Alice"}`))
 ```
 
-Both support queries and mutations; to use a subscription from Go, call its handler directly. `Call` and `RawCall` run the same middleware as HTTP calls. They use the current router configuration; an HTTP handler keeps the configuration from when it was created. See [Handler Snapshot](/http-protocol/#handler-snapshot).
+Both support queries and mutations; to use a subscription from Go, call its handler directly. `Call` and `RawCall` run the same guards and middleware as HTTP calls. They use the current router configuration; an HTTP handler keeps the configuration from when it was created. See [Handler Snapshot](/http-protocol/#handler-snapshot).
 
 ## Procedure Metadata
 
@@ -68,22 +100,18 @@ trpcgo.MustMutation(router, "user.create", createUser,
 )
 ```
 
-Read metadata in middleware:
+Read metadata in guards and middleware:
 
 ```go
-func requireAuth(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
-    return func(ctx context.Context, input any) (any, error) {
-        meta, _ := trpcgo.GetProcedureMeta(ctx)
-        routeMeta, _ := trpcgo.GetMeta[RouteMeta](ctx)
-
-        if routeMeta.AuthRequired && ctx.Value(userKey) == nil {
-            return nil, trpcgo.NewError(trpcgo.CodeUnauthorized, "login required")
-        }
-
-        log.Printf("%s %s", meta.Type, meta.Path)
-        return next(ctx, input)
+func requireAuth(ctx context.Context) (context.Context, error) {
+    routeMeta, _ := trpcgo.GetMeta[RouteMeta](ctx)
+    if routeMeta.AuthRequired && ctx.Value(userKey) == nil {
+        return nil, trpcgo.NewError(trpcgo.CodeUnauthorized, "login required")
     }
+    return ctx, nil
 }
+
+router.UseGuard(requireAuth)
 ```
 
 `ProcedureMeta` contains:
@@ -98,7 +126,7 @@ func requireAuth(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
 
 ## Request Context
 
-Use `WithContextCreator` to derive the context passed to procedures from the incoming HTTP request.
+Use `WithContextCreator` to derive the context passed to guards and procedures from the incoming HTTP request.
 
 ```go
 router := trpcgo.NewRouter(

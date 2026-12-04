@@ -14,6 +14,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,6 +29,7 @@ type ProcedureEntry struct {
 	reservedKeys    []string
 	keyPlan         *keyPlan
 	outputType      reflect.Type
+	guards          []Guard
 	handler         HandlerFunc
 	outputValidator func(any) error
 	outputParser    func(any) (any, error)
@@ -91,7 +93,7 @@ func (r *Router) BuildProcedureMap() *ProcedureMap {
 		return cached
 	}
 	generation := r.generation
-	procedures, middleware := maps.Clone(r.procedures), slices.Clone(r.middleware)
+	procedures, guards, middleware := maps.Clone(r.procedures), slices.Clone(r.guards), slices.Clone(r.middleware)
 	r.mu.RUnlock()
 
 	// applyMiddleware runs application code that may call Use, so it must
@@ -106,6 +108,7 @@ func (r *Router) BuildProcedureMap() *ProcedureMap {
 			reservedKeys:    proc.reservedKeys,
 			keyPlan:         proc.keyPlan,
 			outputType:      proc.outputType,
+			guards:          entryGuards(guards, proc.guards),
 			handler:         applyMiddleware(proc.handler, middleware, proc.middleware),
 			outputValidator: proc.outputValidator,
 			outputParser:    proc.outputParser,
@@ -124,9 +127,19 @@ func (r *Router) BuildProcedureMap() *ProcedureMap {
 	return result
 }
 
-// ExecuteEntry decodes raw JSON input, validates it, and runs the procedure's
-// handler chain. This is the protocol-agnostic execution path for use by
-// handler packages that implement their own HTTP wire format.
+// entryGuards returns the guards a procedure runs: the global ones, shared
+// by every entry that adds none, then its own.
+func entryGuards(global, own []Guard) []Guard {
+	if len(own) == 0 {
+		return global
+	}
+	return slices.Concat(global, own)
+}
+
+// ExecuteEntry runs the procedure's guards, decodes raw JSON input, validates
+// it, and runs the procedure's middleware and handler. This is the
+// protocol-agnostic execution path for use by handler packages that
+// implement their own HTTP wire format.
 //
 // The returned result may be a stream (for subscription procedures).
 // Use [IsStreamResult] to check and [ConsumeStream] to read items.
@@ -135,23 +148,70 @@ func (r *Router) BuildProcedureMap() *ProcedureMap {
 // cause. Callers report it through [Router.ErrorCallback] before sanitizing;
 // without a callback it is logged to the standard logger.
 func (r *Router) ExecuteEntry(ctx context.Context, entry *ProcedureEntry, raw json.RawMessage) (result any, err error) {
-	defer func() {
-		if value := recover(); value != nil {
-			cause := &PanicError{Value: value, Stack: debug.Stack()}
-			result, err = nil, WrapError(CodeInternalServerError, "internal server error", cause)
-			if r.opts.onError == nil {
-				path := ""
-				if entry != nil {
-					path = entry.path
-				}
-				log.Printf("trpcgo: procedure %q: %v", path, cause)
-			}
-		}
-	}()
+	defer r.recoverCall(entry, &err)
 	return r.executeCommon(ctx, entry, raw)
 }
 
+// Admit runs the guards of entry and returns the context the call goes on
+// with. The first [Router.ExecuteEntry] of entry under that context, or one
+// derived from it, skips the guards, so a protocol handler can admit a call
+// before committing resources to it, such as a subscription's connection
+// slot. Every other execution runs them, including a call made inside the
+// admitted one.
+//
+// A panic in a guard becomes INTERNAL_SERVER_ERROR, as in ExecuteEntry.
+func (r *Router) Admit(ctx context.Context, entry *ProcedureEntry) (admitted context.Context, err error) {
+	defer r.recoverCall(entry, &err)
+	if len(entry.guards) == 0 {
+		return ctx, nil
+	}
+	if ctx, err = admit(ctx, entry.guards); err != nil {
+		return nil, err
+	}
+	return context.WithValue(ctx, admissionKey{}, &admission{entry: entry}), nil
+}
+
+type admissionKey struct{}
+
+// admission records that a call to entry passed its guards. The first
+// execution of entry under it uses it up.
+type admission struct {
+	entry *ProcedureEntry
+	used  atomic.Bool
+}
+
+// admitted reports whether ctx carries an unused admission of entry, and
+// uses it up.
+func admitted(ctx context.Context, entry *ProcedureEntry) bool {
+	a, ok := ctx.Value(admissionKey{}).(*admission)
+	return ok && a.entry == entry && a.used.CompareAndSwap(false, true)
+}
+
+// recoverCall turns a panic in a call to entry into INTERNAL_SERVER_ERROR
+// with a [PanicError] cause, logged when no WithOnError hook reports it.
+func (r *Router) recoverCall(entry *ProcedureEntry, err *error) {
+	value := recover()
+	if value == nil {
+		return
+	}
+	cause := &PanicError{Value: value, Stack: debug.Stack()}
+	*err = WrapError(CodeInternalServerError, "internal server error", cause)
+	if r.opts.onError == nil {
+		path := ""
+		if entry != nil {
+			path = entry.path
+		}
+		log.Printf("trpcgo: procedure %q: %v", path, cause)
+	}
+}
+
 func (r *Router) executeCommon(ctx context.Context, entry *ProcedureEntry, raw json.RawMessage) (any, error) {
+	if len(entry.guards) > 0 && !admitted(ctx, entry) {
+		var err error
+		if ctx, err = admit(ctx, entry.guards); err != nil {
+			return nil, err
+		}
+	}
 	input, err := r.decodeInput(entry, raw)
 	if err != nil {
 		return nil, err

@@ -31,11 +31,13 @@
 // [MustSubscribe], [MustVoidSubscribe]) panic on duplicate registration and are
 // the idiomatic choice for application bootstrap code.
 //
-// Use [Procedure] to create a reusable base procedure that bundles middleware
-// and metadata — the Go equivalent of tRPC's composable procedure builder:
+// Use [Procedure] to create a reusable base procedure that bundles guards,
+// middleware, and metadata — the Go equivalent of tRPC's composable
+// procedure builder. A [Guard] runs before the input is decoded, as tRPC
+// middleware declared before .input() does:
 //
-//	authedProcedure := trpcgo.Procedure().Use(authMiddleware)
-//	adminProcedure  := authedProcedure.Use(adminCheck).WithMeta(roleMeta{})
+//	authedProcedure := trpcgo.Procedure().UseGuard(requireUser)
+//	adminProcedure  := authedProcedure.UseGuard(requireAdmin).WithMeta(roleMeta{})
 //
 //	trpcgo.MustQuery(r, "user.list", listUsers, authedProcedure)
 //	trpcgo.MustMutation(r, "admin.ban", banUser, adminProcedure)
@@ -58,10 +60,13 @@
 //   - [WithTypeOutput], [WithZodOutput], [WithZodMini] — code generation
 //   - [WithWatchPackages] — restrict dev watcher to specific package patterns
 //
-// # Middleware
+// # Guards and Middleware
 //
-// Global middleware applies to all procedures via [Router.Use].
-// Per-procedure middleware is set with the [Use] procedure option.
+// A call runs its guards, then decodes and validates its input, then runs its
+// middleware and handler. Authenticate in a [Guard], so a rejected request
+// never reaches the input's decoder or the validator. Global guards and
+// middleware apply to all procedures via [Router.UseGuard] and [Router.Use];
+// per-procedure ones are set with the [UseGuard] and [Use] procedure options.
 // Access procedure metadata with [GetProcedureMeta] or the typed [GetMeta].
 // Compose multiple middleware with [Chain].
 //
@@ -81,7 +86,8 @@
 // # Server-Side Calls
 //
 // Invoke procedures from Go without HTTP using [Call] (typed) or
-// [Router.RawCall] (untyped). Both run the full middleware chain.
+// [Router.RawCall] (untyped). Both run the procedure's guards and full
+// middleware chain.
 //
 // See the project README for full documentation, frontend setup guides,
 // struct tag reference, and working examples:

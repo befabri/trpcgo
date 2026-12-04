@@ -3,7 +3,19 @@ title: Security & Production
 description: Configure validation, input strictness, request limits, CORS, errors, and subscriptions for production.
 ---
 
-trpcgo checks request formats and enforces configurable limits. Use your own middleware and validators for authentication, authorization, and application rules.
+trpcgo checks request formats and enforces configurable limits. Use guards for authentication and authorization, and validators and middleware for application rules.
+
+## Authenticate In Guards
+
+Check authentication and authorization in [guards](/middleware/#guards). They run before trpcgo decodes the input, so a rejected request never reaches your input types' decoders, the validator, or any middleware:
+
+```go
+authed := trpcgo.Procedure().UseGuard(requireUser)
+
+trpcgo.MustMutation(router, "user.update", updateUser, authed)
+```
+
+Middleware runs after decoding and validation. Keep only the checks that need the input there.
 
 ## Enable Runtime Validation
 

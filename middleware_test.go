@@ -3,12 +3,15 @@ package trpcgo_test
 import (
 	"bufio"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -534,6 +537,266 @@ func TestMiddlewareChainsSharedAcrossCallPaths(t *testing.T) {
 	}
 	if _, ok := r.BuildProcedureMap().Lookup("merged"); !ok {
 		t.Fatal("merge missing from refreshed snapshot")
+	}
+}
+
+// guardedInput records every call to its JSON decoder.
+type guardedInput struct {
+	Name string `json:"name" validate:"required"`
+}
+
+var guardedDecodes atomic.Int32
+
+func (g *guardedInput) UnmarshalJSON(data []byte) error {
+	guardedDecodes.Add(1)
+	var raw struct {
+		Name string `json:"name"`
+	}
+	err := json.Unmarshal(data, &raw)
+	g.Name = raw.Name
+	return err
+}
+
+type guardUserKey struct{}
+
+func requireGuardUser(ctx context.Context) (context.Context, error) {
+	if ctx.Value(guardUserKey{}) == nil {
+		return nil, trpcgo.NewError(trpcgo.CodeUnauthorized, "login required")
+	}
+	return ctx, nil
+}
+
+// A guard rejects a call before any of its input is read: the input's own
+// decoder, the validator, the middleware, and the handler never run, and a
+// client sending invalid input learns only that it must authenticate.
+func TestGuardRunsBeforeInputIsRead(t *testing.T) {
+	var validated, middleware, handled atomic.Int32
+	r := trpcgo.NewRouter(trpcgo.WithValidator(func(any) error {
+		validated.Add(1)
+		return nil
+	}))
+	r.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+		return func(ctx context.Context, input any) (any, error) {
+			middleware.Add(1)
+			return next(ctx, input)
+		}
+	})
+	trpcgo.MustMutation(r, "item.create", func(ctx context.Context, in guardedInput) (string, error) {
+		handled.Add(1)
+		return in.Name, nil
+	}, trpcgo.UseGuard(requireGuardUser))
+	h := trpc.NewHandler(r, "/trpc")
+
+	guardedDecodes.Store(0)
+	for _, body := range []string{`{"name":"a"}`, `{"name":`, `{"unknown":1}`} {
+		req := httptest.NewRequest(http.MethodPost, "/trpc/item.create", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: status = %d, want 401: %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if n := guardedDecodes.Load() + validated.Load() + middleware.Load() + handled.Load(); n != 0 {
+		t.Fatalf("rejected calls ran decode=%d validate=%d middleware=%d handler=%d", guardedDecodes.Load(), validated.Load(), middleware.Load(), handled.Load())
+	}
+
+	ctx := context.WithValue(t.Context(), guardUserKey{}, "alice")
+	if got, err := r.RawCall(ctx, "item.create", []byte(`{"name":"a"}`)); err != nil || got != "a" {
+		t.Fatalf("admitted call = (%v, %v), want a", got, err)
+	}
+	if guardedDecodes.Load() != 1 || validated.Load() != 1 || middleware.Load() != 1 || handled.Load() != 1 {
+		t.Fatal("an admitted call must decode, validate, and run its middleware and handler once")
+	}
+}
+
+func TestGuardOrderAndContext(t *testing.T) {
+	type key struct{}
+	var calls []string
+	guard := func(name string) trpcgo.Guard {
+		return func(ctx context.Context) (context.Context, error) {
+			before, _ := ctx.Value(key{}).(string)
+			calls = append(calls, name+"<"+before)
+			return context.WithValue(ctx, key{}, name), nil
+		}
+	}
+	r := trpcgo.NewRouter()
+	r.UseGuard(guard("global-1"))
+	r.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+		return func(ctx context.Context, input any) (any, error) {
+			calls = append(calls, "middleware<"+ctx.Value(key{}).(string))
+			return next(ctx, input)
+		}
+	})
+	r.UseGuard(guard("global-2"))
+	base := trpcgo.Procedure().UseGuard(guard("builder"))
+	trpcgo.MustQuery(r, "ping", func(ctx context.Context, in string) (string, error) {
+		calls = append(calls, "handler<"+ctx.Value(key{}).(string))
+		return in, nil
+	}, base, trpcgo.UseGuard(guard("option"), func(ctx context.Context) (context.Context, error) {
+		return nil, nil // keeps the context it was given
+	}))
+
+	if _, err := r.RawCall(t.Context(), "ping", []byte(`"x"`)); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"global-1<", "global-2<global-1", "builder<global-2", "option<builder", "middleware<option", "handler<option"}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+
+	// Siblings derived from one builder keep their own guards.
+	calls = nil
+	pass := func(ctx context.Context) (string, error) { return "ok", nil }
+	trpcgo.MustVoidQuery(r, "base", pass, base)
+	trpcgo.MustVoidQuery(r, "left", pass, base.UseGuard(guard("left")))
+	trpcgo.MustVoidQuery(r, "right", pass, base.UseGuard(guard("right")))
+	for _, path := range []string{"base", "left", "right"} {
+		if _, err := r.RawCall(t.Context(), path, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want = []string{
+		"global-1<", "global-2<global-1", "builder<global-2", "middleware<builder",
+		"global-1<", "global-2<global-1", "builder<global-2", "left<builder", "middleware<left",
+		"global-1<", "global-2<global-1", "builder<global-2", "right<builder", "middleware<right",
+	}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+}
+
+// A nil guard would panic on every call, so it is refused at startup.
+func TestGuardNilFailsAtRegistration(t *testing.T) {
+	r := trpcgo.NewRouter()
+	pass := func(context.Context) (string, error) { return "ok", nil }
+	for name, opt := range map[string]trpcgo.ProcedureOption{
+		"option":  trpcgo.UseGuard(requireGuardUser, nil),
+		"builder": trpcgo.Procedure().UseGuard(nil),
+	} {
+		if err := trpcgo.VoidQuery(r, name, pass, opt); err == nil || !strings.Contains(err.Error(), "nil guard") {
+			t.Errorf("%s: err = %v, want a nil guard error", name, err)
+		}
+		if _, ok := r.BuildProcedureMap().Lookup(name); ok {
+			t.Errorf("%s: procedure registered with a nil guard", name)
+		}
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("Router.UseGuard(nil) did not panic")
+		}
+	}()
+	r.UseGuard(nil)
+}
+
+// Admit lets a protocol handler run a call's guards before it commits
+// resources to the call. It admits one execution of one procedure: a second
+// execution, a call to another procedure, and a call made inside the admitted
+// one all run their guards.
+func TestAdmitRunsGuardsOnce(t *testing.T) {
+	type nestedKey struct{}
+	var guarded []string
+	r := trpcgo.NewRouter()
+	r.UseGuard(func(ctx context.Context) (context.Context, error) {
+		meta, _ := trpcgo.GetProcedureMeta(ctx)
+		guarded = append(guarded, meta.Path)
+		return ctx, nil
+	})
+	trpcgo.MustVoidQuery(r, "other", func(context.Context) (string, error) { return "other", nil })
+	trpcgo.MustVoidQuery(r, "self", func(ctx context.Context) (string, error) {
+		if ctx.Value(nestedKey{}) != nil {
+			return "nested", nil
+		}
+		return trpcgo.Call[any, string](r, context.WithValue(ctx, nestedKey{}, true), "self", nil)
+	})
+	procs := r.BuildProcedureMap()
+	self, _ := procs.Lookup("self")
+	other, _ := procs.Lookup("other")
+	ctx := trpcgo.WithProcedureMeta(t.Context(), trpcgo.ProcedureMeta{Path: "self", Type: trpcgo.ProcedureQuery})
+
+	admitted, err := r.Admit(ctx, self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.ExecuteEntry(admitted, self, nil); err != nil || got != "nested" {
+		t.Fatalf("ExecuteEntry = (%v, %v)", got, err)
+	}
+	if !slices.Equal(guarded, []string{"self", "self"}) {
+		t.Fatalf("guards ran for %v, want self on admission and on the nested call", guarded)
+	}
+	guarded = nil
+	if _, err := r.ExecuteEntry(admitted, self, nil); err != nil {
+		t.Fatal(err)
+	}
+	otherCtx := trpcgo.WithProcedureMeta(admitted, trpcgo.ProcedureMeta{Path: "other", Type: trpcgo.ProcedureQuery})
+	if _, err := r.ExecuteEntry(otherCtx, other, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"self", "self", "other"}; !slices.Equal(guarded, want) {
+		t.Fatalf("guards ran for %v, want %v", guarded, want)
+	}
+
+	r2 := trpcgo.NewRouter()
+	r2.UseGuard(func(context.Context) (context.Context, error) { panic("guard panic") })
+	trpcgo.MustVoidQuery(r2, "p", func(context.Context) (string, error) { return "", nil })
+	p, _ := r2.BuildProcedureMap().Lookup("p")
+	_, err = r2.Admit(t.Context(), p)
+	var trpcErr *trpcgo.Error
+	var panicErr *trpcgo.PanicError
+	if !errors.As(err, &trpcErr) || trpcErr.Code != trpcgo.CodeInternalServerError || !errors.As(err, &panicErr) {
+		t.Fatalf("Admit with a panicking guard = %v, want INTERNAL_SERVER_ERROR with a PanicError", err)
+	}
+}
+
+// Guards follow the same snapshot and merge rules as middleware.
+func TestGuardSnapshotAndMerge(t *testing.T) {
+	reject := func(context.Context) (context.Context, error) {
+		return nil, trpcgo.NewError(trpcgo.CodeForbidden, "no")
+	}
+	source := trpcgo.NewRouter()
+	source.UseGuard(reject) // global guards stay with their router
+	trpcgo.MustVoidQuery(source, "open", func(context.Context) (string, error) { return "open", nil })
+	trpcgo.MustVoidQuery(source, "closed", func(context.Context) (string, error) { return "closed", nil }, trpcgo.UseGuard(reject))
+	r := trpcgo.NewRouter()
+	if err := r.Merge(source); err != nil {
+		t.Fatal(err)
+	}
+	h := trpc.NewHandler(r, "/trpc")
+	r.UseGuard(reject)
+
+	serve := func(path string) int {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/"+path, nil))
+		return rec.Code
+	}
+	if code := serve("open"); code != http.StatusOK {
+		t.Fatalf("open: status = %d, want 200 from the handler's snapshot", code)
+	}
+	if code := serve("closed"); code != http.StatusForbidden {
+		t.Fatalf("closed: status = %d, want 403 from its merged guard", code)
+	}
+	if _, err := r.RawCall(t.Context(), "open", nil); err == nil {
+		t.Fatal("RawCall skipped a guard added after the handler was built")
+	}
+}
+
+func TestGuardRejectionFreesSubscriptionSlot(t *testing.T) {
+	r := trpcgo.NewRouter(trpcgo.WithSSEMaxConnections(1))
+	trpcgo.MustVoidSubscribe(r, "events", func(ctx context.Context) (<-chan string, error) {
+		ch := make(chan string)
+		close(ch)
+		return ch, nil
+	}, trpcgo.UseGuard(requireGuardUser))
+	h := trpc.NewHandler(r, "/trpc")
+	for range 2 {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/events", nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401: %s", rec.Code, rec.Body.String())
+		}
+	}
+	if n := r.TrackSSEConnection(0); n != 0 {
+		t.Fatalf("connection count = %d, want 0", n)
 	}
 }
 

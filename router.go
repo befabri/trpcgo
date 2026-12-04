@@ -3,6 +3,7 @@ package trpcgo
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 )
@@ -12,6 +13,7 @@ import (
 type Router struct {
 	mu             sync.RWMutex
 	procedures     map[string]*procedure
+	guards         []Guard
 	middleware     []Middleware
 	generation     uint64
 	procedureMap   *ProcedureMap
@@ -51,7 +53,27 @@ func (r *Router) Use(mw ...Middleware) {
 	}
 }
 
-func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, mw []Middleware, meta any, inputType, outputType reflect.Type, outputValidator func(any) error, outputParser func(any) (any, error)) error {
+// UseGuard adds global guards, which run before every procedure's own
+// guards and before its input is decoded. It panics if a guard is nil, which
+// would fail every call.
+func (r *Router) UseGuard(guards ...Guard) {
+	if slices.ContainsFunc(guards, func(g Guard) bool { return g == nil }) {
+		panic("trpcgo: UseGuard: nil guard")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.guards = append(r.guards, guards...)
+	if len(guards) > 0 {
+		r.generation++
+	}
+}
+
+// register adds a procedure whose handler returns outputType, configured by
+// cfg. A void procedure has a nil inputType.
+func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, inputType, outputType reflect.Type, cfg procedureConfig) error {
+	if slices.ContainsFunc(cfg.guards, func(g Guard) bool { return g == nil }) {
+		return fmt.Errorf("trpcgo: procedure %q: nil guard", path)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.procedures[path]; exists {
@@ -69,14 +91,15 @@ func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, m
 	r.procedures[path] = &procedure{
 		typ:             typ,
 		handler:         handler,
-		middleware:      mw,
-		meta:            meta,
+		guards:          cfg.guards,
+		middleware:      cfg.middleware,
+		meta:            cfg.meta,
 		inputType:       inputType,
 		reservedKeys:    reservedInputKeys(typ, inputType),
 		keyPlan:         plan,
-		outputType:      outputType,
-		outputValidator: outputValidator,
-		outputParser:    outputParser,
+		outputType:      effectiveOutputType(outputType, cfg),
+		outputValidator: cfg.outputValidator,
+		outputParser:    cfg.outputParser,
 	}
 	r.generation++
 	return nil
@@ -85,7 +108,7 @@ func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, m
 // Merge copies all procedures from the source routers into this router.
 // Returns an error if any procedure path already exists.
 // The operation is atomic: on error, no procedures are added.
-// Global middleware and options on source routers are NOT copied.
+// Global guards, middleware, and options on source routers are NOT copied.
 func (r *Router) Merge(sources ...*Router) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -120,18 +143,8 @@ func (r *Router) Merge(sources ...*Router) error {
 	}
 
 	for _, e := range toAdd {
-		r.procedures[e.path] = &procedure{
-			typ:             e.proc.typ,
-			handler:         e.proc.handler,
-			middleware:      e.proc.middleware,
-			meta:            e.proc.meta,
-			inputType:       e.proc.inputType,
-			reservedKeys:    e.proc.reservedKeys,
-			keyPlan:         e.proc.keyPlan,
-			outputType:      e.proc.outputType,
-			outputValidator: e.proc.outputValidator,
-			outputParser:    e.proc.outputParser,
-		}
+		proc := *e.proc
+		r.procedures[e.path] = &proc
 	}
 	if len(toAdd) > 0 {
 		r.generation++

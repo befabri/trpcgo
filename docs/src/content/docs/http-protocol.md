@@ -143,7 +143,7 @@ Headers are sent before the procedures run, so cookies and response headers set 
 
 ## Handler Snapshot
 
-`trpc.NewHandler` builds a procedure map when the handler is created. Register or merge procedures before mounting the handler:
+`trpc.NewHandler` builds a procedure map, with its guards and middleware, when the handler is created. Register or merge procedures and add global guards and middleware before mounting the handler:
 
 ```go
 trpcgo.MustQuery(router, "user.get", getUser)

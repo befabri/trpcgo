@@ -25,6 +25,7 @@ type HandlerFunc func(ctx context.Context, input any) (any, error)
 type procedure struct {
 	typ             ProcedureType
 	handler         HandlerFunc
+	guards          []Guard
 	middleware      []Middleware
 	meta            any
 	inputType       reflect.Type
@@ -48,6 +49,7 @@ type procedureOptionFunc func(*procedureConfig)
 func (f procedureOptionFunc) applyProcedureOption(c *procedureConfig) { f(c) }
 
 type procedureConfig struct {
+	guards           []Guard
 	middleware       []Middleware
 	meta             any
 	outputValidator  func(any) error
@@ -71,6 +73,16 @@ func collectProcedureConfig(opts []ProcedureOption) procedureConfig {
 func Use(mw ...Middleware) ProcedureOption {
 	return procedureOptionFunc(func(c *procedureConfig) {
 		c.middleware = append(c.middleware, mw...)
+	})
+}
+
+// UseGuard adds per-procedure guards, which run after the global ones and
+// before the input is decoded. It can be passed directly to any registration
+// function or to [Procedure] when building a base procedure. Registration
+// fails if a guard is nil.
+func UseGuard(guards ...Guard) ProcedureOption {
+	return procedureOptionFunc(func(c *procedureConfig) {
+		c.guards = append(c.guards, guards...)
 	})
 }
 
@@ -193,15 +205,16 @@ func isNilAssignable(t reflect.Type) bool {
 	}
 }
 
-// ProcedureBuilder is a reusable base procedure that accumulates middleware
-// and metadata. It is immutable: every chain method returns a new instance.
+// ProcedureBuilder is a reusable base procedure that accumulates guards,
+// middleware, and metadata. It is immutable: every chain method returns a
+// new instance.
 // A *ProcedureBuilder satisfies [ProcedureOption] and can be passed directly
 // to any registration function.
 //
 // Usage:
 //
-//	authedProcedure := trpcgo.Procedure().Use(authMiddleware)
-//	adminProcedure  := authedProcedure.Use(adminCheck).WithMeta(roleMeta{})
+//	authedProcedure := trpcgo.Procedure().UseGuard(requireUser)
+//	adminProcedure  := authedProcedure.UseGuard(requireAdmin).WithMeta(roleMeta{})
 //
 //	trpcgo.MustQuery(router, "user.list", listUsers, authedProcedure)
 //	trpcgo.MustMutation(router, "admin.ban", banUser, adminProcedure)
@@ -219,6 +232,13 @@ func Procedure(base ...ProcedureOption) *ProcedureBuilder {
 // The receiver is not modified.
 func (b *ProcedureBuilder) Use(mw ...Middleware) *ProcedureBuilder {
 	next := append(slices.Clone(b.opts), Use(mw...))
+	return &ProcedureBuilder{opts: next}
+}
+
+// UseGuard returns a new [ProcedureBuilder] with the given guards appended.
+// The receiver is not modified.
+func (b *ProcedureBuilder) UseGuard(guards ...Guard) *ProcedureBuilder {
+	next := append(slices.Clone(b.opts), UseGuard(guards...))
 	return &ProcedureBuilder{opts: next}
 }
 

@@ -61,20 +61,20 @@ The handler supports:
 - JSONL batch streaming with `trpc-accept: application/jsonl`.
 - SSE subscriptions using `text/event-stream`.
 
-## Middleware And Context
+## Guards, Middleware, And Context
 
-Middleware receives decoded input after any configured input validation. Global middleware runs before per-procedure middleware.
+Guards run before the input is decoded, so authenticate there. Middleware receives decoded input after any configured input validation. Global guards and middleware run before per-procedure ones.
 
 ```go
 router.Use(requestTimer)
 
 trpcgo.MustMutation(router, "user.create", createUser,
-    trpcgo.Use(requireAuth),
+    trpcgo.UseGuard(requireAuth),
     trpcgo.WithMeta(map[string]string{"action": "write"}),
 )
 ```
 
-Inside middleware or handlers, use `GetProcedureMeta(ctx)` to read the active path, procedure type, and custom metadata.
+Inside guards, middleware, or handlers, use `GetProcedureMeta(ctx)` to read the active path, procedure type, and custom metadata.
 
 Use `WithContextCreator` to build the request context from `*http.Request`, for example to attach authentication claims or request IDs.
 

@@ -6,7 +6,8 @@ import (
 	"errors"
 )
 
-// RawCall invokes a procedure by path, running the full middleware chain.
+// RawCall invokes a procedure by path, running its guards and the full
+// middleware chain.
 // This is the server-side equivalent of an HTTP call — no network involved.
 //
 // Subscriptions are not supported via RawCall; use the subscription handler directly.
@@ -46,7 +47,8 @@ func (r *Router) RawCall(ctx context.Context, path string, input json.RawMessage
 	return result, nil
 }
 
-// Call invokes a typed procedure by path, running the full middleware chain.
+// Call invokes a typed procedure by path, running its guards and the full
+// middleware chain.
 // Input is marshaled to JSON and the result is unmarshaled to the output type.
 func Call[I any, O any](r *Router, ctx context.Context, path string, input I) (O, error) {
 	var zero O

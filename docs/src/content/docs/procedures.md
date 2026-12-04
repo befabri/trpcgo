@@ -96,7 +96,8 @@ Every registration function accepts procedure options:
 
 ```go
 trpcgo.MustMutation(router, "user.create", createUser,
-    trpcgo.Use(requireAuth, rateLimit),
+    trpcgo.UseGuard(requireAuth),
+    trpcgo.Use(auditLog),
     trpcgo.WithMeta(map[string]string{"action": "write"}),
 )
 ```
@@ -105,6 +106,7 @@ Available procedure options include:
 
 | Option | Purpose |
 | --- | --- |
+| `UseGuard(guards...)` | Adds per-procedure [guards](/middleware/#guards), which run before the input is decoded. |
 | `Use(mw...)` | Adds per-procedure middleware. |
 | `WithMeta(meta)` | Attaches metadata readable through `GetProcedureMeta` or `GetMeta[T]`. |
 | `WithOutputValidator(fn)` | Validates successful outputs without changing their type. |
@@ -118,8 +120,8 @@ Available procedure options include:
 
 ```go
 publicProcedure := trpcgo.Procedure()
-authedProcedure := publicProcedure.Use(requireAuth)
-adminProcedure := authedProcedure.Use(requireAdmin).WithMeta(RoleMeta{Role: "admin"})
+authedProcedure := publicProcedure.UseGuard(requireAuth)
+adminProcedure := authedProcedure.UseGuard(requireAdmin).WithMeta(RoleMeta{Role: "admin"})
 
 trpcgo.MustQuery(router, "user.list", listUsers, authedProcedure)
 trpcgo.MustMutation(router, "user.create", createUser, authedProcedure)
