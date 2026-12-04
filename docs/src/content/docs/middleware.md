@@ -31,7 +31,7 @@ trpcgo.MustMutation(router, "user.update", updateUser,
 )
 ```
 
-The returned context carries on to later guards, middleware, and the handler; return `ctx` to keep it as it is. Global guards run first, then per-procedure guards in the order you pass them. Add global guards before creating the HTTP handler, as with middleware. A guard sees the procedure through `GetProcedureMeta(ctx)` but not its input, so keep checks that need the input, such as access to the record it names, in middleware.
+The returned context carries on to later guards, middleware, and the handler; return `ctx` to keep it as it is. Global guards run first, then per-procedure guards in the order you pass them. A procedure [merged](/router-options/#router-merging) from another router keeps that router's global guards, which run after the merging router's own. Add global guards before creating the HTTP handler, as with middleware. A guard sees the procedure through `GetProcedureMeta(ctx)` but not its input, so keep checks that need the input, such as access to the record it names, in middleware.
 
 ## Middleware
 

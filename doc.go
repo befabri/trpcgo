@@ -81,6 +81,7 @@
 // # Merging and Lifecycle
 //
 // Combine procedures from multiple routers with [MergeRouters] or [Router.Merge].
+// A merged procedure keeps the global guards of the router it came from.
 // Call [Router.Close] to stop the file watcher on shutdown.
 //
 // # Server-Side Calls

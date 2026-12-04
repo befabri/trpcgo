@@ -748,19 +748,34 @@ func TestAdmitRunsGuardsOnce(t *testing.T) {
 	}
 }
 
-// Guards follow the same snapshot and merge rules as middleware.
+// A handler keeps the guards its router had when it was created, as it keeps
+// the middleware. A merged procedure keeps the global guards of the router
+// it came from, which a merge must not drop.
 func TestGuardSnapshotAndMerge(t *testing.T) {
 	reject := func(context.Context) (context.Context, error) {
 		return nil, trpcgo.NewError(trpcgo.CodeForbidden, "no")
 	}
-	source := trpcgo.NewRouter()
-	source.UseGuard(reject) // global guards stay with their router
-	trpcgo.MustVoidQuery(source, "open", func(context.Context) (string, error) { return "open", nil })
-	trpcgo.MustVoidQuery(source, "closed", func(context.Context) (string, error) { return "closed", nil }, trpcgo.UseGuard(reject))
+	var order []string
+	record := func(name string) trpcgo.Guard {
+		return func(ctx context.Context) (context.Context, error) {
+			order = append(order, name)
+			return ctx, nil
+		}
+	}
+	admin := trpcgo.NewRouter()
+	admin.UseGuard(reject)
+	trpcgo.MustVoidQuery(admin, "admin.ban", func(context.Context) (string, error) { return "banned", nil })
+	public := trpcgo.NewRouter()
+	public.UseGuard(record("source"))
+	trpcgo.MustVoidQuery(public, "open", func(context.Context) (string, error) { return "open", nil }, trpcgo.UseGuard(record("own")))
+	trpcgo.MustVoidQuery(public, "closed", func(context.Context) (string, error) { return "closed", nil }, trpcgo.UseGuard(reject))
 	r := trpcgo.NewRouter()
-	if err := r.Merge(source); err != nil {
+	r.UseGuard(record("destination"))
+	if err := r.Merge(admin, public); err != nil {
 		t.Fatal(err)
 	}
+	// Guards a source gets after the merge stay with it.
+	public.UseGuard(reject)
 	h := trpc.NewHandler(r, "/trpc")
 	r.UseGuard(reject)
 
@@ -772,11 +787,31 @@ func TestGuardSnapshotAndMerge(t *testing.T) {
 	if code := serve("open"); code != http.StatusOK {
 		t.Fatalf("open: status = %d, want 200 from the handler's snapshot", code)
 	}
+	if want := []string{"destination", "source", "own"}; !slices.Equal(order, want) {
+		t.Fatalf("guards ran as %v, want %v", order, want)
+	}
 	if code := serve("closed"); code != http.StatusForbidden {
-		t.Fatalf("closed: status = %d, want 403 from its merged guard", code)
+		t.Fatalf("closed: status = %d, want 403 from its own guard", code)
+	}
+	if code := serve("admin.ban"); code != http.StatusForbidden {
+		t.Fatalf("admin.ban: status = %d, want 403 from the global guard of the router it was merged from", code)
 	}
 	if _, err := r.RawCall(t.Context(), "open", nil); err == nil {
 		t.Fatal("RawCall skipped a guard added after the handler was built")
+	}
+
+	merged, err := trpcgo.MergeRouters(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := merged.RawCall(t.Context(), "admin.ban", nil); err == nil {
+		t.Fatal("MergeRouters dropped the source router's global guard")
+	}
+	if err := r.Merge(r); err == nil || !strings.Contains(err.Error(), "itself") {
+		t.Fatalf("merging a router into itself: %v", err)
+	}
+	if err := r.Merge(nil); err == nil {
+		t.Fatal("merging a nil router returned no error")
 	}
 }
 

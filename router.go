@@ -1,6 +1,7 @@
 package trpcgo
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -108,19 +109,33 @@ func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, i
 // Merge copies all procedures from the source routers into this router.
 // Returns an error if any procedure path already exists.
 // The operation is atomic: on error, no procedures are added.
-// Global guards, middleware, and options on source routers are NOT copied.
+//
+// A copied procedure keeps the global guards its source router has at the
+// time, which run after this router's global guards and before the
+// procedure's own, so merging never drops an admission check. Global
+// middleware and options on source routers are NOT copied.
 func (r *Router) Merge(sources ...*Router) error {
+	for _, src := range sources {
+		switch src {
+		case nil:
+			return errors.New("trpcgo: Merge: nil router")
+		case r:
+			return errors.New("trpcgo: Merge: a router cannot merge itself")
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	type entry struct {
-		path string
-		proc *procedure
+		path   string
+		proc   *procedure
+		guards []Guard // the source router's global guards
 	}
 	var toAdd []entry
 	seen := make(map[string]bool)
 	for _, src := range sources {
 		src.mu.RLock()
+		guards := slices.Clone(src.guards)
 		for path, proc := range src.procedures {
 			if _, exists := r.procedures[path]; exists {
 				src.mu.RUnlock()
@@ -137,13 +152,14 @@ func (r *Router) Merge(sources ...*Router) error {
 				}
 			}
 			seen[path] = true
-			toAdd = append(toAdd, entry{path, proc})
+			toAdd = append(toAdd, entry{path, proc, guards})
 		}
 		src.mu.RUnlock()
 	}
 
 	for _, e := range toAdd {
 		proc := *e.proc
+		proc.guards = entryGuards(e.guards, proc.guards)
 		r.procedures[e.path] = &proc
 	}
 	if len(toAdd) > 0 {
