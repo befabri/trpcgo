@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -565,23 +566,32 @@ if (a.safeParse({ a: 'x', b: 'bad' }).success) throw new Error('promoted field l
 	}
 }
 
-// SelfPointer is a pointer type that reaches itself. Go decodes only null
-// into it, so its field generates as unknown.
+// SelfPointer is a pointer type that reaches itself. Go encodes only null
+// from it, so its field generates as unknown.
 type SelfPointer *SelfPointer
 
-type SelfPointerInput struct {
+type SelfPointerOutput struct {
 	Value SelfPointer `json:"value"`
 }
 
-// Registration and generation end for a pointer type that reaches itself.
+// Registration and generation end for a pointer type that reaches itself. An
+// input may not hold one: encoding/json never finishes decoding into it.
 func TestGenerateSelfReferencingPointer(t *testing.T) {
 	r := trpcgo.NewRouter()
 	done := make(chan error, 1)
 	go func() {
-		trpcgo.MustQuery(r, "q", func(_ context.Context, in SelfPointerInput) (string, error) { return "ok", nil })
-		trpcgo.MustSubscribe(r, "events", func(context.Context, SelfPointer) (<-chan string, error) { return nil, nil })
+		err := trpcgo.Query(r, "in", func(_ context.Context, in SelfPointerOutput) (string, error) { return "ok", nil })
+		if err == nil || !strings.Contains(err.Error(), "points only to itself") {
+			done <- fmt.Errorf("registering the type as an input: %v", err)
+			return
+		}
+		trpcgo.MustVoidQuery(r, "out", func(context.Context) (SelfPointerOutput, error) { return SelfPointerOutput{}, nil })
 		dir := t.TempDir()
-		done <- errors.Join(r.GenerateTS(filepath.Join(dir, "trpc.ts")), r.GenerateZod(filepath.Join(dir, "schemas.ts")))
+		err = r.GenerateTS(filepath.Join(dir, "trpc.ts"))
+		if types, _ := os.ReadFile(filepath.Join(dir, "trpc.ts")); err == nil && !strings.Contains(string(types), "value?: unknown;") {
+			err = fmt.Errorf("generated types do not hold the field as unknown:\n%s", types)
+		}
+		done <- err
 	}()
 	select {
 	case err := <-done:
@@ -591,10 +601,6 @@ func TestGenerateSelfReferencingPointer(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("registration or generation did not end for a pointer type that reaches itself")
 	}
-	checkGeneratedZod(t, r, `
-import { SelfPointerInputSchema as schema } from './schemas';
-schema.parse({ value: null });
-`)
 }
 
 func TestGenerateExcludedFieldDominance(t *testing.T) {

@@ -87,7 +87,13 @@ func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, i
 	}
 	var plan *keyPlan
 	if inputType != nil {
-		plan = inputKeyPlan(inputType)
+		b := planBuilder{plans: make(map[reflect.Type]*keyPlan)}
+		plan = b.value(reflect.PointerTo(inputType), false)
+		if b.selfPointer != nil {
+			// encoding/json allocates pointers without end when it decodes
+			// anything but null into such a type.
+			return fmt.Errorf("trpcgo: procedure %q: input type %s decodes through %s, a pointer type that points only to itself", path, inputType, b.selfPointer)
+		}
 	}
 	r.procedures[path] = &procedure{
 		typ:             typ,

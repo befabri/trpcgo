@@ -271,8 +271,20 @@ func TestInputKeyPlanPointerCycle(t *testing.T) {
 			inputKeyPlan(typ)
 			reservedInputKeys(ProcedureSubscription, typ)
 		}
-		r := NewRouter()
-		MustSubscribe(r, "cycle", func(context.Context, keysCycle) (<-chan int, error) { return nil, nil })
+		// encoding/json never finishes decoding a value into such a type, so
+		// no procedure may take one as input.
+		for _, register := range []func(*Router) error{
+			func(r *Router) error {
+				return Subscribe(r, "cycle", func(context.Context, keysCycle) (<-chan int, error) { return nil, nil })
+			},
+			func(r *Router) error {
+				return Mutation(r, "host", func(context.Context, []keysCycleHost) (int, error) { return 0, nil })
+			},
+		} {
+			if err := register(NewRouter()); err == nil || !strings.Contains(err.Error(), "points only to itself") {
+				t.Errorf("registering an input that decodes through a pointer to itself: %v", err)
+			}
+		}
 	}()
 	select {
 	case <-done:

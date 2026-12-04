@@ -57,6 +57,9 @@ func inputKeyPlan(t reflect.Type) *keyPlan {
 
 type planBuilder struct {
 	plans map[reflect.Type]*keyPlan
+	// selfPointer is a pointer type the input decodes through that points
+	// only to itself, such as type P *P, or nil.
+	selfPointer reflect.Type
 }
 
 // value returns the plan for a value of type t that the decoder reaches as a
@@ -73,6 +76,9 @@ func (b *planBuilder) value(t reflect.Type, pointed bool) *keyPlan {
 		if slices.Contains(chain, t) {
 			// A pointer type that reaches itself, such as type P *P, never
 			// leads to a value that holds keys.
+			if b.selfPointer == nil {
+				b.selfPointer = t
+			}
 			return nil
 		}
 		chain = append(chain, t)
