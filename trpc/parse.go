@@ -20,6 +20,25 @@ import (
 type parsedRequest struct {
 	path  string
 	input json.RawMessage
+	// proc is the procedure path named when the request arrived, or nil when
+	// it named none. Every check on the call and the call itself use it, so
+	// a registration during the request cannot change what the call is
+	// between two of them.
+	proc *trpcgo.ProcedureEntry
+}
+
+// procedureType returns the type of the procedure the call names, or "" when
+// it names none.
+func (c parsedRequest) procedureType() trpcgo.ProcedureType {
+	if c.proc == nil {
+		return ""
+	}
+	return c.proc.Type()
+}
+
+// isSubscription reports whether the call names a subscription.
+func (c parsedRequest) isSubscription() bool {
+	return c.procedureType() == trpcgo.ProcedureSubscription
 }
 
 // containsTraversal reports whether path has a "." or ".." segment.

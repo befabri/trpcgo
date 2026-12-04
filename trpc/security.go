@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -309,7 +310,7 @@ func (h *Handler) rejectCSRF(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (h *Handler) rejectSubscriptionOrigin(w http.ResponseWriter, r *http.Request, calls []parsedRequest) bool {
-	if !h.opts.checkSubscriptionOrigin || !h.hasSubscriptionCall(calls) {
+	if !h.opts.checkSubscriptionOrigin || !hasSubscriptionCall(calls) {
 		return false
 	}
 	if origin := r.Header.Get("Origin"); origin != "" {
@@ -335,14 +336,8 @@ func (h *Handler) rejectSubscriptionOrigin(w http.ResponseWriter, r *http.Reques
 	return false
 }
 
-func (h *Handler) hasSubscriptionCall(calls []parsedRequest) bool {
-	for _, call := range calls {
-		proc, ok := h.procedures.Lookup(call.path)
-		if ok && proc.Type() == trpcgo.ProcedureSubscription {
-			return true
-		}
-	}
-	return false
+func hasSubscriptionCall(calls []parsedRequest) bool {
+	return slices.ContainsFunc(calls, parsedRequest.isSubscription)
 }
 
 func (h *Handler) allowedSubscriptionOrigin(r *http.Request, value string, allowExtraParts bool) bool {

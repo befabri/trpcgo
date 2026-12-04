@@ -1421,6 +1421,35 @@ func TestHandler_SSEConnectionCountDecrementedAfterStream(t *testing.T) {
 	}
 }
 
+// A subscription over the connection limit is refused after its guards have
+// run. A guard may return a context of its own, and the error formatter still
+// learns which procedure was refused.
+func TestHandler_SSEConnectionLimitErrorNamesItsProcedure(t *testing.T) {
+	var seen trpcgo.ProcedureMeta
+	r := trpcgo.NewRouter(
+		trpcgo.WithSSEMaxConnections(1),
+		trpcgo.WithErrorFormatter(func(in trpcgo.ErrorFormatterInput) any {
+			seen, _ = trpcgo.GetProcedureMeta(in.Ctx)
+			return in.Shape
+		}),
+	)
+	r.UseGuard(func(context.Context) (context.Context, error) { return context.Background(), nil })
+	trpcgo.MustVoidSubscribe(r, "events", func(context.Context) (<-chan string, error) {
+		return make(chan string), nil
+	}, trpcgo.WithMeta("fixture"))
+	r.TrackSSEConnection(1) // the one connection allowed is taken
+	defer r.TrackSSEConnection(-1)
+
+	rec := httptest.NewRecorder()
+	trpc.NewHandler(r, "/trpc").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/events", nil))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429: %s", rec.Code, rec.Body)
+	}
+	if seen.Path != "events" || seen.Type != trpcgo.ProcedureSubscription || seen.Meta != "fixture" {
+		t.Errorf("formatter metadata = %+v, want the events subscription", seen)
+	}
+}
+
 // A subscription holds its connection slot from before its resolver runs, so
 // a request over the limit never reaches the resolver, and one whose resolver
 // is slow to return its channel still counts.

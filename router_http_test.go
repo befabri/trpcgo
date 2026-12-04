@@ -768,59 +768,122 @@ func TestRouterMergeMethod(t *testing.T) {
 	}
 }
 
-func TestHandlerSnapshotIsolation(t *testing.T) {
-	router := trpcgo.NewRouter(trpcgo.WithMethodOverride(true))
+// A handler serves its router as it is at each request. A handler that kept
+// the router it was created with would serve calls without a guard added
+// later, while Call and RawCall ran it.
+func TestHandlerFollowsItsRouter(t *testing.T) {
+	router := trpcgo.NewRouter()
+	trpcgo.MustVoidQuery(router, "before", func(ctx context.Context) (string, error) { return "ok", nil })
+	server := newTestServer(t, trpc.NewHandler(router, "/trpc"))
+	status := func(path string) int {
+		resp := mustGet(t, server, path)
+		defer func() { _ = resp.Body.Close() }()
+		return resp.StatusCode
+	}
+	if code := status("/trpc/before"); code != http.StatusOK {
+		t.Fatalf("before: status = %d, want 200", code)
+	}
+	if code := status("/trpc/after"); code != http.StatusNotFound {
+		t.Fatalf("after, not registered yet: status = %d, want 404", code)
+	}
 
-	trpcgo.VoidQuery(router, "before", func(ctx context.Context) (string, error) {
-		return "ok", nil
+	trpcgo.MustVoidQuery(router, "after", func(ctx context.Context) (string, error) { return "ok", nil })
+	if code := status("/trpc/after"); code != http.StatusOK {
+		t.Fatalf("after, registered once the handler existed: status = %d, want 200", code)
+	}
+
+	merged := trpcgo.NewRouter()
+	trpcgo.MustVoidQuery(merged, "merged", func(ctx context.Context) (string, error) { return "ok", nil })
+	if err := router.Merge(merged); err != nil {
+		t.Fatal(err)
+	}
+	if code := status("/trpc/merged"); code != http.StatusOK {
+		t.Fatalf("merged once the handler existed: status = %d, want 200", code)
+	}
+
+	router.UseGuard(func(context.Context) (context.Context, error) {
+		return nil, trpcgo.NewError(trpcgo.CodeUnauthorized, "login required")
+	})
+	for _, path := range []string{"/trpc/before", "/trpc/after", "/trpc/merged"} {
+		if code := status(path); code != http.StatusUnauthorized {
+			t.Errorf("%s after a guard was added: status = %d, want 401", path, code)
+		}
+	}
+	if _, err := trpcgo.Call[any, string](router, t.Context(), "before", nil); err == nil {
+		t.Error("Call skipped the guard")
+	}
+}
+
+// A request reads its router once. A subscription registered while the
+// request is on its way was unknown to the checks that refuse a foreign
+// origin and a batched subscription, so the request must not reach it either.
+func TestHandlerServesOneRouterPerRequest(t *testing.T) {
+	// The context creator runs between those checks and the call, which is
+	// where another goroutine's registration could land.
+	newRouter := func() (*trpcgo.Router, *atomic.Int32) {
+		var router *trpcgo.Router
+		var once sync.Once
+		started := new(atomic.Int32)
+		router = trpcgo.NewRouter(trpcgo.WithBatching(true), trpcgo.WithContextCreator(func(ctx context.Context, _ *http.Request) context.Context {
+			once.Do(func() {
+				trpcgo.MustVoidSubscribe(router, "late", func(context.Context) (<-chan string, error) {
+					started.Add(1)
+					ch := make(chan string, 1)
+					ch <- "secret"
+					close(ch)
+					return ch, nil
+				})
+			})
+			return ctx
+		}))
+		trpcgo.MustVoidQuery(router, "ping", func(context.Context) (string, error) { return "pong", nil })
+		return router, started
+	}
+	serve := func(h http.Handler, target string, header http.Header) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		for name, values := range header {
+			req.Header[name] = values
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("origin check", func(t *testing.T) {
+		router, started := newRouter()
+		h := trpc.NewHandler(router, "/trpc", trpc.WithSubscriptionOriginCheck(true))
+		foreign := http.Header{"Origin": {"https://evil.example"}, "Cookie": {"session=1"}}
+		if rec := serve(h, "/trpc/late", foreign); rec.Code != http.StatusNotFound {
+			t.Errorf("request during which the subscription was registered: status = %d, want 404: %s", rec.Code, rec.Body)
+		}
+		if rec := serve(h, "/trpc/late", foreign); rec.Code != http.StatusForbidden {
+			t.Errorf("next request: status = %d, want 403: %s", rec.Code, rec.Body)
+		}
+		if n := started.Load(); n != 0 {
+			t.Errorf("subscription ran %d times for an origin the handler refuses", n)
+		}
 	})
 
-	handler := trpc.NewHandler(router, "/trpc")
-	server := newTestServer(t, handler)
-
-	// Register a new procedure AFTER Handler() was called.
-	trpcgo.VoidQuery(router, "after", func(ctx context.Context) (string, error) {
-		return "should not be reachable", nil
-	})
-
-	// "before" should still work via the HTTP handler.
-	resp := mustGet(t, server, "/trpc/before")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("before: status = %d, want 200", resp.StatusCode)
+	for _, accept := range []string{"", "application/jsonl"} {
+		t.Run("batch "+accept, func(t *testing.T) {
+			router, started := newRouter()
+			h := trpc.NewHandler(router, "/trpc")
+			header := http.Header{}
+			if accept != "" {
+				header.Set("trpc-accept", accept)
+			}
+			rec := serve(h, "/trpc/late,ping?batch=1", header)
+			if body := rec.Body.String(); !strings.Contains(body, `"NOT_FOUND"`) || !strings.Contains(body, `"pong"`) {
+				t.Errorf("request during which the subscription was registered: status = %d, body = %s, want NOT_FOUND and pong", rec.Code, body)
+			}
+			if rec := serve(h, "/trpc/late,ping?batch=1", header); rec.Code != http.StatusBadRequest {
+				t.Errorf("next request: status = %d, want 400: %s", rec.Code, rec.Body)
+			}
+			if n := started.Load(); n != 0 {
+				t.Errorf("subscription ran %d times inside a batch", n)
+			}
+		})
 	}
-	_ = resp.Body.Close()
-
-	// "after" should NOT be reachable via the HTTP handler (snapshot isolation).
-	resp = mustGet(t, server, "/trpc/after")
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("after: status = %d, want 404", resp.StatusCode)
-	}
-	_ = resp.Body.Close()
-
-	// But "after" should still be reachable via Call on the router directly.
-	result, err := trpcgo.Call[any, string](router, t.Context(), "after", nil)
-	if err != nil {
-		t.Fatalf("Call(after): %v", err)
-	}
-	if result != "should not be reachable" {
-		t.Errorf("Call(after) = %q, want %q", result, "should not be reachable")
-	}
-
-	// A second Handler() call sees the new procedure.
-	handler2 := trpc.NewHandler(router, "/trpc")
-	server2 := newTestServer(t, handler2)
-	resp = mustGet(t, server2, "/trpc/after")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("handler2 after: status = %d, want 200", resp.StatusCode)
-	}
-	_ = resp.Body.Close()
-
-	// Original handler still doesn't see it.
-	resp = mustGet(t, server, "/trpc/after")
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("handler1 after (re-check): status = %d, want 404", resp.StatusCode)
-	}
-	_ = resp.Body.Close()
 }
 
 func TestWithOutputParserCodegenReflectionUsesUnknown(t *testing.T) {

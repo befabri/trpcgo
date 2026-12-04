@@ -201,7 +201,7 @@ type StreamInput struct {
 
 ## Register Before Serving
 
-Because `trpc.NewHandler` snapshots procedures, construct the handler after all routes and middleware are registered. Creating the handler too early can accidentally leave procedures unserved.
+Register every procedure, guard, and middleware before the server starts accepting requests. A handler serves its router as it is at each request, so a request that arrives during setup would meet procedures whose guards are not all in place yet.
 
 ## Generate In CI
 

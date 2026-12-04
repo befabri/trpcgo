@@ -141,17 +141,18 @@ If a result cannot be encoded as JSON, that call receives a complete `INTERNAL_S
 
 Headers are sent before the procedures run, so cookies and response headers set by those procedures are not included. Use regular JSON requests for calls that need to set cookies. See [Response Metadata](/response-metadata/#when-metadata-is-sent).
 
-## Handler Snapshot
+## Handler And Router
 
-`trpc.NewHandler` builds a procedure map, with its guards and middleware, when the handler is created. Register or merge procedures and add global guards and middleware before mounting the handler:
+A handler serves its router as it is at each request. A procedure, guard, or middleware added after `trpc.NewHandler` applies to the calls that follow:
 
 ```go
-trpcgo.MustQuery(router, "user.get", getUser)
-
 handler := trpc.NewHandler(router, "/trpc")
 
-// This registration is not visible to handler.
+// handler serves this procedure and runs this guard from now on.
 trpcgo.MustQuery(router, "user.late", lateHandler)
+router.UseGuard(requireUser)
 ```
 
-If you need dynamic routing, construct a new handler after updating registrations.
+Set the router up before the server starts, so no request meets it half configured.
+
+A handler serves every procedure of its router. Register a procedure meant only for server-side `Call` on a router that has no handler.

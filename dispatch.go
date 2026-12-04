@@ -82,8 +82,10 @@ func (pm *ProcedureMap) Len() int {
 }
 
 // BuildProcedureMap creates a frozen snapshot of all registered procedures
-// with pre-computed middleware chains. Protocol handler packages call this
-// once during handler construction.
+// with their guards and pre-computed middleware chains. The router keeps the
+// snapshot until a registration, guard or middleware changes it, so a
+// protocol handler that calls this for each request serves the router as it
+// is at the time, at the cost of a lock.
 //
 // The snapshot is independent of the Router — subsequent registrations or
 // middleware additions do not affect it.

@@ -242,7 +242,7 @@ func TestTrackSSEConnectionRejectsWhenLimitAlreadyReached(t *testing.T) {
 	defer r.TrackSSEConnection(-1)
 
 	rec := httptest.NewRecorder()
-	tracked, ok := h.trackSSEConnection(rec, t.Context(), "events")
+	tracked, ok := h.trackSSEConnection(rec, t.Context(), parsedRequest{path: "events"})
 	if tracked || ok {
 		t.Fatalf("trackSSEConnection = (%v, %v), want rejected", tracked, ok)
 	}
@@ -258,7 +258,7 @@ func TestTrackSSEConnectionUnlimitedDoesNotTrack(t *testing.T) {
 	r := trpcgo.NewRouter()
 	h := NewHandler(r, "/trpc")
 
-	tracked, ok := h.trackSSEConnection(httptest.NewRecorder(), t.Context(), "events")
+	tracked, ok := h.trackSSEConnection(httptest.NewRecorder(), t.Context(), parsedRequest{path: "events"})
 	if !ok || tracked {
 		t.Fatalf("trackSSEConnection = (%v, %v), want untracked success", tracked, ok)
 	}
@@ -271,7 +271,7 @@ func TestTrackSSEConnectionAllowsAtLimit(t *testing.T) {
 	r := trpcgo.NewRouter(trpcgo.WithSSEMaxConnections(1))
 	h := NewHandler(r, "/trpc")
 
-	tracked, ok := h.trackSSEConnection(httptest.NewRecorder(), t.Context(), "events")
+	tracked, ok := h.trackSSEConnection(httptest.NewRecorder(), t.Context(), parsedRequest{path: "events"})
 	if !tracked || !ok {
 		t.Fatalf("trackSSEConnection = (%v, %v), want tracked success", tracked, ok)
 	}
@@ -379,7 +379,8 @@ func TestLateErrorFormatterProcedureMeta(t *testing.T) {
 			}))
 			trpcgo.MustVoidQuery(r, "value", func(context.Context) (any, error) { return func() {}, nil }, trpcgo.WithMeta("fixture"))
 			h := NewHandler(r, "/trpc")
-			call := parsedRequest{path: "value"}
+			proc, _ := r.BuildProcedureMap().Lookup("value")
+			call := parsedRequest{path: "value", proc: proc}
 			if transport == "sse" {
 				h.writeFormattedStreamError(context.Background(), httptest.NewRecorder(), trpcgo.NewError(trpcgo.CodeForbidden, "denied"), call)
 			} else {

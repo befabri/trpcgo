@@ -748,10 +748,10 @@ func TestAdmitRunsGuardsOnce(t *testing.T) {
 	}
 }
 
-// A handler keeps the guards its router had when it was created, as it keeps
-// the middleware. A merged procedure keeps the global guards of the router
-// it came from, which a merge must not drop.
-func TestGuardSnapshotAndMerge(t *testing.T) {
+// A merged procedure keeps the global guards of the router it came from,
+// which a merge must not drop, and a guard added to the merging router later
+// guards it too.
+func TestGuardsOfMergedProcedures(t *testing.T) {
 	reject := func(context.Context) (context.Context, error) {
 		return nil, trpcgo.NewError(trpcgo.CodeForbidden, "no")
 	}
@@ -777,7 +777,6 @@ func TestGuardSnapshotAndMerge(t *testing.T) {
 	// Guards a source gets after the merge stay with it.
 	public.UseGuard(reject)
 	h := trpc.NewHandler(r, "/trpc")
-	r.UseGuard(reject)
 
 	serve := func(path string) int {
 		rec := httptest.NewRecorder()
@@ -785,7 +784,7 @@ func TestGuardSnapshotAndMerge(t *testing.T) {
 		return rec.Code
 	}
 	if code := serve("open"); code != http.StatusOK {
-		t.Fatalf("open: status = %d, want 200 from the handler's snapshot", code)
+		t.Fatalf("open: status = %d, want 200", code)
 	}
 	if want := []string{"destination", "source", "own"}; !slices.Equal(order, want) {
 		t.Fatalf("guards ran as %v, want %v", order, want)
@@ -796,8 +795,12 @@ func TestGuardSnapshotAndMerge(t *testing.T) {
 	if code := serve("admin.ban"); code != http.StatusForbidden {
 		t.Fatalf("admin.ban: status = %d, want 403 from the global guard of the router it was merged from", code)
 	}
+	r.UseGuard(reject)
+	if code := serve("open"); code != http.StatusForbidden {
+		t.Fatalf("open: status = %d, want 403 from a guard added after the handler was created", code)
+	}
 	if _, err := r.RawCall(t.Context(), "open", nil); err == nil {
-		t.Fatal("RawCall skipped a guard added after the handler was built")
+		t.Fatal("RawCall skipped a guard added after the handler was created")
 	}
 
 	merged, err := trpcgo.MergeRouters(admin)

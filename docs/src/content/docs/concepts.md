@@ -20,7 +20,7 @@ router := trpcgo.NewRouter(
 defer router.Close()
 ```
 
-Register all procedures and middleware before constructing the HTTP handler. `trpc.NewHandler(router, "/trpc")` snapshots the current procedure map, so later registrations do not affect that handler.
+`trpc.NewHandler(router, "/trpc")` serves the router as it is at each request. Register all procedures, guards, and middleware before the server starts, so no request meets a router that is half set up.
 
 ## Procedures
 

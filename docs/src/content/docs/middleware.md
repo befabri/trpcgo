@@ -31,7 +31,7 @@ trpcgo.MustMutation(router, "user.update", updateUser,
 )
 ```
 
-The returned context carries on to later guards, middleware, and the handler; return `ctx` to keep it as it is. Global guards run first, then per-procedure guards in the order you pass them. A procedure [merged](/router-options/#router-merging) from another router keeps that router's global guards, which run after the merging router's own. Add global guards before creating the HTTP handler, as with middleware. A guard sees the procedure through `GetProcedureMeta(ctx)` but not its input, so keep checks that need the input, such as access to the record it names, in middleware.
+The returned context carries on to later guards, middleware, and the handler; return `ctx` to keep it as it is. Global guards run first, then per-procedure guards in the order you pass them. A procedure [merged](/router-options/#router-merging) from another router keeps that router's global guards, which run after the merging router's own. Add global guards before the server starts, as with middleware. A guard sees the procedure through `GetProcedureMeta(ctx)` but not its input, so keep checks that need the input, such as access to the record it names, in middleware.
 
 ## Middleware
 
@@ -45,7 +45,7 @@ type Middleware func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc
 
 ### Global Middleware
 
-Global middleware applies to every procedure on a router. Add it before creating the HTTP handler, which captures the current middleware chain.
+Global middleware applies to every procedure on a router. Add it before the server starts.
 
 ```go
 router.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
@@ -83,7 +83,7 @@ user, err := trpcgo.Call[CreateUserInput, User](router, ctx, "user.create", inpu
 result, err := router.RawCall(ctx, "user.create", json.RawMessage(`{"name":"Alice"}`))
 ```
 
-Both support queries and mutations; to use a subscription from Go, call its handler directly. `Call` and `RawCall` run the same guards and middleware as HTTP calls. They use the current router configuration; an HTTP handler keeps the configuration from when it was created. See [Handler Snapshot](/http-protocol/#handler-snapshot).
+Both support queries and mutations; to use a subscription from Go, call its handler directly. `Call` and `RawCall` run the same guards and middleware as HTTP calls, in the router's configuration at the time of the call.
 
 ## Procedure Metadata
 

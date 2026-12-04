@@ -25,7 +25,6 @@ import (
 // wire protocol. Create one via [NewHandler].
 type Handler struct {
 	router     *trpcgo.Router
-	procedures *trpcgo.ProcedureMap
 	basePath   string
 	opts       handlerOptions
 	noDeadline sync.Once // reports a ResponseWriter without write deadlines
@@ -35,17 +34,23 @@ type Handler struct {
 // NewHandler creates a tRPC HTTP handler from a trpcgo Router.
 // basePath is the URL prefix stripped before procedure lookup
 // (e.g., "/trpc" means /trpc/user.getById → procedure "user.getById").
+//
+// The handler serves the router as it is when each request arrives: a
+// procedure, guard or middleware added to the router later applies to the
+// requests that follow.
 func NewHandler(r *trpcgo.Router, basePath string, opts ...HandlerOption) *Handler {
 	r.StartDevWatcher()
 	handlerOpts := defaultHandlerOptions()
 	for _, opt := range opts {
 		opt(&handlerOpts)
 	}
+	// Building the procedures now runs the router's middleware constructors
+	// before the first request instead of during it.
+	r.BuildProcedureMap()
 	return &Handler{
-		router:     r,
-		procedures: r.BuildProcedureMap(),
-		basePath:   basePath,
-		opts:       handlerOpts,
+		router:   r,
+		basePath: basePath,
+		opts:     handlerOpts,
 	}
 }
 
@@ -71,12 +76,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The router's procedures are read once, here. The router keeps the map
+	// until it changes, so a guard or a procedure added after the handler was
+	// created is served like the rest, and a request never sees two routers.
+	procedures := h.router.BuildProcedureMap()
 	isBatch := isBatchRequest(r)
-	if h.rejectInvalidBatch(w, r, isBatch) {
+	if h.rejectInvalidBatch(w, r, isBatch, procedures) {
 		return
 	}
 
-	calls, err := h.parseCalls(r, isBatch)
+	calls, err := h.parseCalls(r, isBatch, procedures)
 	if err != nil {
 		h.writeParseError(w, err)
 		return
@@ -88,11 +97,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.requestContext(r)
 	defer cancel()
 	ctx = trpcgo.WithResponseMetadata(ctx)
-	if !isBatch {
-		if proc, ok := h.procedures.Lookup(calls[0].path); ok && proc.Type() == trpcgo.ProcedureSubscription {
-			h.serveSubscription(ctx, w, r, calls[0])
-			return
-		}
+	if !isBatch && calls[0].isSubscription() {
+		h.serveSubscription(ctx, w, r, calls[0])
+		return
 	}
 
 	if isBatch && r.Header.Get("trpc-accept") == "application/jsonl" {
@@ -117,7 +124,8 @@ func (h *Handler) serveSubscription(ctx context.Context, w http.ResponseWriter, 
 		h.writeErrorResponse(w, trpcgo.NewError(trpcgo.CodeInternalServerError, "streaming not supported"), "", ctx, "")
 		return
 	}
-	proc, ctx, call, err := h.startCall(ctx, r, call)
+	proc := call.proc
+	ctx, err := h.startCall(ctx, r, call)
 	if err == nil {
 		var admitted context.Context
 		if admitted, err = h.router.Admit(ctx, proc); err == nil {
@@ -133,7 +141,7 @@ func (h *Handler) serveSubscription(ctx context.Context, w http.ResponseWriter, 
 		return
 	}
 
-	tracked, ok := h.trackSSEConnection(w, ctx, call.path)
+	tracked, ok := h.trackSSEConnection(w, ctx, call)
 	if !ok {
 		return
 	}
@@ -266,7 +274,7 @@ func (h *Handler) rejectAmbiguousRequest(w http.ResponseWriter, r *http.Request)
 	return false
 }
 
-func (h *Handler) rejectInvalidBatch(w http.ResponseWriter, r *http.Request, isBatch bool) bool {
+func (h *Handler) rejectInvalidBatch(w http.ResponseWriter, r *http.Request, isBatch bool, procedures *trpcgo.ProcedureMap) bool {
 	if !isBatch {
 		return false
 	}
@@ -279,24 +287,30 @@ func (h *Handler) rejectInvalidBatch(w http.ResponseWriter, r *http.Request, isB
 		h.writeErrorResponse(w, trpcgo.NewError(trpcgo.CodeBadRequest, fmt.Sprintf("batch size %d exceeds limit of %d", len(paths), max)), "", nil, "")
 		return true
 	}
-	if h.hasBatchSubscription(paths) {
+	if hasBatchSubscription(procedures, paths) {
 		h.writeErrorResponse(w, trpcgo.NewError(trpcgo.CodeBadRequest, "subscriptions cannot be batched"), "", nil, "")
 		return true
 	}
 	return false
 }
 
-func (h *Handler) hasBatchSubscription(paths []string) bool {
+func hasBatchSubscription(procedures *trpcgo.ProcedureMap, paths []string) bool {
 	for _, path := range paths {
-		if proc, ok := h.procedures.Lookup(path); ok && proc.Type() == trpcgo.ProcedureSubscription {
+		if proc, ok := procedures.Lookup(path); ok && proc.Type() == trpcgo.ProcedureSubscription {
 			return true
 		}
 	}
 	return false
 }
 
-func (h *Handler) parseCalls(r *http.Request, isBatch bool) ([]parsedRequest, error) {
-	return parseRequest(r, h.basePath, isBatch, h.router.MaxBodySize(), h.router.StrictInput())
+// parseCalls returns the calls of r, each with the procedure it names in
+// procedures.
+func (h *Handler) parseCalls(r *http.Request, isBatch bool, procedures *trpcgo.ProcedureMap) ([]parsedRequest, error) {
+	calls, err := parseRequest(r, h.basePath, isBatch, h.router.MaxBodySize(), h.router.StrictInput())
+	for i := range calls {
+		calls[i].proc, _ = procedures.Lookup(calls[i].path)
+	}
+	return calls, err
 }
 
 func (h *Handler) writeParseError(w http.ResponseWriter, err error) {
@@ -368,38 +382,29 @@ func (h *Handler) writeBatchResults(ctx context.Context, w http.ResponseWriter, 
 }
 
 func (h *Handler) executeCall(ctx context.Context, r *http.Request, call parsedRequest) (any, int) {
-	proc, ctx, call, err := h.startCall(ctx, r, call)
+	ctx, err := h.startCall(ctx, r, call)
 	if err != nil {
-		var typ trpcgo.ProcedureType
-		if proc != nil {
-			typ = proc.Type()
-		}
-		return h.failCall(ctx, err, call, typ)
+		return h.failCall(ctx, err, call, call.procedureType())
 	}
-	result, err := h.router.ExecuteEntry(ctx, proc, call.input)
+	result, err := h.router.ExecuteEntry(ctx, call.proc, call.input)
 	if err != nil {
-		return h.failCall(ctx, err, call, proc.Type())
+		return h.failCall(ctx, err, call, call.procedureType())
 	}
 	return trpcgo.NewResultEnvelope(result), http.StatusOK
 }
 
-// startCall finds the procedure call names and checks that the request's
-// method may call it. It returns ctx carrying the procedure's metadata, and
-// the procedure even when the method is refused.
-func (h *Handler) startCall(ctx context.Context, r *http.Request, call parsedRequest) (*trpcgo.ProcedureEntry, context.Context, parsedRequest, error) {
-	proc, ok := h.procedures.Lookup(call.path)
-	if !ok {
-		return nil, ctx, call, trpcgo.NewError(trpcgo.CodeNotFound, "procedure not found")
+// startCall checks that call names a procedure and that the request's method
+// may call it. It returns ctx carrying the procedure's metadata, also when
+// the method is refused.
+func (h *Handler) startCall(ctx context.Context, r *http.Request, call parsedRequest) (context.Context, error) {
+	if call.proc == nil {
+		return ctx, trpcgo.NewError(trpcgo.CodeNotFound, "procedure not found")
 	}
-	ctx = trpcgo.WithProcedureMeta(ctx, trpcgo.ProcedureMeta{
-		Path: call.path,
-		Type: proc.Type(),
-		Meta: proc.Meta(),
-	})
-	if err := validateMethod(r.Method, proc.Type(), h.router.AllowMethodOverride()); err != nil {
-		return proc, ctx, call, err
+	ctx = procedureContext(ctx, call)
+	if err := validateMethod(r.Method, call.proc.Type(), h.router.AllowMethodOverride()); err != nil {
+		return ctx, err
 	}
-	return proc, ctx, call, nil
+	return ctx, nil
 }
 
 // failCall reports err, which ended call, to the error callback and returns
@@ -417,23 +422,24 @@ func (h *Handler) failCall(ctx context.Context, err error, call parsedRequest, t
 	if !ok {
 		trpcErr = trpcgo.NewError(trpcgo.CodeInternalServerError, "internal server error")
 	}
-	return h.fmtError(trpcErr, call.path, call.input, ctx, typ), trpcgo.HTTPStatusFromCode(trpcErr.Code)
+	return h.fmtError(trpcErr, call, ctx, typ), trpcgo.HTTPStatusFromCode(trpcErr.Code)
 }
 
-// fmtError formats an error using the router's error formatter.
-func (h *Handler) fmtError(err *trpcgo.Error, path string, input json.RawMessage, ctx context.Context, typ trpcgo.ProcedureType) any {
-	ctx = h.procedureContext(ctx, path)
-	return h.router.FormatError(err, path, input, ctx, typ)
+// fmtError formats an error of call using the router's error formatter.
+func (h *Handler) fmtError(err *trpcgo.Error, call parsedRequest, ctx context.Context, typ trpcgo.ProcedureType) any {
+	return h.router.FormatError(err, call.path, call.input, procedureContext(ctx, call), typ)
 }
 
-func (h *Handler) procedureContext(ctx context.Context, path string) context.Context {
-	if proc, ok := h.procedures.Lookup(path); ok {
-		if meta, present := trpcgo.GetProcedureMeta(ctx); present && meta.Path == path {
-			return ctx
-		}
-		return trpcgo.WithProcedureMeta(ctx, trpcgo.ProcedureMeta{Path: path, Type: proc.Type(), Meta: proc.Meta()})
+// procedureContext returns ctx carrying the metadata of the procedure call
+// names, if it names one.
+func procedureContext(ctx context.Context, call parsedRequest) context.Context {
+	if call.proc == nil {
+		return ctx
 	}
-	return ctx
+	if meta, present := trpcgo.GetProcedureMeta(ctx); present && meta.Path == call.path {
+		return ctx
+	}
+	return trpcgo.WithProcedureMeta(ctx, trpcgo.ProcedureMeta{Path: call.path, Type: call.proc.Type(), Meta: call.proc.Meta()})
 }
 
 func validateMethod(method string, typ trpcgo.ProcedureType, allowOverride bool) *trpcgo.Error {
@@ -609,7 +615,7 @@ func (s *streamWriter) flush() error {
 	return s.err
 }
 
-func (h *Handler) trackSSEConnection(w http.ResponseWriter, ctx context.Context, path string) (tracked bool, ok bool) {
+func (h *Handler) trackSSEConnection(w http.ResponseWriter, ctx context.Context, call parsedRequest) (tracked bool, ok bool) {
 	max := h.router.MaxSSEConnections()
 	if max <= 0 {
 		return false, true
@@ -619,7 +625,9 @@ func (h *Handler) trackSSEConnection(w http.ResponseWriter, ctx context.Context,
 		return true, true
 	}
 	h.router.TrackSSEConnection(-1)
-	h.writeErrorResponse(w, trpcgo.NewError(trpcgo.CodeTooManyRequests, "too many concurrent subscriptions"), path, ctx, trpcgo.ProcedureSubscription)
+	// A guard may have returned a context of its own, without the
+	// procedure's metadata.
+	h.writeErrorResponse(w, trpcgo.NewError(trpcgo.CodeTooManyRequests, "too many concurrent subscriptions"), call.path, procedureContext(ctx, call), trpcgo.ProcedureSubscription)
 	return false, false
 }
 
@@ -680,7 +688,7 @@ func (h *Handler) writeStreamError(ctx context.Context, w http.ResponseWriter, e
 }
 
 func (h *Handler) writeFormattedStreamError(ctx context.Context, w http.ResponseWriter, err *trpcgo.Error, call parsedRequest) {
-	formatted := h.fmtError(err, call.path, call.input, ctx, trpcgo.ProcedureSubscription)
+	formatted := h.fmtError(err, call, ctx, trpcgo.ProcedureSubscription)
 	// Only ErrorEnvelope is unwrapped; a custom value with an "error"
 	// property is sent as-is.
 	switch envelope := formatted.(type) {
@@ -771,16 +779,12 @@ func (h *Handler) marshalJSONLResult(ctx context.Context, index int, response an
 	if err == nil {
 		return data
 	}
-	ctx = h.procedureContext(ctx, call.path)
+	ctx = procedureContext(ctx, call)
 	serializationErr := trpcgo.WrapError(trpcgo.CodeInternalServerError, "internal server error", err)
 	if cb := h.router.ErrorCallback(); cb != nil {
 		cb(ctx, serializationErr, call.path)
 	}
-	var typ trpcgo.ProcedureType
-	if proc, ok := h.procedures.Lookup(call.path); ok {
-		typ = proc.Type()
-	}
-	data, err = marshal(h.fmtError(serializationErr, call.path, call.input, ctx, typ))
+	data, err = marshal(h.fmtError(serializationErr, call, ctx, call.procedureType()))
 	if err != nil {
 		// DefaultErrorEnvelope holds only strings and integers, so bypassing
 		// the formatter guarantees this marshal succeeds.
@@ -793,7 +797,7 @@ func (h *Handler) writeErrorResponse(w http.ResponseWriter, err *trpcgo.Error, p
 	w.Header().Set("Content-Type", "application/json")
 	var formatted any
 	if ctx != nil {
-		formatted = h.fmtError(err, path, nil, ctx, typ)
+		formatted = h.router.FormatError(err, path, nil, ctx, typ)
 	} else {
 		formatted = trpcgo.DefaultErrorEnvelope(err, path, h.router.IsDev())
 	}
