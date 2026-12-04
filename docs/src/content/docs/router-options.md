@@ -91,7 +91,7 @@ router := trpcgo.NewRouter(
 )
 ```
 
-`validate.Struct` returns an error for anything but a struct, so wrap it with `StructValidator`. The wrapper finds every struct in the input, through pointers, slices, arrays, and map values, and validates each one. Errors from several elements are joined, each prefixed with its path, such as `[2]`.
+`validate.Struct` returns an error for anything but a struct, so wrap it with `StructValidator`. The wrapper finds every struct in the input, through pointers, slices, arrays, and map values, and validates each one. Errors from several elements are joined, each prefixed with its path, such as `[2]`. Validation stops at the hundredth failing element.
 
 `StructValidator` skips primitive values, `time.Time` values, and nil pointers inside collections. A nil pointer at the root, from a JSON `null` or a missing input, still reaches `validate.Struct`, which rejects it.
 

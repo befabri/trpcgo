@@ -197,6 +197,45 @@ func TestStructValidatorStopsOnCycles(t *testing.T) {
 // 10000 levels, so the walk must use heap in proportion to the input and keep
 // off the goroutine's stack. A path is spelled out only for a struct that
 // fails.
+// A client decides how many elements an input holds. Keeping an error for
+// every one let a body of empty objects hold gigabytes.
+func TestStructValidatorStopsAfterManyErrors(t *testing.T) {
+	invalid := errors.New("invalid")
+	for _, tc := range []struct {
+		failing, valid int
+		calls          int
+		stopped        bool
+	}{
+		{failing: 99, valid: 50, calls: 149},
+		{failing: 100, valid: 0, calls: 100},
+		{failing: 100, valid: 1, calls: 100, stopped: true},
+		{failing: 5000, valid: 0, calls: 100, stopped: true},
+	} {
+		calls := 0
+		validate := trpcgo.StructValidator(func(v any) error {
+			calls++
+			if v.(walkItem).Name == "" {
+				return invalid
+			}
+			return nil
+		})
+		items := make([]walkItem, tc.failing, tc.failing+tc.valid)
+		for range tc.valid {
+			items = append(items, walkItem{Name: "ok"})
+		}
+		err := validate(map[string]any{"items": items})
+		if calls != tc.calls {
+			t.Errorf("%d failing, %d valid: validated %d values, want %d", tc.failing, tc.valid, calls, tc.calls)
+		}
+		if !errors.Is(err, invalid) || !strings.HasPrefix(err.Error(), `["items"][0]: invalid`) {
+			t.Errorf("%d failing: err = %.80v, want the first value's error with its path", tc.failing, err)
+		}
+		if stopped := strings.HasSuffix(err.Error(), "validation stopped after 100 errors"); stopped != tc.stopped {
+			t.Errorf("%d failing, %d valid: stopped = %v, want %v", tc.failing, tc.valid, stopped, tc.stopped)
+		}
+	}
+}
+
 func TestStructValidatorMemoryGrowsWithInputSize(t *testing.T) {
 	nested := func(depth int, leaf string) any {
 		raw := strings.Repeat(`{"k":[`, depth) + leaf + strings.Repeat(`]}`, depth)

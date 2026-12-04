@@ -25,7 +25,8 @@ import (
 // Every other struct is, including one that decodes itself through
 // json.Unmarshaler or encoding.TextUnmarshaler. Errors from several values are
 // joined, each prefixed with its path such as [2] or ["key"], and remain
-// visible to errors.As.
+// visible to errors.As. Validation stops at the hundredth failing value, with
+// a last error that says so.
 func StructValidator(validate func(any) error) func(any) error {
 	return func(input any) error {
 		w := structWalker{validate: validate, visiting: make(map[valueIdentity]bool)}
@@ -33,6 +34,11 @@ func StructValidator(validate func(any) error) func(any) error {
 		return errors.Join(w.errs...)
 	}
 }
+
+// maxStructErrors is how many failing values StructValidator reports. A
+// client decides how many values an input holds, and every error keeps what
+// the validator returned for its value.
+const maxStructErrors = 100
 
 // structWalker walks a value depth first on a stack of its own: recursion
 // would let a client grow the goroutine's stack by megabytes with an input
@@ -96,6 +102,12 @@ func timeLike(t reflect.Type) bool {
 func (w *structWalker) walk(root reflect.Value) {
 	w.visit(root)
 	for len(w.frames) > 0 {
+		if len(w.errs) == maxStructErrors {
+			if slices.ContainsFunc(w.frames, func(f walkFrame) bool { return f.next < f.size }) {
+				w.errs = append(w.errs, fmt.Errorf("validation stopped after %d errors", maxStructErrors))
+			}
+			return
+		}
 		f := &w.frames[len(w.frames)-1]
 		w.path = w.path[:f.base]
 		if f.next == f.size {
@@ -183,15 +195,27 @@ func (w *structWalker) call(v reflect.Value) {
 		return
 	}
 	if len(w.path) > 0 {
-		err = fmt.Errorf("%s: %w", w.pathString(), err)
+		err = &pathError{path: slices.Clone(w.path), err: err}
 	}
 	w.errs = append(w.errs, err)
 }
 
-// pathString spells w.path as indexes and quoted keys, such as ["k"][1].
-func (w *structWalker) pathString() string {
+// pathError is the validation error of the value at path in the input. It
+// spells its text only when asked: a validator's own message is costly to
+// build, and most are never read.
+type pathError struct {
+	path []pathStep
+	err  error
+}
+
+func (e *pathError) Error() string { return e.pathString() + ": " + e.err.Error() }
+
+func (e *pathError) Unwrap() error { return e.err }
+
+// pathString spells e.path as indexes and quoted keys, such as ["k"][1].
+func (e *pathError) pathString() string {
 	var b strings.Builder
-	for _, step := range w.path {
+	for _, step := range e.path {
 		b.WriteByte('[')
 		if step.index < 0 {
 			b.WriteString(strconv.Quote(step.key))
