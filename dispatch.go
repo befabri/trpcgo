@@ -142,7 +142,8 @@ func entryGuards(global, own []Guard) []Guard {
 // ExecuteEntry runs the procedure's guards, decodes raw JSON input, validates
 // it, and runs the procedure's middleware and handler. This is the
 // protocol-agnostic execution path for use by handler packages that
-// implement their own HTTP wire format.
+// implement their own HTTP wire format. It skips the guards once for a
+// context from [Router.Admit], which has run them already.
 //
 // The returned result may be a stream (for subscription procedures).
 // Use [IsStreamResult] to check and [ConsumeStream] to read items.

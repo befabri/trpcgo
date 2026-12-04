@@ -113,7 +113,8 @@ func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, i
 }
 
 // Merge copies all procedures from the source routers into this router.
-// Returns an error if any procedure path already exists.
+// Returns an error if any procedure path already exists, or if strict input
+// in this router cannot serve a procedure, as registration reports it.
 // The operation is atomic: on error, no procedures are added.
 //
 // A copied procedure keeps the global guards its source router has at the

@@ -21,42 +21,50 @@ func effectiveOutputType(handlerOut reflect.Type, cfg procedureConfig) reflect.T
 }
 
 // Query registers a query procedure.
-// Returns an error if path is already registered.
+// Returns an error if path is already registered or the procedure cannot be
+// served: it has a nil guard, its input type decodes through a pointer type
+// that points only to itself, or, under strict input, an input field
+// receives a key tRPC clients add only by case.
 func Query[I any, O any](r *Router, path string, fn func(ctx context.Context, input I) (O, error), opts ...ProcedureOption) error {
 	cfg := collectProcedureConfig(opts)
 	return r.register(path, ProcedureQuery, makeHandler(fn), reflect.TypeFor[I](), reflect.TypeFor[O](), cfg)
 }
 
 // VoidQuery registers a query procedure with no input.
-// Returns an error if path is already registered.
+// Returns an error if path is already registered or the procedure cannot be
+// served, as [Query] does.
 func VoidQuery[O any](r *Router, path string, fn func(ctx context.Context) (O, error), opts ...ProcedureOption) error {
 	cfg := collectProcedureConfig(opts)
 	return r.register(path, ProcedureQuery, makeVoidHandler(fn), nil, reflect.TypeFor[O](), cfg)
 }
 
 // Mutation registers a mutation procedure.
-// Returns an error if path is already registered.
+// Returns an error if path is already registered or the procedure cannot be
+// served, as [Query] does.
 func Mutation[I any, O any](r *Router, path string, fn func(ctx context.Context, input I) (O, error), opts ...ProcedureOption) error {
 	cfg := collectProcedureConfig(opts)
 	return r.register(path, ProcedureMutation, makeHandler(fn), reflect.TypeFor[I](), reflect.TypeFor[O](), cfg)
 }
 
 // VoidMutation registers a mutation procedure with no input.
-// Returns an error if path is already registered.
+// Returns an error if path is already registered or the procedure cannot be
+// served, as [Query] does.
 func VoidMutation[O any](r *Router, path string, fn func(ctx context.Context) (O, error), opts ...ProcedureOption) error {
 	cfg := collectProcedureConfig(opts)
 	return r.register(path, ProcedureMutation, makeVoidHandler(fn), nil, reflect.TypeFor[O](), cfg)
 }
 
 // Subscribe registers a subscription procedure.
-// Returns an error if path is already registered.
+// Returns an error if path is already registered or the procedure cannot be
+// served, as [Query] does.
 func Subscribe[I any, O any](r *Router, path string, fn func(ctx context.Context, input I) (<-chan O, error), opts ...ProcedureOption) error {
 	cfg := collectProcedureConfig(opts)
 	return r.register(path, ProcedureSubscription, makeStreamHandler(fn), reflect.TypeFor[I](), reflect.TypeFor[O](), cfg)
 }
 
 // VoidSubscribe registers a subscription procedure with no input.
-// Returns an error if path is already registered.
+// Returns an error if path is already registered or the procedure cannot be
+// served, as [Query] does.
 func VoidSubscribe[O any](r *Router, path string, fn func(ctx context.Context) (<-chan O, error), opts ...ProcedureOption) error {
 	cfg := collectProcedureConfig(opts)
 	return r.register(path, ProcedureSubscription, makeVoidStreamHandler(fn), nil, reflect.TypeFor[O](), cfg)

@@ -194,10 +194,19 @@ func WithMaxBatchSize(n int) Option {
 // tokens return PARSE_ERROR. This uses json.Decoder's DisallowUnknownFields
 // under the hood and is enabled by default.
 //
-// Keys that tRPC clients add on their own are never rejected: "direction",
-// which infinite queries send to a query whose input declares "cursor", and
-// "lastEventId", which a reconnecting subscription sends. When the input
-// struct does not declare them, they are dropped before decoding.
+// Strict input also rejects, with BAD_REQUEST, what a JSON parser in front
+// of the server may read differently than Go: a key repeated in one object,
+// a key that matches a struct field only by case, a number map key
+// JavaScript would spell differently, input that is not valid UTF-8, and a
+// query string or batch with parts Go would ignore.
+//
+// Keys that tRPC clients add on their own are not rejected as unknown:
+// "direction", which infinite queries send to a query whose input declares
+// "cursor", and "lastEventId", which a reconnecting subscription sends. When
+// the input struct does not declare them, they are dropped before decoding.
+// A field that would receive one of them only by case fails registration.
+// An input type with its own UnmarshalJSON receives them as the client sent
+// them.
 func WithStrictInput(enabled bool) Option {
 	return func(o *routerOptions) {
 		o.strictInput = enabled

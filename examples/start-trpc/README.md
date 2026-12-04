@@ -36,7 +36,7 @@ Saving Go files regenerates `web/gen/trpc.ts`, `web/gen/zod.ts`, and `web/gen/en
 - **Mutations**: create a user, delete a user, and reset the demo using a server-side `Call`
 - **Subscriptions**: live feed via SSE (`EventSource`)
 - **Validation**: Go `validate` tags drive server-side validation and generated Zod schemas for forms
-- **Guards and middleware**: require an `X-Request-ID` header for the reset mutation before its input is read, time requests, and log mutations
+- **Guards and middleware**: require an `X-Request-ID` header for the reset mutation in a guard, time requests, and log mutations
 - **Error handling**: custom error formatter with timestamp
 - **Type safety**: Go types generate TypeScript `AppRouter` for `@trpc/client`
 - **Loaders**: TanStack Router loaders prefetch data with `ensureQueryData`

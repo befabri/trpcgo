@@ -9,7 +9,8 @@ type Middleware func(next HandlerFunc) HandlerFunc
 // so a request that fails authentication never reaches the input's decoder,
 // the validator, or any middleware. It returns the context the call goes on
 // with, such as one carrying the authenticated user, or an error that ends
-// the call. [GetProcedureMeta] tells it which procedure is called.
+// the call. A nil context keeps the one it was given. [GetProcedureMeta]
+// tells it which procedure is called.
 type Guard func(ctx context.Context) (context.Context, error)
 
 // Chain composes multiple middleware into one, applied left-to-right.

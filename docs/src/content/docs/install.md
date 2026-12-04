@@ -80,6 +80,7 @@ npm install zod@^4.6.6
 - Go 1.26.11 or newer.
 - tRPC v11 client packages.
 - Zod 4.6.6 or newer when using `--zod` or `WithZodOutput`; see [Compatibility](/reference/compatibility/#zod).
+- go-playground/validator v10.30.6 or newer when schemas are generated from `validate` tags; see [Compatibility](/reference/compatibility/#validator).
 
 ## Add Your Application Dependencies
 

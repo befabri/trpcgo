@@ -1,9 +1,9 @@
 ---
 title: Response Metadata
-description: Set response headers and cookies from procedures, middleware, and server-side calls.
+description: Set response headers and cookies from procedures, guards, middleware, and server-side calls.
 ---
 
-Handlers and middleware can add response headers or cookies through the request context. The HTTP handler collects these values and writes them to the response.
+Guards, middleware, and handlers can add response headers or cookies through the request context. The HTTP handler collects these values and writes them to the response.
 
 ## Set Headers
 
@@ -39,7 +39,7 @@ Headers and cookies must be collected before the response starts:
 
 | Response type | When to set headers and cookies |
 | --- | --- |
-| Query or mutation | In middleware or the handler. They are included even when the procedure returns an error. |
+| Query or mutation | In a guard, middleware, or the handler. They are included even when the procedure returns an error. |
 | Regular JSON batch | In any procedure in the batch. All calls share one HTTP response, so their metadata is combined. |
 | SSE subscription | Before the subscription handler returns its channel. Changes made while emitting events arrive too late. |
 | JSONL batch stream | Headers and cookies set by procedures are omitted because the response starts before the procedures run. |
