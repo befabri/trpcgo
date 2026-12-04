@@ -11,7 +11,9 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1725,6 +1727,195 @@ func TestHandler_SSEMaxDurationEndsStreamToStalledReader(t *testing.T) {
 // An HTTP/2 write deadline resets the stream once it passes, with or without
 // a write pending, so the stream's deadline must leave its return event time
 // to go out.
+// deadlineListener records the write deadline in force at each write to the
+// connections it accepts.
+type deadlineListener struct {
+	net.Listener
+	log *deadlineLog
+}
+
+func (l deadlineListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &deadlineConn{Conn: conn, log: l.log}, nil
+}
+
+type deadlineLog struct {
+	mu     sync.Mutex
+	writes []deadlineWrite
+}
+
+type deadlineWrite struct {
+	data     string
+	deadline time.Time
+}
+
+func (l *deadlineLog) all() []deadlineWrite {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.writes)
+}
+
+type deadlineConn struct {
+	net.Conn
+	log      *deadlineLog
+	deadline time.Time // guarded by log.mu
+}
+
+func (c *deadlineConn) SetWriteDeadline(t time.Time) error {
+	c.log.mu.Lock()
+	c.deadline = t
+	c.log.mu.Unlock()
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func (c *deadlineConn) SetDeadline(t time.Time) error {
+	c.log.mu.Lock()
+	c.deadline = t
+	c.log.mu.Unlock()
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *deadlineConn) Write(p []byte) (int, error) {
+	c.log.mu.Lock()
+	c.log.writes = append(c.log.writes, deadlineWrite{string(p), c.deadline})
+	c.log.mu.Unlock()
+	return c.Conn.Write(p)
+}
+
+// An HTTP/2 stream's write deadline resets the stream, which itself takes a
+// write to the connection. A client that reads nothing from the connection
+// blocks that write with every other one, so the stream ends only when the
+// connection's own write timeout closes it.
+func TestHandler_SSEStalledHTTP2ConnectionNeedsWriteByteTimeout(t *testing.T) {
+	newServer := func(t *testing.T, opts ...trpcgo.Option) (*trpcgo.Router, *httptest.Server, chan struct{}) {
+		r := trpcgo.NewRouter(append([]trpcgo.Option{
+			trpcgo.WithSSEMaxDuration(100 * time.Millisecond),
+			trpcgo.WithSSEPingInterval(100 * time.Millisecond),
+		}, opts...)...)
+		stopped := make(chan struct{}, 1)
+		payload := strings.Repeat("x", 64<<10)
+		if err := trpcgo.VoidSubscribe(r, "flood", func(ctx context.Context) (<-chan string, error) {
+			ch := make(chan string)
+			go func() {
+				defer func() { stopped <- struct{}{} }()
+				for {
+					select {
+					case ch <- payload:
+					case <-ctx.Done():
+						return
+					}
+				}
+			}()
+			return ch, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewUnstartedServer(trpc.NewHandler(r, "/trpc"))
+		srv.EnableHTTP2 = true
+		return r, srv, stopped
+	}
+
+	t.Run("reported once without one", func(t *testing.T) {
+		var reported atomic.Int32
+		_, srv, _ := newServer(t, trpcgo.WithOnError(func(_ context.Context, err *trpcgo.Error, path string) {
+			if path != "flood" || !strings.Contains(err.Error(), "HTTP2.WriteByteTimeout") {
+				t.Errorf("reported %v for %q", err, path)
+			}
+			reported.Add(1)
+		}))
+		srv.StartTLS()
+		defer srv.Close()
+		for range 2 {
+			resp, err := srv.Client().Get(srv.URL + "/trpc/flood")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.ProtoMajor != 2 {
+				t.Fatalf("protocol = %s, want HTTP/2", resp.Proto)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}
+		if n := reported.Load(); n != 1 {
+			t.Fatalf("reported %d times, want once", n)
+		}
+	})
+
+	t.Run("ends the stream with one", func(t *testing.T) {
+		var reported atomic.Int32
+		r, srv, stopped := newServer(t,
+			trpcgo.WithSSEMaxConnections(1),
+			trpcgo.WithOnError(func(context.Context, *trpcgo.Error, string) { reported.Add(1) }),
+		)
+		srv.Config.HTTP2 = &http.HTTP2Config{WriteByteTimeout: 200 * time.Millisecond}
+		srv.StartTLS()
+		defer srv.Close()
+
+		stall := make(chan struct{})
+		transport := srv.Client().Transport.(*http.Transport).Clone()
+		transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return &stallingConn{Conn: conn, stall: stall, closed: make(chan struct{})}, nil
+		}
+		defer transport.CloseIdleConnections()
+		resp, err := (&http.Client{Transport: transport}).Get(srv.URL + "/trpc/flood")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.ProtoMajor != 2 {
+			t.Fatalf("protocol = %s, want HTTP/2", resp.Proto)
+		}
+		close(stall) // the client reads nothing from its connection from here on
+
+		select {
+		case <-stopped:
+		case <-time.After(5 * time.Second):
+			t.Fatal("resolver still running long after the stream's maximum duration")
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for r.TrackSSEConnection(0) != 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if n := r.TrackSSEConnection(0); n != 0 {
+			t.Fatalf("%d connection slot still held by a client that stopped reading", n)
+		}
+		if n := reported.Load(); n != 0 {
+			t.Fatalf("reported %d errors for a server with a write timeout", n)
+		}
+	})
+}
+
+// stallingConn stops returning data once stall is closed, as a client that
+// stops reading its socket does.
+type stallingConn struct {
+	net.Conn
+	stall  <-chan struct{}
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *stallingConn) Read(p []byte) (int, error) {
+	select {
+	case <-c.stall:
+		<-c.closed
+		return 0, net.ErrClosed
+	default:
+		return c.Conn.Read(p)
+	}
+}
+
+func (c *stallingConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
 func TestHandler_SSEMaxDurationReturnsOverHTTP2(t *testing.T) {
 	r := trpcgo.NewRouter(
 		trpcgo.WithSSEMaxDuration(50*time.Millisecond),
@@ -1802,7 +1993,10 @@ func TestHandler_SSEWriteDeadlineEndsWithStream(t *testing.T) {
 	if err := trpcgo.VoidQuery(r, "ping", func(ctx context.Context) (string, error) { return "pong", nil }); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(trpc.NewHandler(r, "/trpc"))
+	srv := httptest.NewUnstartedServer(trpc.NewHandler(r, "/trpc"))
+	writes := &deadlineLog{}
+	srv.Listener = deadlineListener{srv.Listener, writes}
+	srv.Start()
 	defer srv.Close()
 	get := func(path string) (body string, reused bool) {
 		t.Helper()
@@ -1825,6 +2019,18 @@ func TestHandler_SSEWriteDeadlineEndsWithStream(t *testing.T) {
 
 	if body, _ := get("/trpc/events"); !strings.Contains(body, "event: return\n") {
 		t.Fatalf("SSE body missing return event: %s", body)
+	}
+	// The server writes the end of the response after the handler returns.
+	// Without a deadline, a client that stopped reading would hold the
+	// connection for good.
+	stream := writes.all()
+	if last := stream[len(stream)-1]; !strings.HasSuffix(last.data, "0\r\n\r\n") {
+		t.Fatalf("last write of the stream = %q, want the end of the chunked response", last.data)
+	}
+	for _, w := range stream {
+		if w.deadline.IsZero() {
+			t.Errorf("write %q had no deadline", w.data)
+		}
 	}
 	time.Sleep(500 * time.Millisecond) // past the stream's write deadline
 	body, reused := get("/trpc/ping")

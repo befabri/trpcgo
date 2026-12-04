@@ -106,7 +106,9 @@ func WithSSEPingInterval(d time.Duration) Option {
 // that stops reading cannot hold it open. This write deadline replaces the
 // http.Server WriteTimeout for the stream, and middleware that wraps the
 // ResponseWriter must implement Unwrap() http.ResponseWriter for the stream
-// to set it.
+// to set it. Over HTTP/2 the deadline ends a stream only while its connection
+// can be written to, so the server also needs HTTP2.WriteByteTimeout, which
+// closes a connection whose client reads nothing.
 //
 // Default is 30 minutes. Set to -1 for unlimited. Passing 0 keeps the default.
 func WithSSEMaxDuration(d time.Duration) Option {

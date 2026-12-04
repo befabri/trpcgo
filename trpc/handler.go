@@ -28,6 +28,7 @@ type Handler struct {
 	basePath   string
 	opts       handlerOptions
 	noDeadline sync.Once // reports a ResponseWriter without write deadlines
+	noTimeout  sync.Once // reports an HTTP/2 server without a write timeout
 }
 
 // NewHandler creates a tRPC HTTP handler from a trpcgo Router.
@@ -143,8 +144,7 @@ func (h *Handler) serveSubscription(ctx context.Context, w http.ResponseWriter, 
 	if d := h.router.SSEMaxDuration(); d > 0 {
 		timer := time.AfterFunc(d, func() { cancel(errMaxDuration) })
 		defer timer.Stop()
-		restore := h.limitWrites(ctx, w, r, call.path, time.Now().Add(d))
-		defer restore()
+		h.limitWrites(ctx, w, r, call.path, time.Now().Add(d))
 	}
 
 	result, err := h.router.ExecuteEntry(ctx, proc, call.input)
@@ -166,23 +166,32 @@ func (h *Handler) serveSubscription(ctx context.Context, w http.ResponseWriter, 
 	}
 }
 
-// limitWrites sets the write deadline of a subscription that ends at end and
-// returns a function that hands the connection back to the server's own
-// deadline. A write to a client that stopped reading blocks where the stream
-// cannot see its end, so the deadline ends that write too. It falls one ping
-// interval after the end, leaving the return event time to go out: HTTP/2
-// resets a stream once its deadline passes.
-func (h *Handler) limitWrites(ctx context.Context, w http.ResponseWriter, r *http.Request, path string, end time.Time) (restore func()) {
-	rc := http.NewResponseController(w)
-	if err := rc.SetWriteDeadline(end.Add(h.pingInterval())); err != nil {
+// limitWrites sets the write deadline of a subscription that ends at end. A
+// write to a client that stopped reading blocks where the stream cannot see
+// its end, so the deadline ends that write too. It falls one ping interval
+// after the end, leaving the return event time to go out: HTTP/2 resets a
+// stream once its deadline passes.
+//
+// The deadline stays set when the handler returns. The server writes the end
+// of the response after that, and clears the deadline itself before the
+// connection's next request.
+func (h *Handler) limitWrites(ctx context.Context, w http.ResponseWriter, r *http.Request, path string, end time.Time) {
+	server, _ := r.Context().Value(http.ServerContextKey).(*http.Server)
+	if err := http.NewResponseController(w).SetWriteDeadline(end.Add(h.pingInterval())); err != nil {
 		// Only a writer an http.Server hands out has a connection behind it;
 		// an in-memory one such as httptest.ResponseRecorder has none.
-		if errors.Is(err, http.ErrNotSupported) && r.Context().Value(http.ServerContextKey) != nil {
+		if errors.Is(err, http.ErrNotSupported) && server != nil {
 			h.reportNoDeadline(ctx, w, path)
 		}
-		return func() {}
+		return
 	}
-	return func() { _ = rc.SetWriteDeadline(serverWriteDeadline(r)) }
+	// An HTTP/2 stream's deadline resets the stream, which takes a write to
+	// the connection. While a client reads nothing from the connection, that
+	// write waits with every other one, and only the connection's own write
+	// timeout ends them.
+	if r.ProtoMajor == 2 && server != nil && (server.HTTP2 == nil || server.HTTP2.WriteByteTimeout <= 0) {
+		h.reportNoTimeout(ctx, path)
+	}
 }
 
 // reportNoDeadline reports, once per handler, that w cannot take a write
@@ -193,6 +202,22 @@ func (h *Handler) reportNoDeadline(ctx context.Context, w http.ResponseWriter, p
 	h.noDeadline.Do(func() {
 		err := trpcgo.WrapError(trpcgo.CodeInternalServerError, "subscription write deadline not supported",
 			fmt.Errorf("%T cannot set a write deadline; a ResponseWriter wrapper must implement Unwrap() http.ResponseWriter", w))
+		if cb := h.router.ErrorCallback(); cb != nil {
+			cb(ctx, err, path)
+			return
+		}
+		log.Printf("trpc: %v", err)
+	})
+}
+
+// reportNoTimeout reports, once per handler, that the HTTP/2 server has no
+// WriteByteTimeout, so a client that stops reading its connection holds the
+// connection's streams and their slots past WithSSEMaxDuration. It goes to
+// the error callback, or to the standard logger without one.
+func (h *Handler) reportNoTimeout(ctx context.Context, path string) {
+	h.noTimeout.Do(func() {
+		err := trpcgo.WrapError(trpcgo.CodeInternalServerError, "subscription write timeout not set",
+			errors.New("the HTTP/2 server has no write timeout; set http.Server.HTTP2.WriteByteTimeout"))
 		if cb := h.router.ErrorCallback(); cb != nil {
 			cb(ctx, err, path)
 			return
@@ -576,15 +601,6 @@ func (s *streamWriter) flush() error {
 		s.err = s.rc.Flush()
 	}
 	return s.err
-}
-
-// serverWriteDeadline returns the deadline the WriteTimeout of the server
-// serving r sets for writes from now on, or zero for none.
-func serverWriteDeadline(r *http.Request) time.Time {
-	if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok && srv.WriteTimeout > 0 {
-		return time.Now().Add(srv.WriteTimeout)
-	}
-	return time.Time{}
 }
 
 func (h *Handler) trackSSEConnection(w http.ResponseWriter, ctx context.Context, path string) (tracked bool, ok bool) {

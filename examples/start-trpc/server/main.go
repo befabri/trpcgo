@@ -445,6 +445,7 @@ func main() {
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
+		HTTP2:             &http.HTTP2Config{WriteByteTimeout: 30 * time.Second},
 	}
 	log.Fatal(server.Serve(ln))
 }

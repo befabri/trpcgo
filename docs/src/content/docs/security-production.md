@@ -106,11 +106,14 @@ server := &http.Server{
     ReadTimeout:       30 * time.Second,
     WriteTimeout:      30 * time.Second,
     IdleTimeout:       2 * time.Minute,
+    HTTP2:             &http.HTTP2Config{WriteByteTimeout: 30 * time.Second},
 }
 log.Fatal(server.ListenAndServe())
 ```
 
 Subscriptions set their own write deadline, one ping interval after `WithSSEMaxDuration`, so `WriteTimeout` does not cut them short and a client that stops reading is disconnected by then. Middleware that wraps the `http.ResponseWriter` must implement `Unwrap() http.ResponseWriter` for this. With `WithSSEMaxDuration(-1)`, `WriteTimeout` ends every stream instead.
+
+Set `HTTP2.WriteByteTimeout` when the server speaks HTTP/2, which Go enables with TLS. An HTTP/2 connection carries many streams, and a client that reads nothing from it blocks the write that would end each one, so only this timeout frees them and their connection slots. Without it, the handler reports the problem once through `WithOnError`, or the standard logger.
 
 Build with the latest patch release of your Go version. `net/http` security fixes ship in patch releases, and trpcgo requires at least Go 1.26.11 for that reason.
 
