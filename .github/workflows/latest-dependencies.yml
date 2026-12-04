@@ -4,7 +4,8 @@ name: Latest dependencies
 # the same suites with the newest releases the declared ranges allow, and with
 # the newest go-playground/validator as the Go oracle. An upstream change to
 # Zod, TypeScript or validator then fails here, before a lockfile bump or a
-# user reports it. It never blocks a pull request.
+# user reports it. It also checks the Go release go.mod requires against the
+# newest vulnerability database. It never blocks a pull request.
 on:
   schedule:
     - cron: '0 6 * * 1'
@@ -49,3 +50,37 @@ jobs:
       - name: Test example server and Go validation contracts
         working-directory: examples/start-trpc/server
         run: go test -count=1 ./...
+
+  # go.mod requires a Go release with no known vulnerability trpcgo can reach.
+  # Advisories appear after a release is tagged, so this job checks that Go
+  # release against today's database. When it fails, raise the go directive
+  # to the patch release that fixes the advisory.
+  floor:
+    name: Go floor has no reachable vulnerability
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # govulncheck may come to need a newer Go than go.mod requires, so the
+      # newest Go builds it.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+
+      # govulncheck judges the standard library of the go command it finds,
+      # which is from here on the release go.mod requires.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - run: go version
+
+      - run: govulncheck ./...
+
+      # The example server is its own module, which ./... above skips.
+      - name: Check the example server
+        working-directory: examples/start-trpc/server
+        run: govulncheck ./...
