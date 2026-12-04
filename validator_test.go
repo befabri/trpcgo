@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -189,6 +190,43 @@ func TestStructValidatorStopsOnCycles(t *testing.T) {
 	}
 	if len(calls) != 0 {
 		t.Fatalf("cyclic inputs reached the validator %d times", len(calls))
+	}
+}
+
+// A client controls how deep its input nests, up to encoding/json's limit of
+// 10000 levels, so the walk must use heap in proportion to the input and keep
+// off the goroutine's stack. A path is spelled out only for a struct that
+// fails.
+func TestStructValidatorMemoryGrowsWithInputSize(t *testing.T) {
+	nested := func(depth int, leaf string) any {
+		raw := strings.Repeat(`{"k":[`, depth) + leaf + strings.Repeat(`]}`, depth)
+		var input any
+		if err := json.Unmarshal([]byte(raw), &input); err != nil {
+			t.Fatal(err)
+		}
+		return input
+	}
+	validate := trpcgo.StructValidator(func(any) error { return nil })
+	input := nested(4900, "")
+	// A fresh goroutine's stack grows only as deep as the walk recurses.
+	done := make(chan [2]int64)
+	go func() {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if err := validate(input); err != nil {
+			t.Error(err)
+		}
+		runtime.ReadMemStats(&after)
+		done <- [2]int64{int64(after.TotalAlloc - before.TotalAlloc), int64(after.StackInuse) - int64(before.StackInuse)}
+	}()
+	measured := <-done
+	if allocated, stack := measured[0], measured[1]; allocated > 16<<20 || stack > 1<<20 {
+		t.Fatalf("validating a 4900-level input allocated %d KiB and grew the stack by %d KiB", allocated>>10, stack>>10)
+	}
+
+	err := trpcgo.StructValidator(recordingValidator(new([]any)))(map[string]any{"k": []any{nested(2, "1"), walkItem{}}})
+	if want := `["k"][1]: invalid item <empty>`; err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %s", err, want)
 	}
 }
 
