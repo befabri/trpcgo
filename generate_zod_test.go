@@ -1660,7 +1660,8 @@ func TestZodMinimumVersionIsStatedConsistently(t *testing.T) {
 	m := codegen.ZodMinimumVersion
 	floor := fmt.Sprintf("%d.%d.%d", m[0], m[1], m[2])
 	for file, want := range map[string]string{
-		".github/workflows/ci.yml":                         "zod@" + floor,
+		".github/workflows/ci.yml":                  "zod@" + floor,
+		".github/workflows/latest-dependencies.yml": "zod@" + floor,
 		"README.md":                                        "zod@^" + floor,
 		"docs/src/content/docs/install.md":                 "zod@^" + floor,
 		"docs/src/content/docs/quick-start.md":             "zod@^" + floor,

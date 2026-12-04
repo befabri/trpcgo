@@ -4,8 +4,8 @@ name: Latest dependencies
 # the same suites with the newest releases the declared ranges allow, and with
 # the newest go-playground/validator as the Go oracle. An upstream change to
 # Zod, TypeScript or validator then fails here, before a lockfile bump or a
-# user reports it. It also checks the Go release go.mod requires against the
-# newest vulnerability database. It never blocks a pull request.
+# user reports it. It also checks the oldest Go and Zod releases trpcgo
+# supports against the newest advisories. It never blocks a pull request.
 on:
   schedule:
     - cron: '0 6 * * 1'
@@ -55,7 +55,7 @@ jobs:
   # Advisories appear after a release is tagged, so this job checks that Go
   # release against today's database. When it fails, raise the go directive
   # to the patch release that fixes the advisory.
-  floor:
+  go-floor:
     name: Go floor has no reachable vulnerability
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -84,3 +84,21 @@ jobs:
       - name: Check the example server
         working-directory: examples/start-trpc/server
         run: govulncheck ./...
+
+  # Generated schemas support the Zod release below and newer ones. An
+  # advisory against it means the floor has to move to the release that fixes
+  # it. Zod has no dependencies, so the audit covers Zod alone.
+  zod-floor:
+    name: Zod floor has no advisory
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+
+      - run: |
+          mkdir "$RUNNER_TEMP/zod-floor" && cd "$RUNNER_TEMP/zod-floor"
+          npm init --yes > /dev/null
+          npm install zod@4.6.6
+          npm audit
