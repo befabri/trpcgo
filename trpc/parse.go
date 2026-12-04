@@ -185,51 +185,72 @@ func batchInputs(raw []byte, strict bool) (map[string]json.RawMessage, error) {
 
 // mergeLastEventId sets the lastEventId member of input to the event ID a
 // reconnecting client sends in the Last-Event-Id header or, failing that, in
-// the query, replacing the value of any lastEventId the input has. Every
-// member keeps its place, repeats included, so strict input still rejects a
-// repeated key. input is returned unchanged when it is not a JSON object or
-// null.
-func mergeLastEventId(r *http.Request, input json.RawMessage) json.RawMessage {
+// the query. The ID replaces the value of the last member named exactly
+// lastEventId, or is appended when input has none. Every other member keeps
+// its place, so strict input still rejects a repeated key or one spelled in
+// another case; without strict input, Go's decoder keeps whichever key for
+// the field comes last. input is returned unchanged when it is not a JSON
+// object or null. The input as the client sent it, with the ID in place of
+// the value it replaces, must fit in maxSize unless that is 0.
+func mergeLastEventId(r *http.Request, input json.RawMessage, maxSize int64) (json.RawMessage, error) {
 	lastEventId := r.Header.Get("Last-Event-Id")
 	if lastEventId == "" {
 		query := r.URL.Query()
 		lastEventId = cmp.Or(query.Get("lastEventId"), query.Get("Last-Event-Id"))
 	}
 	if lastEventId == "" {
-		return input
+		return input, nil
 	}
 	var members []gojson.Member
 	if trimmed := bytes.TrimSpace(input); len(input) > 0 && string(trimmed) != "null" {
 		object, rest, ok := gojson.ObjectMembers(trimmed)
 		if !ok || len(rest) > 0 {
-			return input
+			return input, nil
 		}
 		members = object
 	}
+	last := -1
+	for i, m := range members {
+		if m.Name == "lastEventId" {
+			last = i
+		}
+	}
 	id, _ := json.Marshal(lastEventId)
+	if maxSize > 0 {
+		// Re-encoding keys can lengthen them, so the size counts the
+		// client's bytes.
+		size := len(input) + len(id)
+		if last >= 0 {
+			size -= len(members[last].Value)
+		} else {
+			size += len(`,"lastEventId":`)
+		}
+		if int64(size) > maxSize {
+			return nil, trpcgo.NewError(trpcgo.CodePayloadTooLarge, "input too large")
+		}
+	}
 	var out bytes.Buffer
 	out.WriteByte('{')
-	merged := false
 	member := func(key string, value []byte) {
 		if out.Len() > 1 {
 			out.WriteByte(',')
-		}
-		if key == "lastEventId" {
-			value, merged = id, true
 		}
 		name, _ := json.Marshal(key)
 		out.Write(name)
 		out.WriteByte(':')
 		out.Write(value)
 	}
-	for _, m := range members {
+	for i, m := range members {
+		if i == last {
+			m.Value = id
+		}
 		member(m.Name, m.Value)
 	}
-	if !merged {
+	if last < 0 {
 		member("lastEventId", id)
 	}
 	out.WriteByte('}')
-	return out.Bytes()
+	return out.Bytes(), nil
 }
 
 // ambiguousRequest returns an error for a query string net/url cannot parse

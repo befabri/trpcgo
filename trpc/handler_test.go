@@ -1230,6 +1230,59 @@ func TestHandler_LastEventIDMergedOnlyForSubscriptions(t *testing.T) {
 	})
 }
 
+// The header is not part of the body MaxBodySize already bounds, so the
+// input it is merged into is checked again.
+func TestHandler_LastEventIDCountsTowardMaxBodySize(t *testing.T) {
+	type subInput struct {
+		LastEventID string `json:"lastEventId"`
+	}
+	called := false
+	r := trpcgo.NewRouter(trpcgo.WithMaxBodySize(64))
+	if err := trpcgo.Subscribe(r, "events", func(ctx context.Context, input subInput) (<-chan string, error) {
+		called = true
+		ch := make(chan string)
+		close(ch)
+		return ch, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := trpc.NewHandler(r, "/trpc")
+
+	for id, want := range map[string]int{
+		strings.Repeat("x", 40): http.StatusOK,
+		strings.Repeat("x", 60): http.StatusRequestEntityTooLarge,
+	} {
+		called = false
+		req := httptest.NewRequest(http.MethodGet, "/trpc/events?input="+url.QueryEscape(`{"lastEventId":"old"}`), nil)
+		req.Header.Set("Last-Event-Id", id)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want || called != (want == http.StatusOK) {
+			t.Fatalf("%d-byte event ID: status = %d, resolver called = %v, want %d: %s", len(id), rec.Code, called, want, rec.Body.String())
+		}
+	}
+}
+
+// A void subscription never reads its input, so the event ID is not merged
+// into it and does not count toward MaxBodySize.
+func TestHandler_LastEventIDIgnoredForVoidSubscriptions(t *testing.T) {
+	r := trpcgo.NewRouter(trpcgo.WithMaxBodySize(64))
+	if err := trpcgo.VoidSubscribe(r, "events", func(ctx context.Context) (<-chan string, error) {
+		ch := make(chan string)
+		close(ch)
+		return ch, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/trpc/events", nil)
+	req.Header.Set("Last-Event-Id", strings.Repeat("x", 100))
+	rec := httptest.NewRecorder()
+	trpc.NewHandler(r, "/trpc").ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestHandler_SSEUnlimitedMaxDurationWaitsForData(t *testing.T) {
 	r := trpcgo.NewRouter(trpcgo.WithSSEMaxDuration(-1))
 	if err := trpcgo.VoidSubscribe(r, "late", func(ctx context.Context) (<-chan string, error) {

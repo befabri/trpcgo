@@ -565,7 +565,7 @@ func TestMergeLastEventId(t *testing.T) {
 	t.Run("no lastEventId", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
 		input := json.RawMessage(`{"cursor":"abc"}`)
-		got := mergeLastEventId(req, input)
+		got := mustMergeLastEventId(t, req, input)
 		if string(got) != string(input) {
 			t.Errorf("should return input unchanged, got %s", got)
 		}
@@ -574,7 +574,7 @@ func TestMergeLastEventId(t *testing.T) {
 	t.Run("header lastEventId into nil input", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
 		req.Header.Set("Last-Event-Id", "evt-42")
-		got := mergeLastEventId(req, nil)
+		got := mustMergeLastEventId(t, req, nil)
 		var m map[string]string
 		if err := json.Unmarshal(got, &m); err != nil {
 			t.Fatal(err)
@@ -587,7 +587,7 @@ func TestMergeLastEventId(t *testing.T) {
 	t.Run("header lastEventId into null input", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
 		req.Header.Set("Last-Event-Id", "evt-7")
-		got := mergeLastEventId(req, json.RawMessage("null"))
+		got := mustMergeLastEventId(t, req, json.RawMessage("null"))
 		var m map[string]string
 		if err := json.Unmarshal(got, &m); err != nil {
 			t.Fatal(err)
@@ -601,7 +601,7 @@ func TestMergeLastEventId(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
 		req.Header.Set("Last-Event-Id", "evt-99")
 		input := json.RawMessage(`{"cursor":"abc"}`)
-		got := mergeLastEventId(req, input)
+		got := mustMergeLastEventId(t, req, input)
 		var m map[string]json.RawMessage
 		if err := json.Unmarshal(got, &m); err != nil {
 			t.Fatal(err)
@@ -626,7 +626,7 @@ func TestMergeLastEventId(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
 		req.Header.Set("Last-Event-Id", "new")
 		input := json.RawMessage(`{"lastEventId":"old","cursor":"abc"}`)
-		got := mergeLastEventId(req, input)
+		got := mustMergeLastEventId(t, req, input)
 		var m map[string]json.RawMessage
 		if err := json.Unmarshal(got, &m); err != nil {
 			t.Fatal(err)
@@ -648,21 +648,57 @@ func TestMergeLastEventId(t *testing.T) {
 	})
 
 	// The strict input check reads the merged input, so repeated keys and
-	// the members' order and bytes must survive the merge.
+	// the members' order and bytes must survive the merge. The event ID
+	// replaces the last copy, the one Go's decoder keeps.
 	t.Run("members keep their order, bytes and repeats", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
 		req.Header.Set("Last-Event-Id", "new")
 		for input, want := range map[string]string{
 			`{"b":1.50,"a":{"x":1},"b":2}`:                 `{"b":1.50,"a":{"x":1},"b":2,"lastEventId":"new"}`,
 			`{"lastEventId":"old","c":1}`:                  `{"lastEventId":"new","c":1}`,
-			`{"lastEventId":"a","c":1,"lastEventId":"b"}`:  `{"lastEventId":"new","c":1,"lastEventId":"new"}`,
+			`{"lastEventId":"a","c":1,"lastEventId":"b"}`:  `{"lastEventId":"a","c":1,"lastEventId":"new"}`,
 			`{"last\u0045ventId":"old","LastEventId":"x"}`: `{"lastEventId":"new","LastEventId":"x"}`,
 			` null `: `{"lastEventId":"new"}`,
 			`{}`:     `{"lastEventId":"new"}`,
 		} {
-			if got := mergeLastEventId(req, json.RawMessage(input)); string(got) != want {
+			if got := mustMergeLastEventId(t, req, json.RawMessage(input)); string(got) != want {
 				t.Errorf("mergeLastEventId(%s) = %s, want %s", input, got, want)
 			}
+		}
+	})
+
+	// Replacing every copy would multiply the body's repeats by a header of
+	// up to http.DefaultMaxHeaderBytes.
+	t.Run("repeats do not copy the event ID", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
+		id := strings.Repeat("x", 4096)
+		req.Header.Set("Last-Event-Id", id)
+		input := "{" + strings.Repeat(`"lastEventId":0,`, 512) + `"c":1}`
+		got := mustMergeLastEventId(t, req, json.RawMessage(input))
+		if limit := len(input) + len(`"`+id+`"`); len(got) > limit {
+			t.Fatalf("merged %d bytes into %d, want at most %d", len(input), len(got), limit)
+		}
+	})
+
+	t.Run("size counts the bytes the client sent", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
+		req.Header.Set("Last-Event-Id", "id")
+		input := json.RawMessage(`{"<<<<<<<<":1,"lastEventId":"old"}`)
+		fits := int64(len(input) + len(`"id"`) - len(`"old"`))
+		if _, err := mergeLastEventId(req, input, fits); err != nil {
+			t.Fatalf("input that fits once merged: %v", err)
+		}
+		_, err := mergeLastEventId(req, input, fits-1)
+		requireErrorCode(t, err, trpcgo.CodePayloadTooLarge)
+	})
+
+	t.Run("merged input over the size limit", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
+		req.Header.Set("Last-Event-Id", strings.Repeat("x", 64))
+		_, err := mergeLastEventId(req, json.RawMessage(`{"c":1}`), 64)
+		requireErrorCode(t, err, trpcgo.CodePayloadTooLarge)
+		if got, err := mergeLastEventId(req, json.RawMessage(`{"c":1}`), 0); err != nil || len(got) == 0 {
+			t.Fatalf("unlimited size: got %s, %v", got, err)
 		}
 	})
 
@@ -670,7 +706,7 @@ func TestMergeLastEventId(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
 		req.Header.Set("Last-Event-Id", "evt-1")
 		for _, input := range []string{`{"a":1} {}`, `{"a":}`, `{"a":1`, `null x`, `  `} {
-			if got := mergeLastEventId(req, json.RawMessage(input)); string(got) != input {
+			if got := mustMergeLastEventId(t, req, json.RawMessage(input)); string(got) != input {
 				t.Errorf("mergeLastEventId(%q) = %q, want it unchanged", input, got)
 			}
 		}
@@ -678,7 +714,7 @@ func TestMergeLastEventId(t *testing.T) {
 
 	t.Run("query param fallback", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub?lastEventId=q-1", nil)
-		got := mergeLastEventId(req, nil)
+		got := mustMergeLastEventId(t, req, nil)
 		var m map[string]string
 		if err := json.Unmarshal(got, &m); err != nil {
 			t.Fatal(err)
@@ -691,7 +727,7 @@ func TestMergeLastEventId(t *testing.T) {
 	t.Run("header takes precedence over query", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub?lastEventId=from-query", nil)
 		req.Header.Set("Last-Event-Id", "from-header")
-		got := mergeLastEventId(req, nil)
+		got := mustMergeLastEventId(t, req, nil)
 		var m map[string]string
 		if err := json.Unmarshal(got, &m); err != nil {
 			t.Fatal(err)
@@ -705,7 +741,7 @@ func TestMergeLastEventId(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
 		req.Header.Set("Last-Event-Id", "evt-1")
 		input := json.RawMessage(`"just a string"`)
-		got := mergeLastEventId(req, input)
+		got := mustMergeLastEventId(t, req, input)
 		if string(got) != string(input) {
 			t.Errorf("non-object input should be returned unchanged, got %s", got)
 		}
@@ -715,7 +751,7 @@ func TestMergeLastEventId(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
 		req.Header.Set("Last-Event-Id", "evt-1")
 		input := json.RawMessage(`[1,2,3]`)
-		got := mergeLastEventId(req, input)
+		got := mustMergeLastEventId(t, req, input)
 		if string(got) != string(input) {
 			t.Errorf("array input should be returned unchanged, got %s", got)
 		}
@@ -723,7 +759,7 @@ func TestMergeLastEventId(t *testing.T) {
 
 	t.Run("Last-Event-Id query param capitalized", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub?Last-Event-Id=cap-1", nil)
-		got := mergeLastEventId(req, nil)
+		got := mustMergeLastEventId(t, req, nil)
 		var m map[string]string
 		if err := json.Unmarshal(got, &m); err != nil {
 			t.Fatal(err)
@@ -735,7 +771,7 @@ func TestMergeLastEventId(t *testing.T) {
 
 	t.Run("both query params set uses lowercase first", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub?lastEventId=lower&Last-Event-Id=upper", nil)
-		got := mergeLastEventId(req, nil)
+		got := mustMergeLastEventId(t, req, nil)
 		var m map[string]string
 		if err := json.Unmarshal(got, &m); err != nil {
 			t.Fatal(err)
@@ -745,6 +781,15 @@ func TestMergeLastEventId(t *testing.T) {
 			t.Errorf("lastEventId = %q, want %q (lowercase param should win)", m["lastEventId"], "lower")
 		}
 	})
+}
+
+func mustMergeLastEventId(t *testing.T, r *http.Request, input json.RawMessage) json.RawMessage {
+	t.Helper()
+	got, err := mergeLastEventId(r, input, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
 
 func TestReadBody(t *testing.T) {

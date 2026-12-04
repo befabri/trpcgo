@@ -185,7 +185,7 @@ To check browser origins before a subscription handler runs, enable `trpc.WithSu
 
 ## Treat Reconnect IDs As Untrusted
 
-For subscriptions, `Last-Event-Id` is merged into input as `lastEventId`. Validate it like any other client input before using it as a cursor.
+For subscriptions, `Last-Event-Id` is merged into input as `lastEventId`, and the merged input must fit within `WithMaxBodySize`. Validate it like any other client input before using it as a cursor.
 
 ```go
 type StreamInput struct {

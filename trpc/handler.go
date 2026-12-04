@@ -116,8 +116,8 @@ func (h *Handler) serveSubscription(ctx context.Context, w http.ResponseWriter, 
 		return
 	}
 	proc, ctx, call, err := h.startCall(ctx, r, call)
-	if err == nil {
-		call.input = mergeLastEventId(r, call.input)
+	if err == nil && proc.InputType() != nil {
+		call.input, err = mergeLastEventId(r, call.input, h.router.MaxBodySize())
 	}
 	if err == nil {
 		var admitted context.Context
