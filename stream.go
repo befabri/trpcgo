@@ -76,11 +76,11 @@ func makeVoidStreamHandlerWithFinal[O any](fn func(ctx context.Context) (<-chan 
 	}
 }
 
-// parsable is an internal interface that allows executeCommon to inject output
-// validators and parsers into a stream before it is consumed by protocol handlers.
-type parsable interface {
-	setOutputValidator(func(any) error)
-	setOutputParser(func(any) (any, error))
+// hookable is implemented by streaming results. prepareOutput hands a stream
+// the procedure's output hooks and the error a panic becomes, which its
+// consumer applies to each item after the call has returned.
+type hookable interface {
+	setHooks(outputValidator func(any) error, outputParser func(any) (any, error), panicError func(value any) error)
 }
 
 // sseStream wraps a typed channel for subscription results.
@@ -89,12 +89,14 @@ type parsable interface {
 type sseStream[O any] struct {
 	outputValidator func(any) error
 	outputParser    func(any) (any, error)
+	panicError      func(value any) error
 	ch              <-chan O
 	final           func() any // optional; called when ch closes to get the done event value
 }
 
-func (s *sseStream[O]) setOutputValidator(fn func(any) error)     { s.outputValidator = fn }
-func (s *sseStream[O]) setOutputParser(fn func(any) (any, error)) { s.outputParser = fn }
+func (s *sseStream[O]) setHooks(outputValidator func(any) error, outputParser func(any) (any, error), panicError func(value any) error) {
+	s.outputValidator, s.outputParser, s.panicError = outputValidator, outputParser, panicError
+}
 
 func (s *sseStream[O]) streamConsumer() *StreamConsumer {
 	return &StreamConsumer{
@@ -114,5 +116,6 @@ func (s *sseStream[O]) streamConsumer() *StreamConsumer {
 		},
 		outputValidator: s.outputValidator,
 		outputParser:    s.outputParser,
+		panicError:      s.panicError,
 	}
 }

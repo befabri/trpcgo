@@ -220,6 +220,92 @@ func TestProcedurePanicSubscriptionSetup(t *testing.T) {
 	assertPanicCause(t, <-reported)
 }
 
+// A subscription's output hooks and final value run after the call has
+// returned, on what the stream delivers. A panic there is recovered as one
+// in the call is.
+func TestProcedurePanicSubscriptionItem(t *testing.T) {
+	item := func(context.Context) (<-chan string, error) {
+		ch := make(chan string, 1)
+		ch <- "item"
+		return ch, nil
+	}
+	for name, register := range map[string]func(*trpcgo.Router){
+		"output validator": func(r *trpcgo.Router) {
+			trpcgo.MustVoidSubscribe(r, "broken", item, trpcgo.WithOutputValidator(func(any) error { panic(procedurePanicSecret) }))
+		},
+		"output parser": func(r *trpcgo.Router) {
+			trpcgo.MustVoidSubscribe(r, "broken", item, trpcgo.WithOutputParser(func(any) (any, error) { panic(procedurePanicSecret) }))
+		},
+		"final value": func(r *trpcgo.Router) {
+			trpcgo.MustVoidSubscribeWithFinal(r, "broken", func(context.Context) (<-chan string, func() any, error) {
+				ch := make(chan string)
+				close(ch)
+				return ch, func() any { panic(procedurePanicSecret) }, nil
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reported := make(chan *trpcgo.Error, 2)
+			r := trpcgo.NewRouter(trpcgo.WithOnError(func(ctx context.Context, err *trpcgo.Error, path string) {
+				meta, ok := trpcgo.GetProcedureMeta(ctx)
+				if !ok || meta.Type != trpcgo.ProcedureSubscription || path != "broken" {
+					t.Errorf("stream panic lost procedure metadata: %+v, %q", meta, path)
+				}
+				reported <- err
+			}))
+			t.Cleanup(func() { _ = r.Close() })
+			register(r)
+			rec := httptest.NewRecorder()
+			trpc.NewHandler(r, "/trpc").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/broken", nil))
+			if body := rec.Body.String(); !strings.Contains(body, "event: serialized-error\n") || strings.Contains(body, procedurePanicSecret) {
+				t.Fatalf("stream panic did not end the stream with a sanitized error: %s", body)
+			}
+			if len(reported) != 1 {
+				t.Fatalf("reported %d stream panics, want one", len(reported))
+			}
+			err := <-reported
+			assertPanicCause(t, err)
+			if _, direct := err.Cause.(*trpcgo.PanicError); !direct {
+				t.Fatalf("panic is not the reported error's cause: %v", err)
+			}
+
+			// A protocol handler that reads the stream itself gets the error
+			// instead of the panic.
+			entry, _ := r.BuildProcedureMap().Lookup("broken")
+			result, err2 := r.ExecuteEntry(t.Context(), entry, nil)
+			if err2 != nil {
+				t.Fatal(err2)
+			}
+			data, id, retry, err2 := trpcgo.ConsumeStream(result).Recv(t.Context())
+			if data != nil || id != "" || retry != 0 {
+				t.Fatalf("Recv = (%v, %q, %d) after a panic", data, id, retry)
+			}
+			assertPanicCause(t, err2)
+		})
+	}
+
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	r := trpcgo.NewRouter()
+	t.Cleanup(func() { _ = r.Close() })
+	trpcgo.MustVoidSubscribe(r, "broken", item, trpcgo.WithOutputValidator(func(any) error { panic(procedurePanicSecret) }))
+	entry, _ := r.BuildProcedureMap().Lookup("broken")
+	result, err := r.ExecuteEntry(t.Context(), entry, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := trpcgo.ConsumeStream(result).Recv(t.Context()); err == nil {
+		t.Fatal("Recv returned no error after a panic")
+	}
+	for _, want := range []string{`procedure "broken"`, procedurePanicSecret, "dispatch_test.go"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("default panic log missing %q: %s", want, logs.String())
+		}
+	}
+}
+
 func TestProcedurePanicBatchIsolation(t *testing.T) {
 	for _, jsonl := range []bool{false, true} {
 		t.Run(map[bool]string{false: "batch", true: "JSONL"}[jsonl], func(t *testing.T) {

@@ -86,7 +86,7 @@ The context may contain credentials or other sensitive values. Do not blindly se
 
 ## Panics
 
-A panic in a procedure becomes `INTERNAL_SERVER_ERROR`. Clients see only `internal server error`, and the other calls in a batch complete. This covers decoding, validation, middleware, the handler, output hooks, subscription setup, and server-side `RawCall` and `Call`.
+A panic in a procedure becomes `INTERNAL_SERVER_ERROR`. Clients see only `internal server error`, and the other calls in a batch complete. This covers decoding, validation, middleware, the handler, output hooks, subscription setup, the output hooks and final value of a running subscription, and server-side `RawCall` and `Call`.
 
 `WithOnError` receives the panic as a `*trpcgo.PanicError` cause. Its `Value` and `Stack` fields hold the panic value and stack, and `%v` prints both. Without `WithOnError`, trpcgo logs the panic with the standard logger.
 

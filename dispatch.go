@@ -187,15 +187,19 @@ func admitted(ctx context.Context, entry *ProcedureEntry) bool {
 	return ok && a.entry == entry && a.used.CompareAndSwap(false, true)
 }
 
-// recoverCall turns a panic in a call to entry into INTERNAL_SERVER_ERROR
-// with a [PanicError] cause, logged when no WithOnError hook reports it.
+// recoverCall turns a panic in a call to entry into the error panicError
+// returns. It must be the deferred function itself, where recover works.
 func (r *Router) recoverCall(entry *ProcedureEntry, err *error) {
-	value := recover()
-	if value == nil {
-		return
+	if value := recover(); value != nil {
+		*err = r.panicError(entry, value)
 	}
+}
+
+// panicError returns INTERNAL_SERVER_ERROR with a [PanicError] cause for a
+// panic with value in a call to entry, and logs it when no WithOnError hook
+// reports it.
+func (r *Router) panicError(entry *ProcedureEntry, value any) error {
 	cause := &PanicError{Value: value, Stack: debug.Stack()}
-	*err = WrapError(CodeInternalServerError, "internal server error", cause)
 	if r.opts.onError == nil {
 		path := ""
 		if entry != nil {
@@ -203,6 +207,7 @@ func (r *Router) recoverCall(entry *ProcedureEntry, err *error) {
 		}
 		log.Printf("trpcgo: procedure %q: %v", path, cause)
 	}
+	return WrapError(CodeInternalServerError, "internal server error", cause)
 }
 
 func (r *Router) executeCommon(ctx context.Context, entry *ProcedureEntry, raw json.RawMessage) (any, error) {
@@ -225,26 +230,22 @@ func (r *Router) executeCommon(ctx context.Context, entry *ProcedureEntry, raw j
 		return nil, err
 	}
 
-	output, err = prepareOutput(output, entry.outputValidator, entry.outputParser)
-	if err != nil {
-		return nil, err
-	}
-
-	return output, nil
+	return r.prepareOutput(entry, output)
 }
 
-func prepareOutput(output any, outputValidator func(any) error, outputParser func(any) (any, error)) (any, error) {
-	if outputValidator == nil && outputParser == nil {
+// prepareOutput applies the output hooks of entry to the output of a query or
+// mutation. A subscription's stream takes them instead, with the error a
+// panic becomes, and StreamConsumer.Recv applies them to each item after the
+// call has returned.
+func (r *Router) prepareOutput(entry *ProcedureEntry, output any) (any, error) {
+	if s, ok := output.(hookable); ok {
+		s.setHooks(entry.outputValidator, entry.outputParser, func(value any) error { return r.panicError(entry, value) })
 		return output, nil
 	}
-	// For subscriptions the validator/parser are injected into the sseStream and
-	// run per-item inside StreamConsumer.Recv. For queries and mutations they run here.
-	if p, ok := output.(parsable); ok {
-		p.setOutputValidator(outputValidator)
-		p.setOutputParser(outputParser)
+	if entry.outputValidator == nil && entry.outputParser == nil {
 		return output, nil
 	}
-	return applyOutputHooks(output, outputValidator, outputParser)
+	return applyOutputHooks(output, entry.outputValidator, entry.outputParser)
 }
 
 func (r *Router) decodeInput(entry *ProcedureEntry, raw json.RawMessage) (any, error) {
@@ -347,6 +348,7 @@ type StreamConsumer struct {
 	recv            func(ctx context.Context) (any, bool)
 	outputValidator func(any) error
 	outputParser    func(any) (any, error)
+	panicError      func(value any) error
 }
 
 // ConsumeStream extracts a [StreamConsumer] from a streaming procedure result.
@@ -368,7 +370,12 @@ func ConsumeStream(result any) *StreamConsumer {
 // event ID (empty if not tracked), and retry is the reconnect interval in
 // milliseconds (0 if not set). Returns io.EOF when the stream ends — data
 // may be non-nil on EOF if the stream has a final return value.
+//
+// A panic in an output hook or in the stream's final value function becomes
+// INTERNAL_SERVER_ERROR with a [PanicError] cause, as in
+// [Router.ExecuteEntry].
 func (sc *StreamConsumer) Recv(ctx context.Context) (data any, id string, retry int, err error) {
+	defer sc.recoverPanic(&err)
 	item, ok := sc.recv(ctx)
 	if !ok && item == nil {
 		return nil, "", 0, io.EOF
@@ -395,6 +402,19 @@ func (sc *StreamConsumer) Recv(ctx context.Context) (data any, id string, retry 
 	}
 
 	return item, "", 0, nil
+}
+
+// recoverPanic turns a panic in Recv into its error. It must be the deferred
+// function itself, where recover works.
+func (sc *StreamConsumer) recoverPanic(err *error) {
+	value := recover()
+	switch {
+	case value == nil:
+	case sc.panicError != nil:
+		*err = sc.panicError(value)
+	default:
+		*err = WrapError(CodeInternalServerError, "internal server error", &PanicError{Value: value, Stack: debug.Stack()})
+	}
 }
 
 // streamConsumable is implemented by streaming results to provide a

@@ -627,9 +627,16 @@ func (h *Handler) writeStreamItem(ctx context.Context, w http.ResponseWriter, it
 	return false
 }
 
+// writeStreamReceiveError reports err, which ended the stream of call, to
+// the error callback as failCall does, and writes the client its sanitized
+// form.
 func (h *Handler) writeStreamReceiveError(ctx context.Context, w http.ResponseWriter, err error, call parsedRequest) {
 	if cb := h.router.ErrorCallback(); cb != nil {
-		cb(ctx, trpcgo.WrapError(trpcgo.CodeInternalServerError, "internal server error", err), call.path)
+		reported, ok := errors.AsType[*trpcgo.Error](err)
+		if !ok {
+			reported = trpcgo.WrapError(trpcgo.CodeInternalServerError, "internal server error", err)
+		}
+		cb(ctx, reported, call.path)
 	}
 	h.writeFormattedStreamError(ctx, w, trpcgo.SanitizeError(err), call)
 }
