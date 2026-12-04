@@ -171,13 +171,12 @@ func TestStreamReceiveErrorCallsCallbackAndFormatsSSE(t *testing.T) {
 	cause := errors.New("backend stream failed")
 
 	call := parsedRequest{path: "events", input: json.RawMessage(`{"cursor":"1"}`)}
-	h.reportStreamError(t.Context(), cause, call)
 	closed := h.writeStreamItem(t.Context(), rec, struct {
 		data  any
 		id    string
 		retry int
 		err   error
-	}{err: cause}, call)
+	}{err: cause}, call, func(err error) { h.reportStreamError(t.Context(), err, call) })
 
 	if !closed {
 		t.Fatal("writeStreamItem should close stream after receive error")
@@ -219,7 +218,7 @@ func TestWriteStreamItemSerializationErrorCallsCallbackAndFormatsSSE(t *testing.
 		err   error
 	}{data: struct {
 		Fn func() `json:"fn"`
-	}{Fn: func() {}}}, parsedRequest{path: "bad"})
+	}{Fn: func() {}}}, parsedRequest{path: "bad"}, func(err error) { h.reportStreamError(t.Context(), err, parsedRequest{path: "bad"}) })
 
 	if !closed {
 		t.Fatal("writeStreamItem should close stream after serialization error")

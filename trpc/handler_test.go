@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/befabri/trpcgo"
@@ -2059,8 +2061,47 @@ func TestHandler_SSEWriteErrorEndsStream(t *testing.T) {
 	}
 }
 
-// An error in a stream's output hook is reported when it happens. A client
-// that left by then no longer reads the stream, so nothing else would report
+// A stream reports the error that ended it and no other. The stream is read
+// an item ahead of the client, and the error of an item the client was never
+// sent is not the stream's.
+func TestHandler_SSEReportsOneErrorPerStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		var reported []string
+		r := trpcgo.NewRouter(trpcgo.WithOnError(func(_ context.Context, err *trpcgo.Error, _ string) {
+			mu.Lock()
+			defer mu.Unlock()
+			reported = append(reported, err.Message)
+		}))
+		trpcgo.MustVoidSubscribe(r, "broken", func(context.Context) (<-chan float64, error) {
+			ch := make(chan float64, 2)
+			ch <- math.NaN() // cannot be serialized, which ends the stream
+			ch <- 2          // fails validation while the first item is written
+			close(ch)
+			return ch, nil
+		}, trpcgo.WithOutputValidator(func(value any) error {
+			if value.(float64) == 2 {
+				return errors.New("invalid item")
+			}
+			return nil
+		}))
+		rec := httptest.NewRecorder()
+		trpc.NewHandler(r, "/trpc").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/broken", nil))
+		// The goroutine that read the second item has finished by now.
+		synctest.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		if want := []string{"failed to serialize subscription data"}; !slices.Equal(reported, want) {
+			t.Errorf("reported %q, want %q", reported, want)
+		}
+		if n := strings.Count(rec.Body.String(), "event: serialized-error\n"); n != 1 {
+			t.Errorf("the client was sent %d errors: %s", n, rec.Body)
+		}
+	})
+}
+
+// An error in a stream's output hook is reported also when the client left
+// before it: nothing reads the stream any more, so nothing else would report
 // it.
 func TestHandler_SSEReportsStreamErrorAfterClientLeft(t *testing.T) {
 	reported := make(chan *trpcgo.Error, 2)
@@ -2097,8 +2138,8 @@ func TestHandler_SSEReportsStreamErrorAfterClientLeft(t *testing.T) {
 	}
 }
 
-// The error callback runs where a stream's error is produced, off the
-// request's goroutine, where a panic would end the process.
+// The error callback is application code. When it panics on a stream's
+// error, the panic is logged and the client still gets the error.
 func TestHandler_SSEErrorCallbackPanicEndsStream(t *testing.T) {
 	var logs bytes.Buffer
 	previous := log.Writer()

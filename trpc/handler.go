@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/befabri/trpcgo"
@@ -497,39 +498,58 @@ func (h *Handler) handleStream(ctx context.Context, w http.ResponseWriter, resul
 	pingTicker := time.NewTicker(pingInterval)
 	defer pingTicker.Stop()
 
-	// Recv goroutine.
+	// A stream reports one error, the one that ends it. The loop below
+	// reports the error of an item it takes. The goroutine that reads the
+	// stream reports the error of an item the loop has left without taking,
+	// which nothing else would, unless the stream had ended with another.
+	var reported atomic.Bool
+	report := func(err error) {
+		if !reported.CompareAndSwap(false, true) {
+			return
+		}
+		// The error callback is application code. The stream ends with the
+		// error whatever the callback does.
+		defer func() {
+			if value := recover(); value != nil {
+				log.Printf("trpc: subscription %q: panic reporting a stream error: %v\n%s", call.path, value, debug.Stack())
+			}
+		}()
+		h.reportStreamError(ctx, err, call)
+	}
+
 	type recvResult struct {
 		data  any
 		id    string
 		retry int
 		err   error
 	}
-	recvCh := make(chan recvResult, 1)
-	sendRecv := func(item recvResult) bool {
-		select {
-		case recvCh <- item:
-			return true
-		case <-ctx.Done():
-			return false
-		}
-	}
+	// Unbuffered, so an item is sent exactly when the loop takes it.
+	recvCh := make(chan recvResult)
+	left := make(chan struct{})
+	defer close(left)
 	go func() {
-		// The error callback is application code, and a panic on this
-		// goroutine would end the process.
+		// A panic on this goroutine would end the process. The stream ends
+		// with an error in its place.
 		defer func() {
 			if value := recover(); value != nil {
-				log.Printf("trpc: subscription %q: panic reporting a stream error: %v\n%s", call.path, value, debug.Stack())
-				_ = sendRecv(recvResult{err: trpcgo.NewError(trpcgo.CodeInternalServerError, "internal server error")})
+				log.Printf("trpc: subscription %q: panic reading the stream: %v\n%s", call.path, value, debug.Stack())
+				select {
+				case recvCh <- recvResult{err: trpcgo.NewError(trpcgo.CodeInternalServerError, "internal server error")}:
+				case <-left:
+				}
 			}
 		}()
 		for {
 			data, id, retry, err := consumer.Recv(ctx)
-			// Reported here: once the stream has ended nothing reads the
-			// item, and its error would be lost.
-			if err != nil && err != io.EOF {
-				h.reportStreamError(ctx, err, call)
-			}
-			if !sendRecv(recvResult{data, id, retry, err}) || err != nil {
+			select {
+			case recvCh <- recvResult{data, id, retry, err}:
+				if err != nil {
+					return
+				}
+			case <-left:
+				if err != nil && err != io.EOF {
+					report(err)
+				}
 				return
 			}
 		}
@@ -544,10 +564,13 @@ func (h *Handler) handleStream(ctx context.Context, w http.ResponseWriter, resul
 			writeSSENamedEvent(sw, "ping", nil)
 		case item := <-recvCh:
 			if ctx.Err() != nil {
+				if item.err != nil && item.err != io.EOF {
+					report(item.err)
+				}
 				endStream(ctx, sw)
 				return
 			}
-			if h.writeStreamItem(ctx, sw, item, call) {
+			if h.writeStreamItem(ctx, sw, item, call, report) {
 				_ = sw.flush()
 				return
 			}
@@ -636,7 +659,7 @@ func (h *Handler) writeStreamItem(ctx context.Context, w http.ResponseWriter, it
 	id    string
 	retry int
 	err   error
-}, call parsedRequest) bool {
+}, call parsedRequest, report func(error)) bool {
 	// Recv returns bare io.EOF as the end-of-stream sentinel. errors.Is would
 	// also match a user output-hook error that wraps io.EOF and silently turn
 	// that failure into a clean return.
@@ -645,12 +668,15 @@ func (h *Handler) writeStreamItem(ctx context.Context, w http.ResponseWriter, it
 		return true
 	}
 	if item.err != nil {
+		report(item.err)
 		h.writeFormattedStreamError(ctx, w, trpcgo.SanitizeError(item.err), call)
 		return true
 	}
 	data, err := json.Marshal(item.data)
 	if err != nil {
-		h.writeStreamError(ctx, w, trpcgo.NewError(trpcgo.CodeInternalServerError, "failed to serialize subscription data"), call)
+		failure := trpcgo.NewError(trpcgo.CodeInternalServerError, "failed to serialize subscription data")
+		report(failure)
+		h.writeFormattedStreamError(ctx, w, failure, call)
 		return true
 	}
 	writeSSEData(w, data, item.id, item.retry)
@@ -678,13 +704,6 @@ func writeStreamReturn(w http.ResponseWriter, data any) {
 	}
 	returnData, _ := json.Marshal(data)
 	writeSSENamedEvent(w, "return", returnData)
-}
-
-func (h *Handler) writeStreamError(ctx context.Context, w http.ResponseWriter, err *trpcgo.Error, call parsedRequest) {
-	if cb := h.router.ErrorCallback(); cb != nil {
-		cb(ctx, err, call.path)
-	}
-	h.writeFormattedStreamError(ctx, w, err, call)
 }
 
 func (h *Handler) writeFormattedStreamError(ctx context.Context, w http.ResponseWriter, err *trpcgo.Error, call parsedRequest) {
