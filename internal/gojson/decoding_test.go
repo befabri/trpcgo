@@ -423,13 +423,13 @@ func TestObjectMembers(t *testing.T) {
 		members    []Member
 		rest       string
 	}{
-		{"members in order", `{"b":1.50,"a":{"x":1}}`, []Member{{"b", json.RawMessage(`1.50`)}, {"a", json.RawMessage(`{"x":1}`)}}, ""},
-		{"repeated key", `{"a":1,"a":2}`, []Member{{"a", json.RawMessage(`1`)}, {"a", json.RawMessage(`2`)}}, ""},
-		{"escaped key", `{"r\u006fle":"x"}`, []Member{{"role", json.RawMessage(`"x"`)}}, ""},
-		{"surrogate key", `{"\ud800":1}`, []Member{{"\ufffd", json.RawMessage(`1`)}}, ""},
-		{"whitespace", " { \"a\" : [ 1 ] } ", []Member{{"a", json.RawMessage(`[ 1 ]`)}}, " "},
+		{"members in order", `{"b":1.50,"a":{"x":1}}`, []Member{{Name: "b", Value: json.RawMessage(`1.50`)}, {Name: "a", Value: json.RawMessage(`{"x":1}`)}}, ""},
+		{"repeated key", `{"a":1,"a":2}`, []Member{{Name: "a", Value: json.RawMessage(`1`)}, {Name: "a", Value: json.RawMessage(`2`)}}, ""},
+		{"escaped key", `{"r\u006fle":"x"}`, []Member{{Name: "role", Value: json.RawMessage(`"x"`)}}, ""},
+		{"surrogate key", `{"\ud800":1}`, []Member{{Name: "\ufffd", Value: json.RawMessage(`1`)}}, ""},
+		{"whitespace", " { \"a\" : [ 1 ] ,\n\"b\":\t\"x\" } ", []Member{{Name: "a", Value: json.RawMessage(`[ 1 ]`)}, {Name: "b", Value: json.RawMessage(`"x"`)}}, " "},
 		{"empty", `{}`, nil, ""},
-		{"trailing value", `{"a":1} 2`, []Member{{"a", json.RawMessage(`1`)}}, " 2"},
+		{"trailing value", `{"a":1} 2`, []Member{{Name: "a", Value: json.RawMessage(`1`)}}, " 2"},
 		{"trailing garbage", `{}x`, nil, "x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -437,13 +437,18 @@ func TestObjectMembers(t *testing.T) {
 			if !ok || !slices.EqualFunc(members, tc.members, func(a, b Member) bool {
 				return a.Name == b.Name && bytes.Equal(a.Value, b.Value)
 			}) || string(rest) != tc.rest {
-				t.Errorf("ObjectMembers(%s) = %q, %q, %v, want %q, %q", tc.data, members, rest, ok, tc.members, tc.rest)
+				t.Errorf("ObjectMembers(%s) = %+v, %q, %v, want %+v, %q", tc.data, members, rest, ok, tc.members, tc.rest)
+			}
+			for _, m := range members {
+				if m.Offset < 0 || m.Offset+len(m.Value) > len(tc.data) || tc.data[m.Offset:m.Offset+len(m.Value)] != string(m.Value) {
+					t.Errorf("ObjectMembers(%s): value %s is not at offset %d", tc.data, m.Value, m.Offset)
+				}
 			}
 		})
 	}
 	for _, data := range []string{``, `  `, `null`, `[]`, `"a"`, `{`, `{"a":1`, `{"a":}`, `{"a" 1}`, `{"a":1 "b":2}`, `{1:2}`, `{"a":1,}`} {
 		if members, rest, ok := ObjectMembers([]byte(data)); ok {
-			t.Errorf("ObjectMembers(%q) = %q, %q, true, want false", data, members, rest)
+			t.Errorf("ObjectMembers(%q) = %+v, %q, true, want false", data, members, rest)
 		}
 	}
 }

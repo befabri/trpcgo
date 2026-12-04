@@ -1263,6 +1263,30 @@ func TestHandler_LastEventIDCountsTowardMaxBodySize(t *testing.T) {
 	}
 }
 
+// Guards admit a subscription before anything of its input is read, the
+// event ID included.
+func TestHandler_SSEGuardsRunBeforeLastEventID(t *testing.T) {
+	type subInput struct {
+		LastEventID string `json:"lastEventId"`
+	}
+	r := trpcgo.NewRouter(trpcgo.WithMaxBodySize(64))
+	if err := trpcgo.Subscribe(r, "events", func(ctx context.Context, input subInput) (<-chan string, error) {
+		t.Error("resolver ran")
+		return nil, nil
+	}, trpcgo.UseGuard(func(context.Context) (context.Context, error) {
+		return nil, trpcgo.NewError(trpcgo.CodeUnauthorized, "login required")
+	})); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/trpc/events", nil)
+	req.Header.Set("Last-Event-Id", strings.Repeat("x", 100))
+	rec := httptest.NewRecorder()
+	trpc.NewHandler(r, "/trpc").ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 before the event ID is measured: %s", rec.Code, rec.Body.String())
+	}
+}
+
 // A void subscription never reads its input, so the event ID is not merged
 // into it and does not count toward MaxBodySize.
 func TestHandler_LastEventIDIgnoredForVoidSubscriptions(t *testing.T) {

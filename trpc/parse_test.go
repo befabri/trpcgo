@@ -675,9 +675,12 @@ func TestMergeLastEventId(t *testing.T) {
 			`{"b":1.50,"a":{"x":1},"b":2}`:                 `{"b":1.50,"a":{"x":1},"b":2,"lastEventId":"new"}`,
 			`{"lastEventId":"old","c":1}`:                  `{"lastEventId":"new","c":1}`,
 			`{"lastEventId":"a","c":1,"lastEventId":"b"}`:  `{"lastEventId":"a","c":1,"lastEventId":"new"}`,
-			`{"last\u0045ventId":"old","LastEventId":"x"}`: `{"lastEventId":"new","LastEventId":"x"}`,
-			` null `: `{"lastEventId":"new"}`,
-			`{}`:     `{"lastEventId":"new"}`,
+			`{"last\u0045ventId":"old","LastEventId":"x"}`: `{"last\u0045ventId":"new","LastEventId":"x"}`,
+			`{"lastEventId" : "old" , "c" : [ 1 ]}`:        `{"lastEventId" : "new" , "c" : [ 1 ]}`,
+			` { "a" : 1 } `:                                `{ "a" : 1 ,"lastEventId":"new"}`,
+			` null `:                                       `{"lastEventId":"new"}`,
+			`{}`:                                           `{"lastEventId":"new"}`,
+			`{ }`:                                          `{ "lastEventId":"new"}`,
 		} {
 			if got := mustMergeLastEventId(t, req, json.RawMessage(input)); string(got) != want {
 				t.Errorf("mergeLastEventId(%s) = %s, want %s", input, got, want)
@@ -698,16 +701,23 @@ func TestMergeLastEventId(t *testing.T) {
 		}
 	})
 
-	t.Run("size counts the bytes the client sent", func(t *testing.T) {
+	// Go spells "<" in a key as \u003c, six times its length, so a merge
+	// that wrote the keys again could pass the limit with its result far
+	// over it.
+	t.Run("the limit is the size of the merged input", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
 		req.Header.Set("Last-Event-Id", "id")
-		input := json.RawMessage(`{"<<<<<<<<":1,"lastEventId":"old"}`)
-		fits := int64(len(input) + len(`"id"`) - len(`"old"`))
-		if _, err := mergeLastEventId(req, input, fits); err != nil {
-			t.Fatalf("input that fits once merged: %v", err)
+		for _, input := range []string{`{"<<<<<<<<":1,"lastEventId":"old"}`, `{"<<<<<<<<":1}`, `{}`, `null`, ``} {
+			merged := mustMergeLastEventId(t, req, json.RawMessage(input))
+			if !json.Valid(merged) || len(merged) > len(input)+len(`{"lastEventId":"id"}`) {
+				t.Fatalf("mergeLastEventId(%s) = %s", input, merged)
+			}
+			if got, err := mergeLastEventId(req, json.RawMessage(input), int64(len(merged))); err != nil || string(got) != string(merged) {
+				t.Errorf("mergeLastEventId(%s) with a limit of its own size = %s, %v", input, got, err)
+			}
+			_, err := mergeLastEventId(req, json.RawMessage(input), int64(len(merged))-1)
+			requireErrorCode(t, err, trpcgo.CodePayloadTooLarge)
 		}
-		_, err := mergeLastEventId(req, input, fits-1)
-		requireErrorCode(t, err, trpcgo.CodePayloadTooLarge)
 	})
 
 	t.Run("merged input over the size limit", func(t *testing.T) {

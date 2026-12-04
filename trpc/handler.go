@@ -116,14 +116,14 @@ func (h *Handler) serveSubscription(ctx context.Context, w http.ResponseWriter, 
 		return
 	}
 	proc, ctx, call, err := h.startCall(ctx, r, call)
-	if err == nil && proc.InputType() != nil {
-		call.input, err = mergeLastEventId(r, call.input, h.router.MaxBodySize())
-	}
 	if err == nil {
 		var admitted context.Context
 		if admitted, err = h.router.Admit(ctx, proc); err == nil {
 			ctx = admitted
 		}
+	}
+	if err == nil && proc.InputType() != nil {
+		call.input, err = mergeLastEventId(r, call.input, h.router.MaxBodySize())
 	}
 	if err != nil {
 		response, status := h.failCall(ctx, err, call, trpcgo.ProcedureSubscription)

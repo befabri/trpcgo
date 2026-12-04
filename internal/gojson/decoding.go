@@ -263,8 +263,9 @@ func QuoteKey(key string) string {
 
 // Member is one member of a JSON object.
 type Member struct {
-	Name  string          // the key as encoding/json unquotes it
-	Value json.RawMessage // the value as the object spells it
+	Name   string          // the key as encoding/json unquotes it
+	Value  json.RawMessage // the value as the object spells it
+	Offset int             // where Value begins in the data
 }
 
 // ObjectMembers reads the JSON value at the start of data. When it is a valid
@@ -285,7 +286,7 @@ func ObjectMembers(data []byte) (members []Member, rest []byte, ok bool) {
 		if err := dec.Decode(&value); err != nil {
 			return nil, nil, false
 		}
-		members = append(members, Member{Name: name, Value: value})
+		members = append(members, Member{Name: name, Value: value, Offset: int(dec.InputOffset()) - len(value)})
 	}
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
 		return nil, nil, false
