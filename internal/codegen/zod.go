@@ -543,10 +543,9 @@ func ruleListComment(rules []typemap.ValidateRule) string {
 	return strings.Join(parts, ", ")
 }
 
+// safeBlockCommentText returns s for a block comment on one line.
 func safeBlockCommentText(s string) string {
-	s = strings.ReplaceAll(s, "*/", "* /")
-	s = strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
-	return s
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(blockCommentText(s))
 }
 
 // writeZodMeta emits .meta({ id: "TypeName" }) for a named type; zod/mini has

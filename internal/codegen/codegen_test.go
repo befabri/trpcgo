@@ -1198,6 +1198,39 @@ func TestPrepareExportedTypeRootsAcrossPackages(t *testing.T) {
 	}
 }
 
+// Doc comments and tsdoc tags are copied into JSDoc, where "*/" would end the
+// block comment and run the rest of the text as code.
+func TestJSDocKeepsCommentsInert(t *testing.T) {
+	injected := "Kind */ (globalThis as any).injected = true; /* x"
+	defs := []typemap.TypeDef{
+		{Name: "Kind", Kind: typemap.TypeDefUnion, Comment: injected, UnionMembers: []string{`"a"`}},
+		{Name: "Item", Kind: typemap.TypeDefInterface, Comment: "Item.\n" + injected, Fields: []typemap.Field{
+			{Name: "kind", Type: "Kind", Comment: injected},
+		}},
+	}
+	var types, enums bytes.Buffer
+	if err := codegen.WriteTypes(&types, defs); err != nil {
+		t.Fatal(err)
+	}
+	if err := codegen.WriteEnums(&enums, defs); err != nil {
+		t.Fatal(err)
+	}
+	for _, output := range []string{types.String(), enums.String()} {
+		if !strings.Contains(output, "Kind * / (globalThis") {
+			t.Errorf("comment not kept in JSDoc:\n%s", output)
+		}
+	}
+	tstest.Run(t, map[string]string{
+		"types.ts": types.String(),
+		"enums.ts": enums.String(),
+		"main.ts": `import { KindEnum } from "./enums";
+import type { Item } from "./types";
+const item: Item = { kind: KindEnum.a };
+if ((globalThis as any).injected || item.kind !== "a") throw new Error("a doc comment ran as code");
+`,
+	}, "main.ts")
+}
+
 func TestWriteTypesDeclaresNoRouter(t *testing.T) {
 	gen := prepareWithExportedTypes(t, testdataDir("protocol"), ".")
 	var buf bytes.Buffer

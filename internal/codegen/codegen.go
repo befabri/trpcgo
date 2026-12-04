@@ -254,10 +254,17 @@ func writeTypeDeclaration(ew *errWriter, def typemap.TypeDef) {
 	ew.printf("export %s %s%s%s", keyword, def.Name, typeParameters(def, body), body)
 }
 
+// blockCommentText returns s for the inside of a block comment, where "*/"
+// would close the comment and run the rest of s as code.
+func blockCommentText(s string) string {
+	return strings.ReplaceAll(s, "*/", "* /")
+}
+
 func writeJSDoc(ew *errWriter, comment, indent string) {
 	if comment == "" {
 		return
 	}
+	comment = blockCommentText(comment)
 	if !strings.Contains(comment, "\n") {
 		ew.printf("%s/** %s */\n", indent, comment)
 		return
