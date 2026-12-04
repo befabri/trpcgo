@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -507,17 +508,22 @@ func (h *Handler) handleStream(ctx context.Context, w http.ResponseWriter, resul
 		}
 	}
 	go func() {
+		// The error callback is application code, and a panic on this
+		// goroutine would end the process.
 		defer func() {
-			if rv := recover(); rv != nil {
-				_ = sendRecv(recvResult{err: fmt.Errorf("subscription stream panic: %v", rv)})
+			if value := recover(); value != nil {
+				log.Printf("trpc: subscription %q: panic reporting a stream error: %v\n%s", call.path, value, debug.Stack())
+				_ = sendRecv(recvResult{err: trpcgo.NewError(trpcgo.CodeInternalServerError, "internal server error")})
 			}
 		}()
 		for {
 			data, id, retry, err := consumer.Recv(ctx)
-			if !sendRecv(recvResult{data, id, retry, err}) {
-				return
+			// Reported here: once the stream has ended nothing reads the
+			// item, and its error would be lost.
+			if err != nil && err != io.EOF {
+				h.reportStreamError(ctx, err, call)
 			}
-			if err != nil {
+			if !sendRecv(recvResult{data, id, retry, err}) || err != nil {
 				return
 			}
 		}
@@ -631,7 +637,7 @@ func (h *Handler) writeStreamItem(ctx context.Context, w http.ResponseWriter, it
 		return true
 	}
 	if item.err != nil {
-		h.writeStreamReceiveError(ctx, w, item.err, call)
+		h.writeFormattedStreamError(ctx, w, trpcgo.SanitizeError(item.err), call)
 		return true
 	}
 	data, err := json.Marshal(item.data)
@@ -643,18 +649,18 @@ func (h *Handler) writeStreamItem(ctx context.Context, w http.ResponseWriter, it
 	return false
 }
 
-// writeStreamReceiveError reports err, which ended the stream of call, to
-// the error callback as failCall does, and writes the client its sanitized
-// form.
-func (h *Handler) writeStreamReceiveError(ctx context.Context, w http.ResponseWriter, err error, call parsedRequest) {
-	if cb := h.router.ErrorCallback(); cb != nil {
-		reported, ok := errors.AsType[*trpcgo.Error](err)
-		if !ok {
-			reported = trpcgo.WrapError(trpcgo.CodeInternalServerError, "internal server error", err)
-		}
-		cb(ctx, reported, call.path)
+// reportStreamError reports err, which ended the stream of call, to the
+// error callback as failCall does.
+func (h *Handler) reportStreamError(ctx context.Context, err error, call parsedRequest) {
+	cb := h.router.ErrorCallback()
+	if cb == nil {
+		return
 	}
-	h.writeFormattedStreamError(ctx, w, trpcgo.SanitizeError(err), call)
+	reported, ok := errors.AsType[*trpcgo.Error](err)
+	if !ok {
+		reported = trpcgo.WrapError(trpcgo.CodeInternalServerError, "internal server error", err)
+	}
+	cb(ctx, reported, call.path)
 }
 
 func writeStreamReturn(w http.ResponseWriter, data any) {

@@ -1,11 +1,13 @@
 package trpc_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1914,6 +1916,69 @@ func (c *stallingConn) Read(p []byte) (int, error) {
 func (c *stallingConn) Close() error {
 	c.once.Do(func() { close(c.closed) })
 	return c.Conn.Close()
+}
+
+// An error in a stream's output hook is reported when it happens. A client
+// that left by then no longer reads the stream, so nothing else would report
+// it.
+func TestHandler_SSEReportsStreamErrorAfterClientLeft(t *testing.T) {
+	reported := make(chan *trpcgo.Error, 2)
+	inHook, leave := make(chan struct{}), make(chan struct{})
+	r := trpcgo.NewRouter(trpcgo.WithOnError(func(_ context.Context, err *trpcgo.Error, _ string) { reported <- err }))
+	if err := trpcgo.VoidSubscribe(r, "slow", func(ctx context.Context) (<-chan string, error) {
+		ch := make(chan string, 1)
+		ch <- "item"
+		return ch, nil
+	}, trpcgo.WithOutputValidator(func(any) error {
+		close(inHook)
+		<-leave
+		panic("validator panic")
+	})); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		trpc.NewHandler(r, "/trpc").ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/trpc/slow", nil).WithContext(ctx))
+	}()
+	<-inHook
+	cancel() // the client goes away while the hook runs
+	<-done
+	close(leave)
+	select {
+	case err := <-reported:
+		if _, ok := err.Cause.(*trpcgo.PanicError); !ok {
+			t.Fatalf("reported %v, want the panic", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a panic in a stream hook after the client left was not reported")
+	}
+}
+
+// The error callback runs where a stream's error is produced, off the
+// request's goroutine, where a panic would end the process.
+func TestHandler_SSEErrorCallbackPanicEndsStream(t *testing.T) {
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	r := trpcgo.NewRouter(trpcgo.WithOnError(func(context.Context, *trpcgo.Error, string) { panic("callback panic") }))
+	if err := trpcgo.VoidSubscribe(r, "broken", func(ctx context.Context) (<-chan string, error) {
+		ch := make(chan string, 1)
+		ch <- "item"
+		return ch, nil
+	}, trpcgo.WithOutputValidator(func(any) error { return errors.New("invalid item") })); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	trpc.NewHandler(r, "/trpc").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/broken", nil))
+	if body := rec.Body.String(); !strings.Contains(body, "event: serialized-error\n") || strings.Contains(body, "callback panic") {
+		t.Fatalf("stream did not end with a sanitized error: %s", body)
+	}
+	if !strings.Contains(logs.String(), "callback panic") {
+		t.Fatalf("the callback's panic was not logged: %s", logs.String())
+	}
 }
 
 func TestHandler_SSEMaxDurationReturnsOverHTTP2(t *testing.T) {

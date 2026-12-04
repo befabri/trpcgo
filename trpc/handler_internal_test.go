@@ -149,7 +149,7 @@ func TestWriteBatchResultsMarshalErrorWrites500(t *testing.T) {
 	}
 }
 
-func TestWriteStreamItemReceiveErrorCallsCallbackAndFormatsSSE(t *testing.T) {
+func TestStreamReceiveErrorCallsCallbackAndFormatsSSE(t *testing.T) {
 	var callbackPath string
 	var callbackErr *trpcgo.Error
 	r := trpcgo.NewRouter(
@@ -170,12 +170,14 @@ func TestWriteStreamItemReceiveErrorCallsCallbackAndFormatsSSE(t *testing.T) {
 	rec := httptest.NewRecorder()
 	cause := errors.New("backend stream failed")
 
+	call := parsedRequest{path: "events", input: json.RawMessage(`{"cursor":"1"}`)}
+	h.reportStreamError(t.Context(), cause, call)
 	closed := h.writeStreamItem(t.Context(), rec, struct {
 		data  any
 		id    string
 		retry int
 		err   error
-	}{err: cause}, parsedRequest{path: "events", input: json.RawMessage(`{"cursor":"1"}`)})
+	}{err: cause}, call)
 
 	if !closed {
 		t.Fatal("writeStreamItem should close stream after receive error")
