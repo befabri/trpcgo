@@ -154,7 +154,7 @@ func checkInputKeys(plan *keyPlan, raw []byte) error {
 		return nil
 	}
 	w := keyWalker{data: raw}
-	err := w.value(plan)
+	err := w.walk(plan)
 	if errors.Is(err, errUnexpectedJSON) {
 		return NewError(CodeParseError, "failed to parse input")
 	}
@@ -165,13 +165,64 @@ func checkInputKeys(plan *keyPlan, raw []byte) error {
 // walk found it.
 var errUnexpectedJSON = errors.New("unexpected JSON")
 
-// keyWalker reads the keys of valid JSON without allocating for them.
+// keyWalker reads the keys of valid JSON without allocating for them. It
+// keeps the objects and arrays it is inside on a stack of its own: recursion
+// would let a client grow the goroutine's stack by megabytes with an input
+// nested ten thousand levels deep.
 type keyWalker struct {
-	data []byte
-	pos  int
-	keys [][]byte // keys of the objects being read, innermost last
+	data   []byte
+	pos    int
+	keys   [][]byte   // keys of the objects being read, innermost last
+	frames []keyFrame // objects and arrays being read, innermost last
 }
 
+// keyFrame is an object or array being read.
+type keyFrame struct {
+	plan  *keyPlan
+	array bool
+	read  bool                // whether a member or element has been read
+	index int                 // the index of the next array element
+	start int                 // where the object's keys begin in keyWalker.keys
+	many  map[string]struct{} // replaces a linear search once an object is large
+}
+
+// walk reads the value at the read position, following plan.
+func (w *keyWalker) walk(plan *keyPlan) error {
+	if err := w.value(plan); err != nil {
+		return err
+	}
+	for len(w.frames) > 0 {
+		f := &w.frames[len(w.frames)-1]
+		w.space()
+		if f.read {
+			switch c := w.next(); {
+			case c == ',':
+			case c == ']' && f.array, c == '}' && !f.array:
+				w.keys = w.keys[:f.start]
+				w.frames = w.frames[:len(w.frames)-1]
+				continue
+			default:
+				return errUnexpectedJSON
+			}
+		}
+		f.read = true
+		var member *keyPlan
+		if f.array {
+			member = f.element()
+		} else {
+			var err error
+			if member, err = w.member(f); err != nil {
+				return err
+			}
+		}
+		if err := w.value(member); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// value moves past a scalar, or into an object or array, following plan.
 func (w *keyWalker) value(plan *keyPlan) error {
 	w.space()
 	if plan == nil {
@@ -179,106 +230,87 @@ func (w *keyWalker) value(plan *keyPlan) error {
 	}
 	switch w.peek() {
 	case '{':
-		return w.object(plan)
+		w.open(plan, '}')
 	case '[':
-		return w.array(plan)
+		w.open(plan, ']')
+	default:
+		return w.skip()
 	}
-	return w.skip()
+	return nil
 }
 
-func (w *keyWalker) array(plan *keyPlan) error {
+// open moves past the bracket that starts an object or array, which ends
+// with closer, and pushes it unless it is empty.
+func (w *keyWalker) open(plan *keyPlan, closer byte) {
 	w.pos++
-	if w.space(); w.peek() == ']' {
+	if w.space(); w.peek() == closer {
 		w.pos++
-		return nil
+		return
 	}
-	for index := 0; ; index++ {
-		elem := plan.elem
-		switch {
-		case plan.kind == planAny:
-			elem = plan
-		case plan.kind == planList && plan.length >= 0 && index >= plan.length:
-			// The decoder skips elements past a fixed array's length; like
-			// json/v2, the walk still rejects a key repeated in them.
-			elem = anyKeys
-		}
-		if err := w.value(elem); err != nil {
-			return err
-		}
-		w.space()
-		switch w.next() {
-		case ',':
-		case ']':
-			return nil
-		default:
-			return errUnexpectedJSON
-		}
-	}
+	w.frames = append(w.frames, keyFrame{plan: plan, array: closer == ']', start: len(w.keys)})
 }
 
-func (w *keyWalker) object(plan *keyPlan) error {
-	w.pos++
-	if w.space(); w.peek() == '}' {
-		w.pos++
-		return nil
+// element returns the plan for the next element of the array f.
+func (f *keyFrame) element() *keyPlan {
+	index := f.index
+	f.index++
+	switch {
+	case f.plan.kind == planAny:
+		return f.plan
+	case f.plan.kind == planList && f.plan.length >= 0 && index >= f.plan.length:
+		// The decoder skips elements past a fixed array's length; like
+		// json/v2, the walk still rejects a key repeated in them.
+		return anyKeys
 	}
-	start := len(w.keys)
-	var many map[string]struct{} // replaces a linear search once an object is large
-	for {
-		w.space()
-		key, err := w.key()
-		if err != nil {
-			return err
+	return f.plan.elem
+}
+
+// member reads the key of the next member of the object f and the colon
+// after it, and returns the plan for its value.
+func (w *keyWalker) member(f *keyFrame) (*keyPlan, error) {
+	w.space()
+	key, err := w.key()
+	if err != nil {
+		return nil, err
+	}
+	if f.many != nil {
+		if _, ok := f.many[string(key)]; ok {
+			return nil, duplicateKeyError(key)
 		}
-		if many != nil {
-			if _, ok := many[string(key)]; ok {
-				return duplicateKeyError(key)
-			}
-			many[string(key)] = struct{}{}
-		} else {
-			if slices.ContainsFunc(w.keys[start:], func(k []byte) bool { return bytes.Equal(k, key) }) {
-				return duplicateKeyError(key)
-			}
-			if w.keys = append(w.keys, key); len(w.keys)-start > 16 {
-				many = make(map[string]struct{}, 2*(len(w.keys)-start))
-				for _, k := range w.keys[start:] {
-					many[string(k)] = struct{}{}
-				}
-			}
+		f.many[string(key)] = struct{}{}
+	} else {
+		if slices.ContainsFunc(w.keys[f.start:], func(k []byte) bool { return bytes.Equal(k, key) }) {
+			return nil, duplicateKeyError(key)
 		}
-		member := plan.elem
-		switch plan.kind {
-		case planAny:
-			member = plan
-		case planStruct:
-			if field, ok := plan.fields[string(key)]; ok {
-				member = field
-			} else if name, ok := plan.spelling[gojson.FoldName(string(key))]; ok {
-				return NewError(CodeBadRequest, fmt.Sprintf("key %s must be spelled %q", gojson.QuoteKey(string(key)), name))
+		if w.keys = append(w.keys, key); len(w.keys)-f.start > 16 {
+			f.many = make(map[string]struct{}, 2*(len(w.keys)-f.start))
+			for _, k := range w.keys[f.start:] {
+				f.many[string(k)] = struct{}{}
 			}
-			// Otherwise the decoder accepted an unknown key: a reserved key
-			// it never saw, or a member the struct's fallback collects.
-		case planMap:
-			if plan.numbers != nil && !gojson.IsNumberKey(plan.numbers, string(key)) {
-				return numberKeyError(plan.numbers, key)
-			}
-		}
-		if w.space(); w.next() != ':' {
-			return errUnexpectedJSON
-		}
-		if err := w.value(member); err != nil {
-			return err
-		}
-		w.space()
-		switch w.next() {
-		case ',':
-		case '}':
-			w.keys = w.keys[:start]
-			return nil
-		default:
-			return errUnexpectedJSON
 		}
 	}
+	plan := f.plan
+	member := plan.elem
+	switch plan.kind {
+	case planAny:
+		member = plan
+	case planStruct:
+		if field, ok := plan.fields[string(key)]; ok {
+			member = field
+		} else if name, ok := plan.spelling[gojson.FoldName(string(key))]; ok {
+			return nil, NewError(CodeBadRequest, fmt.Sprintf("key %s must be spelled %q", gojson.QuoteKey(string(key)), name))
+		}
+		// Otherwise the decoder accepted an unknown key: a reserved key
+		// it never saw, or a member the struct's fallback collects.
+	case planMap:
+		if plan.numbers != nil && !gojson.IsNumberKey(plan.numbers, string(key)) {
+			return nil, numberKeyError(plan.numbers, key)
+		}
+	}
+	if w.space(); w.next() != ':' {
+		return nil, errUnexpectedJSON
+	}
+	return member, nil
 }
 
 func duplicateKeyError(key []byte) error {

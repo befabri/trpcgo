@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -277,6 +278,29 @@ func TestInputKeyPlanPointerCycle(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("planning a pointer type that reaches itself did not end")
+	}
+}
+
+// A client controls how deep its input nests, up to encoding/json's limit of
+// 10000 levels, so the walk keeps off the goroutine's stack: strict input
+// checks every request with a typed input.
+func TestCheckInputKeysKeepsOffTheStack(t *testing.T) {
+	raw := []byte(strings.Repeat(`{"k":[`, 4900) + `{"k":1,"k":2}` + strings.Repeat(`]}`, 4900))
+	plan := inputKeyPlan(reflect.TypeFor[map[string]any]())
+	done := make(chan int64)
+	var err error
+	go func() {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		err = checkInputKeys(plan, raw)
+		runtime.ReadMemStats(&after)
+		done <- int64(after.StackInuse) - int64(before.StackInuse)
+	}()
+	if stack := <-done; stack > 1<<20 {
+		t.Fatalf("checking a 4900-level input grew the stack by %d KiB", stack>>10)
+	}
+	if trpcErr, ok := errors.AsType[*Error](err); !ok || trpcErr.Message != `duplicate key "k" in input` {
+		t.Fatalf("err = %v, want the repeated key at the deepest level", err)
 	}
 }
 
