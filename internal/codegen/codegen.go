@@ -478,7 +478,11 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 			def.Fields[i].Type = fieldType(def.Fields[i], context)
 		}
 		if def.Underlying != nil {
-			def.AliasOf = fieldType(*def.Underlying, context)
+			// Underlying names the type by its schema, which for a generic
+			// instantiation is not the name the public type has.
+			underlying := *def.Underlying
+			underlying.ZodType, underlying.Type = underlying.Type, def.AliasOf
+			def.AliasOf = fieldType(underlying, context)
 		}
 		for i, base := range def.Extends {
 			metadata := base

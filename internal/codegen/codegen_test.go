@@ -1588,6 +1588,46 @@ if (MenúSchema.safeParse({ ...valid, cafes: [{ nombre: "c" }, { nombre: "" }] }
 	}
 }
 
+// A fixed array anywhere in the output makes the generator write the public
+// types again from what the schemas know. An alias of a generic instantiation
+// is known to them under its specialization's name, which is no public type.
+func TestAliasOfGenericInstanceKeepsItsPublicType(t *testing.T) {
+	pkg := types.NewPackage("example.com/pages", "pages")
+	field := func(name string, t types.Type) *types.Var { return types.NewField(token.NoPos, pkg, name, t, false) }
+	user := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "User", nil), types.NewStruct([]*types.Var{
+		field("Name", types.Typ[types.String]),
+	}, []string{`json:"name"`}), nil)
+	param := types.NewTypeParam(types.NewTypeName(token.NoPos, pkg, "T", nil), types.Universe.Lookup("any").Type())
+	page := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "Page", nil), nil, nil)
+	page.SetTypeParams([]*types.TypeParam{param})
+	page.SetUnderlying(types.NewStruct([]*types.Var{field("Items", types.NewSlice(param))}, []string{`json:"items"`}))
+	pageOfUser, err := types.Instantiate(nil, page, []types.Type{user}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userPage := types.NewAlias(types.NewTypeName(token.NoPos, pkg, "UserPage", nil), pageOfUser)
+	input := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "Input", nil), types.NewStruct([]*types.Var{
+		field("Page", userPage),
+		field("Matrix", types.NewArray(types.Typ[types.Int], 2)),
+	}, []string{`json:"page"`, `json:"matrix"`}), nil)
+
+	gen := codegen.Prepare(&analysis.Result{Procedures: []analysis.Procedure{
+		{Path: "save", Type: "mutation", InputType: input, OutputType: userPage},
+	}}, map[string]typemap.TypeMeta{typemap.TypeID(userPage.Obj()): {IsAlias: true}}, nil)
+	var router bytes.Buffer
+	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	if want := "export type UserPage = Page<User>;"; !strings.Contains(router.String(), want) {
+		t.Errorf("types missing %q:\n%s", want, router.String())
+	}
+	var schemas bytes.Buffer
+	if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	tstest.Compile(t, map[string]string{"trpc.ts": router.String(), "zod.ts": schemas.String()}, []string{"--noUnusedLocals", "--noUnusedParameters"})
+}
+
 // A custom rule's predicate is the user's TypeScript. The linker keeps the
 // imports it uses, also where a template literal holds text that would start
 // a comment or a string in code.
