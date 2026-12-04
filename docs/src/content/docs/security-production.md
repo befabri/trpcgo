@@ -49,7 +49,7 @@ router := trpcgo.NewRouter(
 
 Strict input also applies to `RawCall`. Set `trpcgo.WithStrictInput(false)` only when you intentionally want Go's normal `json.Unmarshal` behavior, which ignores unknown fields and accepts ambiguous keys.
 
-Keys that tRPC clients add on their own are not rejected: `direction` on an [infinite query](/frontend-setup/#infinite-queries) whose input declares `cursor`, and `lastEventId` on a [reconnecting subscription](/subscriptions/#reconnect-input). When the input struct does not declare them, they are dropped before decoding. To receive one, declare a field with that exact JSON key, such as `json:"lastEventId"`. Registration fails when a field matches one only by case, such as an untagged `LastEventID`, since strict input would reject every key the client adds.
+Keys that tRPC clients add on their own are not rejected: `direction` on an [infinite query](/frontend-setup/#infinite-queries) whose input declares `cursor`, and `lastEventId` on a [reconnecting subscription](/subscriptions/#reconnect-input). When the input struct does not declare them, they are dropped before decoding. An input type with its own `UnmarshalJSON` receives them as the client sent them, so that method has to accept them. To receive one, declare a field with that exact JSON key, such as `json:"lastEventId"`. Registration fails when a field matches one only by case, such as an untagged `LastEventID`, since strict input would reject every key the client adds.
 
 ## Reject Ambiguous Keys
 

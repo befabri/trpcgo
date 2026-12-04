@@ -22,7 +22,8 @@ const (
 
 // reservedInputKeys returns the protocol keys a client may add to the input
 // of a procedure of type typ that inputType does not declare. The keys are
-// removed from the raw input before strict decoding.
+// removed from the raw input before strict decoding. An input that decodes
+// itself declares nothing and keeps them.
 //
 // The TanStack React Query integration sends direction with every page of an
 // infinite query, which tRPC offers for queries whose input has a cursor. The
@@ -30,7 +31,7 @@ const (
 // input as lastEventId.
 func reservedInputKeys(typ ProcedureType, inputType reflect.Type) []string {
 	st := structType(inputType)
-	if st == nil {
+	if st == nil || inputDecodesByMethod(inputType) {
 		return nil
 	}
 	var keys []string
@@ -53,7 +54,7 @@ func reservedInputKeys(typ ProcedureType, inputType reflect.Type) []string {
 // sends it would fail.
 func reservedKeyFieldError(path string, typ ProcedureType, inputType reflect.Type) error {
 	st := structType(inputType)
-	if st == nil {
+	if st == nil || inputDecodesByMethod(inputType) {
 		return nil
 	}
 	var key string
@@ -76,6 +77,27 @@ func reservedKeyFieldError(path string, typ ProcedureType, inputType reflect.Typ
 	}
 	name := st.FieldByIndex(field.Index).Name
 	return fmt.Errorf("%s %q: input field %s receives the %q key only by case, which strict input rejects; tag it json:%q", typ, path, name, key, key)
+}
+
+// inputDecodesByMethod reports whether encoding/json hands an input of type
+// t, which the router decodes through a pointer it allocates, to a method of
+// the type. The method reads the input's keys itself, so the fields of the
+// type say nothing about them, and it gets the input with every key.
+func inputDecodesByMethod(t reflect.Type) bool {
+	if t == nil {
+		return false
+	}
+	seen := make(map[reflect.Type]bool)
+	for t, pointed := reflect.PointerTo(t), false; !seen[t]; t, pointed = t.Elem(), true {
+		if gojson.DecodesByMethod(t, pointed) {
+			return true
+		}
+		if t.Kind() != reflect.Pointer {
+			break
+		}
+		seen[t] = true
+	}
+	return false
 }
 
 // structType returns the struct type behind t, following pointers, or nil.

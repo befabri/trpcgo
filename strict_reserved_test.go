@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -316,5 +317,108 @@ func TestStrictInputRejectsReservedKeyFieldsAtRegistration(t *testing.T) {
 	events := parseSSEEvents(t, resp, 3)
 	if !slices.ContainsFunc(events, func(e sseEvent) bool { return strings.Contains(e.data, "last=evt-7") }) {
 		t.Errorf("lenient reconnect events = %+v, want the merged event ID", events)
+	}
+}
+
+// selfDecodingInput reads its own keys.
+type selfDecodingInput struct {
+	Topic       string
+	LastEventID string
+}
+
+func (s *selfDecodingInput) UnmarshalJSON(data []byte) error {
+	var keys map[string]string
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	s.Topic, s.LastEventID = keys["topic"], keys["lastEventId"]
+	return nil
+}
+
+// selfDecodingResume and selfDecodingPage read a key tRPC clients add into a
+// field encoding/json would never give it, so no field declares the key.
+type selfDecodingResume struct{ topic, since string }
+
+func (s *selfDecodingResume) UnmarshalJSON(data []byte) error {
+	var keys map[string]string
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	s.topic, s.since = keys["topic"], keys["lastEventId"]
+	return nil
+}
+
+type selfDecodingPage struct {
+	Cursor    string `json:"cursor"`
+	direction string
+}
+
+func (p *selfDecodingPage) UnmarshalJSON(data []byte) error {
+	var keys map[string]string
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	p.Cursor, p.direction = keys["cursor"], keys["direction"]
+	return nil
+}
+
+// The router cannot tell which keys an input that decodes itself reads, so it
+// neither judges the input's fields at registration nor removes the keys
+// tRPC clients add.
+func TestStrictInputLeavesSelfDecodingInputsTheirKeys(t *testing.T) {
+	r := trpcgo.NewRouter()
+	inputs := make(chan selfDecodingInput, 1)
+	if err := trpcgo.Subscribe(r, "events", func(ctx context.Context, input selfDecodingInput) (<-chan string, error) {
+		inputs <- input
+		ch := make(chan string)
+		close(ch)
+		return ch, nil
+	}); err != nil {
+		t.Fatalf("registering an input with an untagged LastEventID field that decodes itself: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/trpc/events?input="+url.QueryEscape(`{"topic":"t"}`), nil)
+	req.Header.Set("Last-Event-Id", "42")
+	rec := httptest.NewRecorder()
+	trpc.NewHandler(r, "/trpc").ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if input := <-inputs; input != (selfDecodingInput{Topic: "t", LastEventID: "42"}) {
+		t.Fatalf("input = %+v, want the topic and the event ID", input)
+	}
+
+	// From an input encoding/json decodes, both keys would be removed here:
+	// no field declares lastEventId, and one declares cursor without
+	// direction.
+	resumes := make(chan selfDecodingResume, 1)
+	trpcgo.MustSubscribe(r, "resume", func(ctx context.Context, input selfDecodingResume) (<-chan string, error) {
+		resumes <- input
+		ch := make(chan string)
+		close(ch)
+		return ch, nil
+	})
+	pages := make(chan selfDecodingPage, 1)
+	trpcgo.MustQuery(r, "page", func(ctx context.Context, input selfDecodingPage) (string, error) {
+		pages <- input
+		return "", nil
+	})
+	h := trpc.NewHandler(r, "/trpc")
+	req = httptest.NewRequest(http.MethodGet, "/trpc/resume?input="+url.QueryEscape(`{"topic":"t"}`), nil)
+	req.Header.Set("Last-Event-Id", "42")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("resume: status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if input := <-resumes; input != (selfDecodingResume{topic: "t", since: "42"}) {
+		t.Errorf("resume: input = %+v, want the topic and the event ID", input)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/page?input="+url.QueryEscape(`{"cursor":"c","direction":"backward"}`), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("page: status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if input := <-pages; input != (selfDecodingPage{Cursor: "c", direction: "backward"}) {
+		t.Errorf("page: input = %+v, want the cursor and the direction", input)
 	}
 }

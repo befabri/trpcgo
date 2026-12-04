@@ -195,7 +195,7 @@ const posts = useInfiniteQuery(trpc.post.list.infiniteQueryOptions(
 ));
 ```
 
-The integration sends `direction` with every page, including the first. Strict input drops it when the input struct does not declare it, so the handler above keeps working. Declare a `Direction` field with the `direction` JSON key only when the handler paginates in both directions. A `Direction` field without that tag fails registration.
+The integration sends `direction` with every page, including the first. Strict input drops it when the input struct does not declare it, so the handler above keeps working. An input type with its own `UnmarshalJSON` receives it as the client sent it. Declare a `Direction` field with the `direction` JSON key only when the handler paginates in both directions. A `Direction` field without that tag fails registration.
 
 ## RouterInputs And RouterOutputs
 

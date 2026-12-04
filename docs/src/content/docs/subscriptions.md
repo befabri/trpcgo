@@ -147,7 +147,7 @@ Sources are checked in this order:
 
 Use `input.LastEventID` to load missed messages from your message store. Your application handles storing and replaying events.
 
-If your input struct does not declare `lastEventId`, strict input drops it instead of rejecting the reconnect. A field that matches `lastEventId` only by case, such as an untagged `LastEventID`, fails registration.
+If your input struct does not declare `lastEventId`, strict input drops it instead of rejecting the reconnect. An input type with its own `UnmarshalJSON` receives it as the client sent it. A field that matches `lastEventId` only by case, such as an untagged `LastEventID`, fails registration.
 
 ## Final Values
 
