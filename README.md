@@ -8,7 +8,7 @@ See the [documentation](https://trpcgo.dev/docs/) for guides and the API referen
 
 ## Install
 
-Requires Go 1.26+. Run these commands in your Go module:
+Requires Go 1.26.11+. Run these commands in your Go module:
 
 ```bash
 # Add the runtime library to your Go module
@@ -169,7 +169,7 @@ See [`examples/start-trpc/`](examples/start-trpc/) for a full working example wi
 
 ## Compatibility
 
-- Go 1.26 or newer.
+- Go 1.26.11 or newer.
 - tRPC v11 client packages. Install `@trpc/server` alongside `@trpc/client` for the generated type imports, even though your server runs in Go.
 - Zod 4.5.4 or newer if you use the generated schemas.
 

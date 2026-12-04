@@ -5,7 +5,7 @@ description: Build one Go tRPC endpoint, generate TypeScript, and call it from a
 
 This guide creates a `user.create` mutation and calls it with a typed tRPC client.
 
-You'll need Go 1.26 or newer and a TypeScript frontend. If you're starting a new Go project, create a module first:
+You'll need Go 1.26.11 or newer and a TypeScript frontend. If you're starting a new Go project, create a module first:
 
 ```bash
 mkdir trpcgo-demo

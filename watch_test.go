@@ -43,7 +43,7 @@ func writeWatchAnalysisModule(t *testing.T, source string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gomod := "module example.com/watched\n\ngo 1.26.0\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(repoRoot) + "\n"
+	gomod := "module example.com/watched\n\ngo 1.26.11\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(repoRoot) + "\n"
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(gomod), 0o644); err != nil {
 		t.Fatal(err)
 	}

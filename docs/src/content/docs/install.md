@@ -3,7 +3,7 @@ title: Install
 description: Add the trpcgo runtime and generator to a Go module.
 ---
 
-trpcgo includes a Go runtime for serving procedures and a generator for frontend types and schemas. You'll need Go 1.26 or newer.
+trpcgo includes a Go runtime for serving procedures and a generator for frontend types and schemas. You'll need Go 1.26.11 or newer.
 
 ## Add The Runtime
 
@@ -77,7 +77,7 @@ npm install zod@^4.5.4
 
 ## Requirements
 
-- Go 1.26 or newer.
+- Go 1.26.11 or newer.
 - tRPC v11 client packages.
 - Zod 4.5.4 or newer when using `--zod` or `WithZodOutput`; see [Compatibility](/reference/compatibility/#zod).
 

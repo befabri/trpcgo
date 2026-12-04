@@ -240,7 +240,7 @@ func TestRunGenerateWritesToStdout(t *testing.T) {
 
 func TestRunGenerateWarnsWhenNoProceduresFound(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/empty\n\ngo 1.26.0\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/empty\n\ngo 1.26.11\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "empty.go"), []byte("package empty\n"), 0o644); err != nil {
@@ -434,7 +434,7 @@ func TestWatchGenerateLoopRegeneratesForConfigReplacement(t *testing.T) {
 // Unnamed scalar inputs need no schema, so there is no Zod module to write.
 func TestRunGenerateRemovesStaleZodWithoutSchemas(t *testing.T) {
 	dir := t.TempDir()
-	gomod := "module example.com/scalars\n\ngo 1.26.0\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(testRepoRoot(t)) + "\n"
+	gomod := "module example.com/scalars\n\ngo 1.26.11\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(testRepoRoot(t)) + "\n"
 	source := `package scalars
 
 import (

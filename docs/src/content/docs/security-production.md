@@ -111,6 +111,8 @@ log.Fatal(server.ListenAndServe())
 
 Subscriptions set their own write deadline, one ping interval after `WithSSEMaxDuration`, so `WriteTimeout` does not cut them short and a client that stops reading is disconnected by then. Middleware that wraps the `http.ResponseWriter` must implement `Unwrap() http.ResponseWriter` for this. With `WithSSEMaxDuration(-1)`, `WriteTimeout` ends every stream instead.
 
+Build with the latest patch release of your Go version. `net/http` security fixes ship in patch releases, and trpcgo requires at least Go 1.26.11 for that reason.
+
 ## Keep Dev Mode Off
 
 `WithDev(true)` adds stack traces to error responses and enables dev generation behavior. Use it locally, not in production.

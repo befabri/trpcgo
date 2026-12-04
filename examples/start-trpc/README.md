@@ -4,7 +4,7 @@ A Go server with a TanStack Start frontend using `@trpc/client` and `@trpc/tanst
 
 ## Setup
 
-You'll need Go 1.26 or newer, Node.js, and npm. Keep the example inside a clone of this repository: the server's `go.mod` uses the local trpcgo module through a `replace` directive.
+You'll need Go 1.26.11 or newer, Node.js, and npm. Keep the example inside a clone of this repository: the server's `go.mod` uses the local trpcgo module through a `replace` directive.
 
 From the repository root, start the Go server:
 
