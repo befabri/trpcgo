@@ -4,10 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1332,6 +1337,422 @@ func TestHandler_SSEConnectionCountDecrementedAfterStream(t *testing.T) {
 	}
 	if got := r.TrackSSEConnection(0); got != 0 {
 		t.Fatalf("SSE connection count = %d, want 0 after stream closes", got)
+	}
+}
+
+// A subscription holds its connection slot from before its resolver runs, so
+// a request over the limit never reaches the resolver, and one whose resolver
+// is slow to return its channel still counts.
+func TestHandler_SSEMaxConnectionsCoversResolverSetup(t *testing.T) {
+	r := trpcgo.NewRouter(trpcgo.WithSSEMaxConnections(1))
+	var calls atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	if err := trpcgo.VoidSubscribe(r, "events", func(ctx context.Context) (<-chan string, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		ch := make(chan string)
+		close(ch)
+		return ch, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := trpc.NewHandler(r, "/trpc")
+	serve := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/events", nil))
+		return rec
+	}
+
+	first := make(chan *httptest.ResponseRecorder)
+	go func() { first <- serve() }()
+	<-entered
+	for range 3 {
+		if rec := serve(); rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("status while the first resolver runs = %d, want 429: %s", rec.Code, rec.Body.String())
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("resolver ran %d times, want once", n)
+	}
+	close(release)
+	if rec := <-first; rec.Code != http.StatusOK {
+		t.Fatalf("admitted subscription: status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if rec := serve(); rec.Code != http.StatusOK {
+		t.Fatalf("after the stream ended: status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandler_SSEConnectionReleasedWhenSetupFails(t *testing.T) {
+	r := trpcgo.NewRouter(trpcgo.WithSSEMaxConnections(1))
+	if err := trpcgo.Subscribe(r, "events", func(ctx context.Context, input echoInput) (<-chan string, error) {
+		return nil, trpcgo.NewError(trpcgo.CodeUnauthorized, "login required")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := trpc.NewHandler(r, "/trpc")
+	for target, want := range map[string]int{
+		"/trpc/events": http.StatusUnauthorized,
+		"/trpc/events?input=" + url.QueryEscape(`{"unknown":1}`): http.StatusBadRequest,
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+		if rec.Code != want {
+			t.Fatalf("%s: status = %d, want %d: %s", target, rec.Code, want, rec.Body.String())
+		}
+		if got := r.TrackSSEConnection(0); got != 0 {
+			t.Fatalf("%s: connection count = %d, want 0", target, got)
+		}
+	}
+}
+
+// WithSSEMaxDuration bounds the whole subscription, so a resolver that is
+// still setting up when it passes is canceled as well. The subscription ends
+// with a return event whether the resolver then returns its channel or the
+// context's error.
+func TestHandler_SSEMaxDurationCoversResolverSetup(t *testing.T) {
+	var reported []*trpcgo.Error
+	r := trpcgo.NewRouter(
+		trpcgo.WithSSEMaxDuration(20*time.Millisecond),
+		trpcgo.WithOnError(func(_ context.Context, err *trpcgo.Error, _ string) { reported = append(reported, err) }),
+	)
+	for path, setUp := range map[string]func(ctx context.Context) (<-chan string, error){
+		"channel": func(ctx context.Context) (<-chan string, error) { return make(chan string), nil },
+		"err":     func(ctx context.Context) (<-chan string, error) { return nil, ctx.Err() },
+		"cause": func(ctx context.Context) (<-chan string, error) {
+			return nil, fmt.Errorf("setup: %w", context.Cause(ctx))
+		},
+	} {
+		if err := trpcgo.VoidSubscribe(r, path, func(ctx context.Context) (<-chan string, error) {
+			<-ctx.Done()
+			return setUp(ctx)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := trpc.NewHandler(r, "/trpc")
+	for _, path := range []string{"channel", "err", "cause"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/"+path, nil).WithContext(ctx))
+		if ctx.Err() != nil {
+			t.Fatalf("%s: the resolver's setup outlived WithSSEMaxDuration", path)
+		}
+		cancel()
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "event: return\n") {
+			t.Fatalf("%s: status %d, body missing max-duration return event: %s", path, rec.Code, rec.Body.String())
+		}
+	}
+	if len(reported) != 0 {
+		t.Fatalf("a subscription ending at its maximum duration reported %v", reported)
+	}
+}
+
+// Guards run before a subscription takes its connection slot, so requests a
+// guard rejects never hold one, however long the guard takes.
+func TestHandler_SSEGuardsRunBeforeTheSlot(t *testing.T) {
+	type userKey struct{}
+	entered, release := make(chan struct{}), make(chan struct{})
+	r := trpcgo.NewRouter(
+		trpcgo.WithSSEMaxConnections(1),
+		trpcgo.WithContextCreator(func(ctx context.Context, req *http.Request) context.Context {
+			if user := req.Header.Get("Authorization"); user != "" {
+				return context.WithValue(ctx, userKey{}, user)
+			}
+			return ctx
+		}),
+	)
+	if err := trpcgo.VoidSubscribe(r, "events", func(ctx context.Context) (<-chan string, error) {
+		ch := make(chan string)
+		close(ch)
+		return ch, nil
+	}, trpcgo.UseGuard(func(ctx context.Context) (context.Context, error) {
+		if ctx.Value(userKey{}) != nil {
+			return ctx, nil
+		}
+		close(entered)
+		<-release // a slow session lookup
+		return nil, trpcgo.NewError(trpcgo.CodeUnauthorized, "login required")
+	})); err != nil {
+		t.Fatal(err)
+	}
+	h := trpc.NewHandler(r, "/trpc")
+
+	anonymous := make(chan int)
+	go func() {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/events", nil))
+		anonymous <- rec.Code
+	}()
+	<-entered
+	req := httptest.NewRequest(http.MethodGet, "/trpc/events", nil)
+	req.Header.Set("Authorization", "alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("authenticated subscription: status = %d, want 200 while a guard rejects another: %s", rec.Code, rec.Body.String())
+	}
+	close(release)
+	if code := <-anonymous; code != http.StatusUnauthorized {
+		t.Fatalf("anonymous subscription: status = %d, want 401", code)
+	}
+	if n := r.TrackSSEConnection(0); n != 0 {
+		t.Fatalf("connection count = %d, want 0", n)
+	}
+}
+
+// A subscription is refused before any of its code runs when the response
+// cannot be streamed.
+func TestHandler_SubscriptionRequiresFlusherBeforeResolver(t *testing.T) {
+	called := false
+	r := setupSubscriptionRouter(t, &called)
+	h := trpc.NewHandler(r, "/trpc")
+	rec := &noFlushResponseWriter{}
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/events", nil))
+	if rec.status != http.StatusInternalServerError || !strings.Contains(rec.body.String(), "streaming not supported") {
+		t.Fatalf("status = %d, want 500 streaming not supported: %s", rec.status, rec.body.String())
+	}
+	if called {
+		t.Fatal("the resolver ran for a response that cannot stream")
+	}
+}
+
+// unwrapWriter wraps a ResponseWriter with only Unwrap, as middleware that
+// records the status does; http.ResponseController reaches Flush and write
+// deadlines through it.
+type unwrapWriter struct{ http.ResponseWriter }
+
+func (u unwrapWriter) Unwrap() http.ResponseWriter { return u.ResponseWriter }
+
+// flushWriter wraps a ResponseWriter with only Flush, hiding everything else
+// the server's writer supports.
+type flushWriter struct{ http.ResponseWriter }
+
+func (f flushWriter) Flush() { f.ResponseWriter.(http.Flusher).Flush() }
+
+// Middleware wrappers reach the server's flushing and write deadlines through
+// Unwrap. A wrapper without Unwrap still streams, but cannot take a write
+// deadline, which the handler reports once.
+func TestHandler_SSEThroughWrappedWriters(t *testing.T) {
+	var reported []string
+	r := trpcgo.NewRouter(
+		trpcgo.WithBatching(true),
+		trpcgo.WithSSEMaxDuration(200*time.Millisecond),
+		trpcgo.WithSSEPingInterval(50*time.Millisecond),
+		trpcgo.WithOnError(func(_ context.Context, err *trpcgo.Error, _ string) { reported = append(reported, err.Error()) }),
+	)
+	if err := trpcgo.VoidSubscribe(r, "idle", func(ctx context.Context) (<-chan string, error) {
+		return make(chan string), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := trpcgo.VoidQuery(r, "ping", func(ctx context.Context) (string, error) { return "pong", nil }); err != nil {
+		t.Fatal(err)
+	}
+	for name, wrap := range map[string]func(http.ResponseWriter) http.ResponseWriter{
+		"unwrap": func(w http.ResponseWriter) http.ResponseWriter { return unwrapWriter{w} },
+		"flush":  func(w http.ResponseWriter) http.ResponseWriter { return flushWriter{w} },
+	} {
+		reported = nil
+		h := trpc.NewHandler(r, "/trpc")
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			h.ServeHTTP(wrap(w), req)
+		}))
+		srv.Config.WriteTimeout = 50 * time.Millisecond
+		srv.Start()
+		for range 2 {
+			resp, err := srv.Client().Get(srv.URL + "/trpc/idle")
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			// Without a deadline of its own the stream ends at the server's
+			// WriteTimeout, before its maximum duration.
+			if returned := err == nil && strings.Contains(string(body), "event: return\n"); returned != (name == "unwrap") {
+				t.Errorf("%s: stream returned = %v (err %v): %s", name, returned, err, body)
+			}
+		}
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/trpc/ping,ping?batch=1", nil)
+		req.Header.Set("trpc-accept", "application/jsonl")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if !strings.Contains(string(body), "pong") {
+			t.Errorf("%s: JSONL batch did not stream: %s", name, body)
+		}
+		srv.Close()
+		if want := map[string]int{"unwrap": 0, "flush": 1}[name]; len(reported) != want || want == 1 && !strings.Contains(reported[0], "write deadline") {
+			t.Errorf("%s: reported %q, want %d write deadline report", name, reported, want)
+		}
+	}
+}
+
+// A client that stops reading blocks the server's writes, where the stream
+// cannot see its maximum duration pass. The write deadline still ends the
+// stream, which cancels its resolver and frees its slot.
+func TestHandler_SSEMaxDurationEndsStreamToStalledReader(t *testing.T) {
+	r := trpcgo.NewRouter(
+		trpcgo.WithSSEMaxConnections(1),
+		trpcgo.WithSSEMaxDuration(50*time.Millisecond),
+		trpcgo.WithSSEPingInterval(50*time.Millisecond),
+	)
+	stopped := make(chan struct{})
+	payload := strings.Repeat("x", 64<<10)
+	if err := trpcgo.VoidSubscribe(r, "flood", func(ctx context.Context) (<-chan string, error) {
+		ch := make(chan string)
+		go func() {
+			defer close(stopped)
+			for {
+				select {
+				case ch <- payload:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return ch, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(trpc.NewHandler(r, "/trpc"))
+	defer srv.Close()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := io.WriteString(conn, "GET /trpc/flood HTTP/1.1\r\nHost: test\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("resolver still running 5s into a 50ms stream whose client stopped reading")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for r.TrackSSEConnection(0) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the stalled stream still holds its connection slot")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// An HTTP/2 write deadline resets the stream once it passes, with or without
+// a write pending, so the stream's deadline must leave its return event time
+// to go out.
+func TestHandler_SSEMaxDurationReturnsOverHTTP2(t *testing.T) {
+	r := trpcgo.NewRouter(
+		trpcgo.WithSSEMaxDuration(50*time.Millisecond),
+		trpcgo.WithSSEPingInterval(500*time.Millisecond),
+	)
+	if err := trpcgo.VoidSubscribe(r, "idle", func(ctx context.Context) (<-chan string, error) {
+		return make(chan string), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(trpc.NewHandler(r, "/trpc"))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+
+	resp, err := srv.Client().Get(srv.URL + "/trpc/idle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if resp.ProtoMajor != 2 {
+		t.Fatalf("protocol = %s, want HTTP/2", resp.Proto)
+	}
+	if err != nil {
+		t.Fatalf("reading the stream: %v (body so far: %s)", err, body)
+	}
+	if !strings.Contains(string(body), "event: return\n") {
+		t.Fatalf("SSE body missing max-duration return event: %s", body)
+	}
+}
+
+// A stream takes its write deadline from WithSSEMaxDuration, so a server
+// WriteTimeout that suits ordinary responses does not cut it short.
+func TestHandler_SSEOutlivesServerWriteTimeout(t *testing.T) {
+	r := trpcgo.NewRouter(
+		trpcgo.WithSSEMaxDuration(300*time.Millisecond),
+		trpcgo.WithSSEPingInterval(50*time.Millisecond),
+	)
+	if err := trpcgo.VoidSubscribe(r, "idle", func(ctx context.Context) (<-chan string, error) {
+		return make(chan string), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(trpc.NewHandler(r, "/trpc"))
+	srv.Config.WriteTimeout = 50 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+
+	resp, err := srv.Client().Get(srv.URL + "/trpc/idle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || !strings.Contains(string(body), "event: return\n") {
+		t.Fatalf("stream ended with %v before its return event: %s", err, body)
+	}
+}
+
+// The deadline a stream sets on its connection must end with it: an HTTP/1.1
+// client sends its next request on the same connection.
+func TestHandler_SSEWriteDeadlineEndsWithStream(t *testing.T) {
+	r := trpcgo.NewRouter(
+		trpcgo.WithSSEMaxDuration(200*time.Millisecond),
+		trpcgo.WithSSEPingInterval(200*time.Millisecond),
+	)
+	if err := trpcgo.VoidSubscribe(r, "events", func(ctx context.Context) (<-chan string, error) {
+		ch := make(chan string)
+		close(ch)
+		return ch, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := trpcgo.VoidQuery(r, "ping", func(ctx context.Context) (string, error) { return "pong", nil }); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(trpc.NewHandler(r, "/trpc"))
+	defer srv.Close()
+	get := func(path string) (body string, reused bool) {
+		t.Helper()
+		trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused }}
+		req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data), reused
+	}
+
+	if body, _ := get("/trpc/events"); !strings.Contains(body, "event: return\n") {
+		t.Fatalf("SSE body missing return event: %s", body)
+	}
+	time.Sleep(500 * time.Millisecond) // past the stream's write deadline
+	body, reused := get("/trpc/ping")
+	if !reused || !strings.Contains(body, "pong") {
+		t.Fatalf("next request: reused connection = %v, body = %s; want pong on the same connection", reused, body)
 	}
 }
 

@@ -128,11 +128,13 @@ The returned context still cancels when the original request context cancels.
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `WithSSEPingInterval(d)` | `10s` | Sends keep-alive `ping` events. |
-| `WithSSEMaxDuration(d)` | `30m` | Closes streams with a `return` event after the duration. `-1` means unlimited. |
+| `WithSSEMaxDuration(d)` | `30m` | Closes streams with a `return` event after the duration, counted from when guards admit the subscription. `-1` means unlimited. |
 | `WithSSEReconnectAfterInactivity(d)` | disabled | Sends `reconnectAfterInactivityMs` in the `connected` event. |
-| `WithSSEMaxConnections(n)` | unlimited | Rejects extra streams with `TOO_MANY_REQUESTS`. |
+| `WithSSEMaxConnections(n)` | unlimited | Rejects extra streams with `TOO_MANY_REQUESTS` once guards admit them, before their resolvers run. |
 
 Use a positive ping interval; `0` uses the default of 10 seconds. For `WithSSEMaxDuration` and `WithSSEMaxConnections`, `0` leaves the current setting unchanged and `-1` removes the limit.
+
+A stream's writes fail one ping interval after its maximum duration, so a client that stops reading cannot keep it open. The stream sets this write deadline itself, which `http.Server.WriteTimeout` does not cut short; with an unlimited duration, `WriteTimeout` applies. Middleware that wraps the `http.ResponseWriter` must implement `Unwrap() http.ResponseWriter`, as chi's and httpsnoop's wrappers do, for the stream to set its deadline. Without it, the handler reports the problem once through `WithOnError`, or the standard logger.
 
 ## Generation Options
 

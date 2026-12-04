@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/befabri/trpcgo"
@@ -25,6 +27,7 @@ type Handler struct {
 	procedures *trpcgo.ProcedureMap
 	basePath   string
 	opts       handlerOptions
+	noDeadline sync.Once // reports a ResponseWriter without write deadlines
 }
 
 // NewHandler creates a tRPC HTTP handler from a trpcgo Router.
@@ -83,11 +86,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := h.requestContext(r)
 	defer cancel()
 	ctx = trpcgo.WithResponseMetadata(ctx)
-	streamCancel := context.CancelFunc(func() {})
 	if !isBatch {
 		if proc, ok := h.procedures.Lookup(calls[0].path); ok && proc.Type() == trpcgo.ProcedureSubscription {
-			ctx, streamCancel = context.WithCancel(ctx)
-			defer streamCancel()
+			h.serveSubscription(ctx, w, r, calls[0])
+			return
 		}
 	}
 
@@ -97,12 +99,125 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	results := h.executeCalls(ctx, r, calls)
+	h.writeCallResults(ctx, w, isBatch, results)
+}
 
-	if !isBatch && trpcgo.IsStreamResult(results[0].response) {
-		h.handleStream(ctx, streamCancel, w, results[0].response, calls[0])
+// errMaxDuration is the cause that cancels a subscription at
+// WithSSEMaxDuration.
+var errMaxDuration = errors.New("trpc: subscription reached its maximum duration")
+
+// serveSubscription runs a subscription call and streams its result. Its
+// guards run first; the connection slot and the maximum duration start once
+// they admit it, before its input is decoded and its resolver runs, so a
+// request over the limit never reaches the resolver and a slow setup counts.
+func (h *Handler) serveSubscription(ctx context.Context, w http.ResponseWriter, r *http.Request, call parsedRequest) {
+	if !flushes(w) {
+		h.writeErrorResponse(w, trpcgo.NewError(trpcgo.CodeInternalServerError, "streaming not supported"), "", ctx, "")
 		return
 	}
-	h.writeCallResults(ctx, w, isBatch, results)
+	proc, ctx, call, err := h.startCall(ctx, r, call)
+	if err == nil {
+		call.input = mergeLastEventId(r, call.input)
+	}
+	if err == nil {
+		var admitted context.Context
+		if admitted, err = h.router.Admit(ctx, proc); err == nil {
+			ctx = admitted
+		}
+	}
+	if err != nil {
+		response, status := h.failCall(ctx, err, call, trpcgo.ProcedureSubscription)
+		h.writeSingleResult(ctx, w, callResult{response: response, status: status})
+		return
+	}
+
+	tracked, ok := h.trackSSEConnection(w, ctx, call.path)
+	if !ok {
+		return
+	}
+	if tracked {
+		defer h.router.TrackSSEConnection(-1)
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if d := h.router.SSEMaxDuration(); d > 0 {
+		timer := time.AfterFunc(d, func() { cancel(errMaxDuration) })
+		defer timer.Stop()
+		restore := h.limitWrites(ctx, w, r, call.path, time.Now().Add(d))
+		defer restore()
+	}
+
+	result, err := h.router.ExecuteEntry(ctx, proc, call.input)
+	switch {
+	case err != nil && context.Cause(ctx) == errMaxDuration && (errors.Is(err, context.Canceled) || errors.Is(err, errMaxDuration)):
+		// The resolver stopped because the subscription reached its
+		// maximum duration while it set up, which ends it as it would end
+		// a stream.
+		if sw, err := h.openStream(ctx, w); err == nil {
+			endStream(ctx, sw)
+		}
+	case err != nil:
+		response, status := h.failCall(ctx, err, call, trpcgo.ProcedureSubscription)
+		h.writeSingleResult(ctx, w, callResult{response: response, status: status})
+	case !trpcgo.IsStreamResult(result):
+		h.writeSingleResult(ctx, w, callResult{response: trpcgo.NewResultEnvelope(result), status: http.StatusOK})
+	default:
+		h.handleStream(ctx, w, result, call)
+	}
+}
+
+// limitWrites sets the write deadline of a subscription that ends at end and
+// returns a function that hands the connection back to the server's own
+// deadline. A write to a client that stopped reading blocks where the stream
+// cannot see its end, so the deadline ends that write too. It falls one ping
+// interval after the end, leaving the return event time to go out: HTTP/2
+// resets a stream once its deadline passes.
+func (h *Handler) limitWrites(ctx context.Context, w http.ResponseWriter, r *http.Request, path string, end time.Time) (restore func()) {
+	rc := http.NewResponseController(w)
+	if err := rc.SetWriteDeadline(end.Add(h.pingInterval())); err != nil {
+		// Only a writer an http.Server hands out has a connection behind it;
+		// an in-memory one such as httptest.ResponseRecorder has none.
+		if errors.Is(err, http.ErrNotSupported) && r.Context().Value(http.ServerContextKey) != nil {
+			h.reportNoDeadline(ctx, w, path)
+		}
+		return func() {}
+	}
+	return func() { _ = rc.SetWriteDeadline(serverWriteDeadline(r)) }
+}
+
+// reportNoDeadline reports, once per handler, that w cannot take a write
+// deadline, so WithSSEMaxDuration cannot end a stream whose client stops
+// reading, and a server WriteTimeout ends every stream. It goes to the error
+// callback, or to the standard logger without one.
+func (h *Handler) reportNoDeadline(ctx context.Context, w http.ResponseWriter, path string) {
+	h.noDeadline.Do(func() {
+		err := trpcgo.WrapError(trpcgo.CodeInternalServerError, "subscription write deadline not supported",
+			fmt.Errorf("%T cannot set a write deadline; a ResponseWriter wrapper must implement Unwrap() http.ResponseWriter", w))
+		if cb := h.router.ErrorCallback(); cb != nil {
+			cb(ctx, err, path)
+			return
+		}
+		log.Printf("trpc: %v", err)
+	})
+}
+
+func (h *Handler) pingInterval() time.Duration {
+	return cmp.Or(h.router.SSEPingInterval(), 10*time.Second)
+}
+
+// flushes reports whether http.ResponseController can flush w: whether w,
+// or a writer it unwraps to, has a Flush or FlushError method.
+func flushes(w http.ResponseWriter) bool {
+	for {
+		switch t := w.(type) {
+		case http.Flusher, interface{ FlushError() error }:
+			return true
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = t.Unwrap()
+		default:
+			return false
+		}
+	}
 }
 
 func (h *Handler) rejectUnsupportedMethod(w http.ResponseWriter, r *http.Request) bool {
@@ -227,54 +342,56 @@ func (h *Handler) writeBatchResults(ctx context.Context, w http.ResponseWriter, 
 }
 
 func (h *Handler) executeCall(ctx context.Context, r *http.Request, call parsedRequest) (any, int) {
+	proc, ctx, call, err := h.startCall(ctx, r, call)
+	if err != nil {
+		var typ trpcgo.ProcedureType
+		if proc != nil {
+			typ = proc.Type()
+		}
+		return h.failCall(ctx, err, call, typ)
+	}
+	result, err := h.router.ExecuteEntry(ctx, proc, call.input)
+	if err != nil {
+		return h.failCall(ctx, err, call, proc.Type())
+	}
+	return trpcgo.NewResultEnvelope(result), http.StatusOK
+}
+
+// startCall finds the procedure call names and checks that the request's
+// method may call it. It returns ctx carrying the procedure's metadata, and
+// the procedure even when the method is refused.
+func (h *Handler) startCall(ctx context.Context, r *http.Request, call parsedRequest) (*trpcgo.ProcedureEntry, context.Context, parsedRequest, error) {
 	proc, ok := h.procedures.Lookup(call.path)
 	if !ok {
-		trpcErr := trpcgo.NewError(trpcgo.CodeNotFound, "procedure not found")
-		if cb := h.router.ErrorCallback(); cb != nil {
-			cb(ctx, trpcErr, call.path)
-		}
-		return h.fmtError(trpcErr, call.path, call.input, ctx, ""), trpcgo.HTTPStatusFromCode(trpcgo.CodeNotFound)
+		return nil, ctx, call, trpcgo.NewError(trpcgo.CodeNotFound, "procedure not found")
 	}
-
 	ctx = trpcgo.WithProcedureMeta(ctx, trpcgo.ProcedureMeta{
 		Path: call.path,
 		Type: proc.Type(),
 		Meta: proc.Meta(),
 	})
-
-	if proc.Type() == trpcgo.ProcedureSubscription {
-		call.input = mergeLastEventId(r, call.input)
-	}
-
 	if err := validateMethod(r.Method, proc.Type(), h.router.AllowMethodOverride()); err != nil {
-		if cb := h.router.ErrorCallback(); cb != nil {
-			cb(ctx, err, call.path)
-		}
-		return h.fmtError(err, call.path, call.input, ctx, proc.Type()), trpcgo.HTTPStatusFromCode(err.Code)
+		return proc, ctx, call, err
 	}
+	return proc, ctx, call, nil
+}
 
-	result, err := h.router.ExecuteEntry(ctx, proc, call.input)
-	if err != nil {
-		trpcErr, ok := errors.AsType[*trpcgo.Error](err)
-		if cb := h.router.ErrorCallback(); cb != nil {
-			callbackErr := trpcErr
-			if !ok {
-				callbackErr = trpcgo.WrapError(trpcgo.CodeInternalServerError, "internal server error", err)
-			}
-			cb(ctx, callbackErr, call.path)
-		}
+// failCall reports err, which ended call, to the error callback and returns
+// the client's response and HTTP status. Any error but a *trpcgo.Error
+// reaches the client as INTERNAL_SERVER_ERROR.
+func (h *Handler) failCall(ctx context.Context, err error, call parsedRequest, typ trpcgo.ProcedureType) (any, int) {
+	trpcErr, ok := errors.AsType[*trpcgo.Error](err)
+	if cb := h.router.ErrorCallback(); cb != nil {
+		reported := trpcErr
 		if !ok {
-			trpcErr = trpcgo.NewError(trpcgo.CodeInternalServerError, "internal server error")
+			reported = trpcgo.WrapError(trpcgo.CodeInternalServerError, "internal server error", err)
 		}
-		return h.fmtError(trpcErr, call.path, call.input, ctx, proc.Type()), trpcgo.HTTPStatusFromCode(trpcErr.Code)
+		cb(ctx, reported, call.path)
 	}
-
-	// Return stream results unwrapped for SSE dispatch.
-	if trpcgo.IsStreamResult(result) {
-		return result, http.StatusOK
+	if !ok {
+		trpcErr = trpcgo.NewError(trpcgo.CodeInternalServerError, "internal server error")
 	}
-
-	return trpcgo.NewResultEnvelope(result), http.StatusOK
+	return h.fmtError(trpcErr, call.path, call.input, ctx, typ), trpcgo.HTTPStatusFromCode(trpcErr.Code)
 }
 
 // fmtError formats an error using the router's error formatter.
@@ -331,58 +448,22 @@ func determineBatchStatus(results []callResult) int {
 	return http.StatusMultiStatus
 }
 
-// handleStream writes SSE for a subscription result using the tRPC SSE format.
-func (h *Handler) handleStream(ctx context.Context, cancel context.CancelFunc, w http.ResponseWriter, result any, call parsedRequest) {
-	defer cancel()
-	ctx = h.procedureContext(ctx, call.path)
-
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		h.writeErrorResponse(w, trpcgo.NewError(trpcgo.CodeInternalServerError, "streaming not supported"), "", ctx, "")
-		return
-	}
-
-	tracked, ok := h.trackSSEConnection(w, ctx, call.path)
-	if !ok {
-		return
-	}
-	if tracked {
-		defer h.router.TrackSSEConnection(-1)
-	}
-
+// handleStream writes SSE for a subscription result using the tRPC SSE
+// format until ctx ends.
+func (h *Handler) handleStream(ctx context.Context, w http.ResponseWriter, result any, call parsedRequest) {
 	consumer := trpcgo.ConsumeStream(result)
 	if consumer == nil {
 		h.writeErrorResponse(w, trpcgo.NewError(trpcgo.CodeInternalServerError, "invalid stream result"), "", ctx, "")
 		return
 	}
+	sw, err := h.openStream(ctx, w)
+	if err != nil {
+		return
+	}
 
-	// SSE headers.
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.Header().Set("Connection", "keep-alive")
-	trpcgo.ApplyResponseMetadata(ctx, w)
-	w.WriteHeader(http.StatusOK)
-
-	// Connected event with client options (tRPC protocol).
-	connData, _ := json.Marshal(struct {
-		ReconnectAfterInactivityMs int `json:"reconnectAfterInactivityMs,omitempty"`
-	}{
-		ReconnectAfterInactivityMs: h.router.SSEReconnectAfterInactivityMs(),
-	})
-	writeSSENamedEvent(w, "connected", connData)
-	flusher.Flush()
-
-	pingInterval := cmp.Or(h.router.SSEPingInterval(), 10*time.Second)
+	pingInterval := h.pingInterval()
 	pingTicker := time.NewTicker(pingInterval)
 	defer pingTicker.Stop()
-
-	var maxTimer <-chan time.Time
-	if d := h.router.SSEMaxDuration(); d > 0 {
-		t := time.NewTimer(d)
-		defer t.Stop()
-		maxTimer = t.C
-	}
 
 	// Recv goroutine.
 	type recvResult struct {
@@ -420,25 +501,90 @@ func (h *Handler) handleStream(ctx context.Context, cancel context.CancelFunc, w
 	for {
 		select {
 		case <-ctx.Done():
-			return
-		case <-maxTimer:
-			cancel()
-			writeSSENamedEvent(w, "return", nil)
-			flusher.Flush()
+			endStream(ctx, sw)
 			return
 		case <-pingTicker.C:
-			writeSSENamedEvent(w, "ping", nil)
-			flusher.Flush()
+			writeSSENamedEvent(sw, "ping", nil)
 		case item := <-recvCh:
-			if h.writeStreamItem(ctx, w, item, call) {
-				cancel()
-				flusher.Flush()
+			if ctx.Err() != nil {
+				endStream(ctx, sw)
 				return
 			}
-			flusher.Flush()
+			if h.writeStreamItem(ctx, sw, item, call) {
+				_ = sw.flush()
+				return
+			}
 			pingTicker.Reset(pingInterval)
 		}
+		if sw.flush() != nil {
+			return
+		}
 	}
+}
+
+// openStream writes the SSE response headers and the connected event, which
+// carries the client options of the tRPC protocol.
+func (h *Handler) openStream(ctx context.Context, w http.ResponseWriter) (*streamWriter, error) {
+	sw := &streamWriter{ResponseWriter: w, rc: http.NewResponseController(w)}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("Connection", "keep-alive")
+	trpcgo.ApplyResponseMetadata(ctx, w)
+	w.WriteHeader(http.StatusOK)
+
+	connData, _ := json.Marshal(struct {
+		ReconnectAfterInactivityMs int `json:"reconnectAfterInactivityMs,omitempty"`
+	}{
+		ReconnectAfterInactivityMs: h.router.SSEReconnectAfterInactivityMs(),
+	})
+	writeSSENamedEvent(sw, "connected", connData)
+	return sw, sw.flush()
+}
+
+// endStream ends a stream whose context is done. One that reached its
+// maximum duration gets the return event, which tRPC clients treat as
+// completion; one whose client went away gets nothing.
+func endStream(ctx context.Context, sw *streamWriter) {
+	if context.Cause(ctx) == errMaxDuration {
+		writeSSENamedEvent(sw, "return", nil)
+		_ = sw.flush()
+	}
+}
+
+// streamWriter keeps the first error from writing or flushing a stream,
+// which then stops. It records write errors because a wrapping
+// ResponseWriter with only a Flush method hides flush errors.
+type streamWriter struct {
+	http.ResponseWriter
+	rc  *http.ResponseController
+	err error
+}
+
+func (s *streamWriter) Write(p []byte) (int, error) {
+	if s.err != nil {
+		return 0, s.err
+	}
+	n, err := s.ResponseWriter.Write(p)
+	s.err = err
+	return n, err
+}
+
+// flush sends what the stream has written and returns its first error.
+func (s *streamWriter) flush() error {
+	if s.err == nil {
+		s.err = s.rc.Flush()
+	}
+	return s.err
+}
+
+// serverWriteDeadline returns the deadline the WriteTimeout of the server
+// serving r sets for writes from now on, or zero for none.
+func serverWriteDeadline(r *http.Request) time.Time {
+	if srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server); ok && srv.WriteTimeout > 0 {
+		return time.Now().Add(srv.WriteTimeout)
+	}
+	return time.Time{}
 }
 
 func (h *Handler) trackSSEConnection(w http.ResponseWriter, ctx context.Context, path string) (tracked bool, ok bool) {
@@ -526,11 +672,11 @@ func (h *Handler) writeFormattedStreamError(ctx context.Context, w http.Response
 
 // writeJSONLStream handles JSONL batch responses with concurrent execution.
 func (h *Handler) writeJSONLStream(ctx context.Context, w http.ResponseWriter, r *http.Request, calls []parsedRequest) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if !flushes(w) {
 		h.writeErrorResponse(w, trpcgo.NewError(trpcgo.CodeInternalServerError, "streaming not supported"), "", ctx, "")
 		return
 	}
+	rc := http.NewResponseController(w)
 
 	n := len(calls)
 
@@ -551,7 +697,7 @@ func (h *Handler) writeJSONLStream(ctx context.Context, w http.ResponseWriter, r
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(headData)
 	_, _ = w.Write([]byte("\n"))
-	flusher.Flush()
+	_ = rc.Flush()
 
 	type indexedResult struct {
 		index    int
@@ -579,7 +725,7 @@ func (h *Handler) writeJSONLStream(ctx context.Context, w http.ResponseWriter, r
 		chunkData := h.marshalJSONLResult(ctx, res.index, res.response, calls[res.index])
 		_, _ = w.Write(chunkData)
 		_, _ = w.Write([]byte("\n"))
-		flusher.Flush()
+		_ = rc.Flush()
 	}
 }
 

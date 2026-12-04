@@ -91,7 +91,25 @@ router := trpcgo.NewRouter(
 )
 ```
 
-Use `-1` only when you intentionally want an unlimited setting.
+Use `-1` only when you intentionally want an unlimited setting. Set `WithSSEMaxConnections` on public APIs: each open stream holds a connection and a goroutine. Both SSE limits count a subscription from when its guards admit it, so requests that fail authentication never hold a slot.
+
+## Set Server Timeouts
+
+Serve with an `http.Server` whose timeouts bound slow clients, rather than `http.ListenAndServe`, which sets none:
+
+```go
+server := &http.Server{
+    Addr:              ":8080",
+    Handler:           mux,
+    ReadHeaderTimeout: 5 * time.Second,
+    ReadTimeout:       30 * time.Second,
+    WriteTimeout:      30 * time.Second,
+    IdleTimeout:       2 * time.Minute,
+}
+log.Fatal(server.ListenAndServe())
+```
+
+Subscriptions set their own write deadline, one ping interval after `WithSSEMaxDuration`, so `WriteTimeout` does not cut them short and a client that stops reading is disconnected by then. Middleware that wraps the `http.ResponseWriter` must implement `Unwrap() http.ResponseWriter` for this. With `WithSSEMaxDuration(-1)`, `WriteTimeout` ends every stream instead.
 
 ## Keep Dev Mode Off
 

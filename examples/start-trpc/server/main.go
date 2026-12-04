@@ -360,6 +360,7 @@ func main() {
 		trpcgo.WithEnumsOutput("../web/gen/enums.ts"),
 		trpcgo.WithSSEPingInterval(5*time.Second),
 		trpcgo.WithSSEMaxDuration(10*time.Minute),
+		trpcgo.WithSSEMaxConnections(1000),
 		trpcgo.WithSSEReconnectAfterInactivity(30*time.Second),
 		trpcgo.WithErrorFormatter(func(input trpcgo.ErrorFormatterInput) any {
 			return map[string]any{
@@ -438,5 +439,12 @@ func main() {
 		log.Printf("WARNING: Listening on %s instead of :8080 — update vite.config.ts proxy to match", addr)
 	}
 	log.Printf("Server listening on %s", addr)
-	log.Fatal(http.Serve(ln, r))
+	server := &http.Server{
+		Handler:           r,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+	log.Fatal(server.Serve(ln))
 }

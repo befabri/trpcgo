@@ -96,10 +96,18 @@ func WithSSEPingInterval(d time.Duration) Option {
 	}
 }
 
-// WithSSEMaxDuration sets the maximum duration for SSE subscriptions.
-// After this duration the server sends a "return" event and closes the
-// connection. httpSubscriptionLink treats this as completion; start a new
-// subscription to continue listening.
+// WithSSEMaxDuration sets the maximum duration of an SSE subscription,
+// counted from when its guards admit it, so decoding its input and setting
+// up its resolver count. When it passes, the server sends a "return" event
+// and closes the connection. httpSubscriptionLink treats this as completion;
+// start a new subscription to continue listening.
+//
+// The stream's writes fail one ping interval after the duration, so a client
+// that stops reading cannot hold it open. This write deadline replaces the
+// http.Server WriteTimeout for the stream, and middleware that wraps the
+// ResponseWriter must implement Unwrap() http.ResponseWriter for the stream
+// to set it.
+//
 // Default is 30 minutes. Set to -1 for unlimited. Passing 0 keeps the default.
 func WithSSEMaxDuration(d time.Duration) Option {
 	return func(o *routerOptions) {
@@ -123,10 +131,12 @@ func WithSSEReconnectAfterInactivity(d time.Duration) Option {
 	}
 }
 
-// WithSSEMaxConnections sets the maximum number of concurrent SSE subscriptions.
-// When the limit is reached, new subscription requests are rejected with
-// a TOO_MANY_REQUESTS (429) error. Default is 0 (unlimited).
-// Set to -1 to explicitly disable the limit. Passing 0 keeps the default.
+// WithSSEMaxConnections sets the maximum number of concurrent SSE
+// subscriptions. A subscription counts from when its guards admit it until
+// its stream ends, so a request over the limit is rejected with
+// TOO_MANY_REQUESTS (429) before its input is decoded or its resolver runs.
+// Default is 0 (unlimited). Set to -1 to explicitly disable the limit.
+// Passing 0 keeps the default.
 func WithSSEMaxConnections(n int) Option {
 	return func(o *routerOptions) {
 		switch {

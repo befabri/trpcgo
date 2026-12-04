@@ -204,6 +204,6 @@ router := trpcgo.NewRouter(
 )
 ```
 
-By default, the server sends a ping every 10 seconds and ends streams after 30 minutes. `WithSSEMaxConnections` rejects extra streams with `TOO_MANY_REQUESTS`.
+By default, the server sends a ping every 10 seconds and ends streams after 30 minutes. `WithSSEMaxConnections` rejects extra streams with `TOO_MANY_REQUESTS`. Both limits count a subscription from when its [guards](/middleware/#guards) admit it, so a request over the limit never reaches its resolver and a slow setup uses up its duration.
 
 Subscribe again after the duration limit if you need to keep listening.
