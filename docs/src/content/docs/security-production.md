@@ -181,7 +181,7 @@ If the Go server runs behind TLS termination and receives internal `http` reques
 
 By default, CSRF protection covers `POST` only. Queries and subscriptions normally use `GET`, so they can reach your handler even when the browser will block JavaScript from reading the response under CORS. Keep state changes in mutations, and check authentication and authorization in every protected procedure. `SameSite=Lax` or `Strict` session cookies also help by keeping cookies out of cross-site subscription requests.
 
-To check browser origins before a subscription handler runs, enable `trpc.WithSubscriptionOriginCheck(true)`. It extends the Origin/Referer check to GET/SSE subscriptions, accepting same-origin requests and origins allowed by `WithTrustedOrigins`, `WithPublicOrigin`, or `WithCORS`. Wildcard CORS does not allow cookie-bearing cross-origin subscriptions through this check. A request with neither header is rejected only when it carries a cookie, so non-cookie API clients can still connect. POST subscriptions go through the CSRF check first.
+When browsers authenticate with cookies, enable `trpc.WithSubscriptionOriginCheck(true)` to check their origin before a subscription handler runs. It extends the Origin/Referer check to GET/SSE subscriptions, accepting same-origin requests and origins allowed by `WithTrustedOrigins`, `WithPublicOrigin`, or `WithCORS`. Wildcard CORS does not allow cookie-bearing cross-origin subscriptions through this check. A request with neither header is rejected only when it carries a cookie, so non-cookie API clients can still connect. POST subscriptions go through the CSRF check first.
 
 ## Treat Reconnect IDs As Untrusted
 
