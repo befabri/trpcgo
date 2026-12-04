@@ -16,6 +16,7 @@ import (
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/tstest"
 	"github.com/befabri/trpcgo/internal/typemap"
+	"github.com/befabri/trpcgo/zodconfig"
 )
 
 func testdataDir(name string) string {
@@ -1532,6 +1533,100 @@ if (!Input_u1C89Schema.safeParse(input).success) throw new Error("rejected a val
 if (Input_u1C89Schema.safeParse({ ...input, name: "" }).success) throw new Error("accepted an empty name");
 `
 		tstest.Run(t, sources, "main.ts")
+	}
+}
+
+// A Go type may be named with letters outside ASCII that TypeScript accepts.
+// The Zod module keeps the private declarations made for it, such as the
+// shape type of a recursive type and the helpers of a fixed array.
+func TestZodModuleDeclaresNonASCIITypeNames(t *testing.T) {
+	pkg := types.NewPackage("example.com/menú", "menu")
+	named := func(name string) *types.Named {
+		return types.NewNamed(types.NewTypeName(token.NoPos, pkg, name, nil), nil, nil)
+	}
+	field := func(name string, t types.Type) *types.Var { return types.NewField(token.NoPos, pkg, name, t, false) }
+	category := named("Categoría")
+	category.SetUnderlying(types.NewStruct([]*types.Var{
+		field("Nombre", types.Typ[types.String]),
+		field("Hijas", types.NewSlice(category)),
+	}, []string{`json:"nombre" validate:"required"`, `json:"hijas"`}))
+	coffee := named("Café")
+	coffee.SetUnderlying(types.NewStruct([]*types.Var{
+		field("Nombre", types.Typ[types.String]),
+	}, []string{`json:"nombre" validate:"required"`}))
+	menu := named("Menú")
+	menu.SetUnderlying(types.NewStruct([]*types.Var{
+		field("Categoria", category),
+		field("Cafes", types.NewArray(coffee, 2)),
+	}, []string{`json:"categoria"`, `json:"cafes" validate:"dive"`}))
+
+	gen := codegen.Prepare(&analysis.Result{Procedures: []analysis.Procedure{
+		{Path: "save", Type: "mutation", InputType: menu, OutputType: menu},
+	}}, nil, nil)
+	var router bytes.Buffer
+	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
+		var schemas bytes.Buffer
+		if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, style, codegen.ZodOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		tstest.Run(t, map[string]string{
+			"trpc.ts": router.String(),
+			"zod.ts":  schemas.String(),
+			"main.ts": `import { MenúSchema } from "./zod";
+
+const valid = { categoria: { nombre: "a", hijas: [{ nombre: "b", hijas: [] }] }, cafes: [{ nombre: "c" }, { nombre: "d" }] };
+if (!MenúSchema.safeParse(valid).success) throw new Error("rejected a valid menu");
+if (MenúSchema.safeParse({ ...valid, categoria: { nombre: "", hijas: [] } }).success) throw new Error("accepted a category without a name");
+// Without dive, validator leaves the elements of hijas alone.
+if (!MenúSchema.safeParse({ ...valid, categoria: { nombre: "a", hijas: [{ nombre: "", hijas: [] }] } }).success) throw new Error("validated a nested category");
+if (MenúSchema.safeParse({ ...valid, cafes: [{ nombre: "c" }, { nombre: "" }] }).success) throw new Error("accepted a coffee without a name");
+`,
+		}, "main.ts")
+	}
+}
+
+// A custom rule's predicate is the user's TypeScript. The linker keeps the
+// imports it uses, also where a template literal holds text that would start
+// a comment or a string in code.
+func TestZodModuleKeepsImportsUsedAfterTemplateText(t *testing.T) {
+	program, err := typemap.CompileValidation(zodconfig.Config{
+		Imports: map[string]string{"hosts": "./hosts", "names": "./names"},
+		Rules: map[string]zodconfig.Rule{
+			"ownurl": {Predicate: "(value) => value.startsWith(`https://${hosts.primary}/`)"},
+			"quoted": {Predicate: "(value) => value !== `don't` && names.allowed(value)"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := types.NewPackage("example.com/links", "links")
+	link := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "Link", nil), types.NewStruct([]*types.Var{
+		types.NewField(token.NoPos, pkg, "URL", types.Typ[types.String], false),
+		types.NewField(token.NoPos, pkg, "Name", types.Typ[types.String], false),
+	}, []string{`json:"url" validate:"ownurl"`, `json:"name" validate:"quoted"`}), nil)
+	gen := codegen.Prepare(&analysis.Result{Procedures: []analysis.Procedure{
+		{Path: "save", Type: "mutation", InputType: link, OutputType: link},
+	}}, nil, program)
+	for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
+		var schemas bytes.Buffer
+		if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, style, codegen.ZodOptions{Validation: program}); err != nil {
+			t.Fatal(err)
+		}
+		tstest.Run(t, map[string]string{
+			"zod.ts":   schemas.String(),
+			"hosts.ts": `export const primary = "example.com";` + "\n",
+			"names.ts": `export const allowed = (value: string): boolean => value !== "admin";` + "\n",
+			"main.ts": `import { LinkSchema } from "./zod";
+
+if (!LinkSchema.safeParse({ url: "https://example.com/a", name: "alice" }).success) throw new Error("rejected a valid link");
+if (LinkSchema.safeParse({ url: "https://other.test/a", name: "alice" }).success) throw new Error("accepted another host");
+if (LinkSchema.safeParse({ url: "https://example.com/a", name: "admin" }).success) throw new Error("accepted a name that is not allowed");
+if (LinkSchema.safeParse({ url: "https://example.com/a", name: "don't" }).success) throw new Error("accepted the quoted name");
+`,
+		}, "main.ts")
 	}
 }
 

@@ -200,8 +200,10 @@ type zodStatement struct {
 }
 
 // zodDeclarationHeader matches the line that starts a top-level declaration or
-// import, capturing its export, its keyword and the identifier it binds.
-var zodDeclarationHeader = regexp.MustCompile(`^(export\s+)?(?:declare\s+)?(?:async\s+)?(?:(function)(?:\s*\*\s*|\s+)|(const|let|var|type|interface|class|enum)\s+|(import)\s+(?:\*\s*as\s+|\{\s*))([A-Za-z_$][\w$]*)`)
+// import, capturing its export, its keyword and the identifier it binds. An
+// identifier takes every character outside ASCII, as
+// typemap.TypeScriptIdentifiers reads them: a Go type may be named Categoría.
+var zodDeclarationHeader = regexp.MustCompile(`^(export\s+)?(?:declare\s+)?(?:async\s+)?(?:(function)(?:\s*\*\s*|\s+)|(const|let|var|type|interface|class|enum)\s+|(import)\s+(?:\*\s*as\s+|\{\s*))([A-Za-z_$\x{80}-\x{10FFFF}][\w$\x{80}-\x{10FFFF}]*)`)
 
 // add appends one top-level statement. A statement whose declaration add
 // cannot read declares nothing, so it is always written.

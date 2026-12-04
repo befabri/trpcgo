@@ -219,16 +219,32 @@ func TestUniqueTypeNamesEscapeWhatTypeScriptRejects(t *testing.T) {
 // a slash after a value divides rather than starting a regular expression.
 func TestTypeScriptIdentifiers(t *testing.T) {
 	for source, want := range map[string][]string{
-		`a / b / c`:                          {"a", "b", "c"},
-		`n[0] / 2 + (m) / k`:                 {"k", "m", "n"},
-		`x = /["'\/]/.test(y); z`:            {"test", "x", "y", "z"},
-		`f(/[/"]/g, g)`:                      {"f", "g"},
-		`return /a"b/.exec(q) // c`:          {"exec", "q", "return"},
-		`"s \" t" + u['v'] + w`:              {"u", "w"},
-		`/* c */ d /** e */`:                 {"d"},
-		"`${v}` + w":                         {"$", "v", "w"},
-		`1e5 + h.i`:                          {"h", "i"},
-		`type A<_T> = { [key in K]: $B<T> }`: {"$B", "A", "K", "T", "_T", "in", "key", "type"},
+		`a / b / c`:                 {"a", "b", "c"},
+		`n[0] / 2 + (m) / k`:        {"k", "m", "n"},
+		`x = /["'\/]/.test(y); z`:   {"test", "x", "y", "z"},
+		`f(/[/"]/g, g)`:             {"f", "g"},
+		`return /a"b/.exec(q) // c`: {"exec", "q", "return"},
+		`"s \" t" + u['v'] + w`:     {"u", "w"},
+		`/* c */ d /** e */`:        {"d"},
+		"`${v}` + w":                {"v", "w"},
+		// The text of a template literal is not code.
+		"`https://${hosts.primary}/` + x": {"hosts", "primary", "x"},
+		"`don't` && names.allowed(value)": {"allowed", "names", "value"},
+		"`a${`b${c}`}d` + e":              {"c", "e"},
+		"`${ {k: v}.k }` + z":             {"k", "v", "z"},
+		"`\\`${q}` + r":                   {"q", "r"},
+		"`unterminated ${s":               {"s"},
+		`1e5 + h.i`:                       {"h", "i"},
+		// A postfix operator leaves a value, which a slash divides.
+		`Number.parseInt(v)! / limits.max <= 1`: {"Number", "limits", "max", "parseInt", "v"},
+		`i++ / n + j-- / m`:                     {"i", "j", "m", "n"},
+		`!/a"b/.test(p) && ++q / r`:             {"p", "q", "r", "test"},
+		`a !== b / c`:                           {"a", "b", "c"},
+		// Apart from a value, an exclamation mark negates what follows.
+		`if (c) !/"/.test(s); z = FooSchema`:       {"FooSchema", "c", "if", "s", "test", "z"},
+		`export default !/"/.test(s) && FooSchema`: {"FooSchema", "default", "export", "s", "test"},
+		"a\n!/\"/.test(s); FooSchema":              {"FooSchema", "a", "s", "test"},
+		`type A<_T> = { [key in K]: $B<T> }`:       {"$B", "A", "K", "T", "_T", "in", "key", "type"},
 	} {
 		if got := slices.Sorted(maps.Keys(TypeScriptIdentifiers(source))); !slices.Equal(got, want) {
 			t.Errorf("%s: identifiers %v, want %v", source, got, want)

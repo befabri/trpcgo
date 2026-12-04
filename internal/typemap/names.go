@@ -183,80 +183,142 @@ var generatedTypeNames = []string{
 }
 
 // TypeScriptIdentifiers returns the identifiers in TypeScript source text,
-// skipping string literals, regular expression literals and comments.
-// Template literals are scanned as code, so an identifier inside one still
-// counts.
+// skipping string literals, regular expression literals, comments and the
+// text of template literals. The code a template literal substitutes with
+// ${ } is scanned, so an identifier inside one still counts.
 func TypeScriptIdentifiers(s string) map[string]bool {
-	identifiers := make(map[string]bool)
+	scanner := identifierScanner{source: s, identifiers: make(map[string]bool)}
+	scanner.code(false)
+	return scanner.identifiers
+}
+
+type identifierScanner struct {
+	source      string
+	pos         int
+	identifiers map[string]bool
+}
+
+// code scans code from the read position to the end of the source, or, in a
+// template literal's substitution, past the brace that closes it.
+func (sc *identifierScanner) code(substitution bool) {
+	s := sc.source
 	identStart := func(r byte) bool {
 		return r == '_' || r == '$' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || r >= utf8.RuneSelf
 	}
 	identPart := func(r byte) bool { return identStart(r) || '0' <= r && r <= '9' }
 	// A slash divides after a value and starts a regular expression elsewhere.
 	value := false
-	for i := 0; i < len(s); {
-		c := s[i]
+	braces := 0
+	for sc.pos < len(s) {
+		c := s[sc.pos]
 		switch {
 		case c == '"' || c == '\'':
-			for i++; i < len(s) && s[i] != c; i++ {
-				if s[i] == '\\' {
-					i++
+			for sc.pos++; sc.pos < len(s) && s[sc.pos] != c; sc.pos++ {
+				if s[sc.pos] == '\\' {
+					sc.pos++
 				}
 			}
-			i++
+			sc.pos++
 			value = true
-		case strings.HasPrefix(s[i:], "//"):
-			end := strings.IndexByte(s[i:], '\n')
+		case c == '`':
+			sc.pos++
+			sc.template()
+			value = true
+		case strings.HasPrefix(s[sc.pos:], "//"):
+			end := strings.IndexByte(s[sc.pos:], '\n')
 			if end < 0 {
-				return identifiers
+				sc.pos = len(s)
+				return
 			}
-			i += end
-		case strings.HasPrefix(s[i:], "/*"):
-			end := strings.Index(s[i+2:], "*/")
+			sc.pos += end
+		case strings.HasPrefix(s[sc.pos:], "/*"):
+			end := strings.Index(s[sc.pos+2:], "*/")
 			if end < 0 {
-				return identifiers
+				sc.pos = len(s)
+				return
 			}
-			i += end + 4
+			sc.pos += end + 4
 		case c == '/' && !value:
 			class := false
-			for i++; i < len(s) && (class || s[i] != '/') && s[i] != '\n'; i++ {
-				switch s[i] {
+			for sc.pos++; sc.pos < len(s) && (class || s[sc.pos] != '/') && s[sc.pos] != '\n'; sc.pos++ {
+				switch s[sc.pos] {
 				case '\\':
-					i++
+					sc.pos++
 				case '[':
 					class = true
 				case ']':
 					class = false
 				}
 			}
-			for i++; i < len(s) && identPart(s[i]); i++ {
+			for sc.pos++; sc.pos < len(s) && identPart(s[sc.pos]); sc.pos++ {
 			}
 			value = true
 		case identStart(c):
-			j := i + 1
-			for j < len(s) && identPart(s[j]) {
-				j++
+			end := sc.pos + 1
+			for end < len(s) && identPart(s[end]) {
+				end++
 			}
-			word := s[i:j]
-			identifiers[word] = true
+			word := s[sc.pos:end]
+			sc.identifiers[word] = true
 			value = !regexpKeywords[word]
-			i = j
+			sc.pos = end
 		case '0' <= c && c <= '9':
 			// A number such as 1e5 is not an identifier.
-			for i++; i < len(s) && (identPart(s[i]) || s[i] == '.'); i++ {
+			for sc.pos++; sc.pos < len(s) && (identPart(s[sc.pos]) || s[sc.pos] == '.'); sc.pos++ {
 			}
 			value = true
 		case c == ')' || c == ']':
 			value = true
-			i++
+			sc.pos++
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
-			i++
+			sc.pos++
+		case c == '!':
+			// Written right after a value, this asserts the value is not
+			// null and leaves it one. Anywhere else it negates what follows.
+			if !value || strings.IndexByte(" \t\n\r", s[sc.pos-1]) >= 0 {
+				value = false
+			}
+			sc.pos++
+		case strings.HasPrefix(s[sc.pos:], "++") || strings.HasPrefix(s[sc.pos:], "--"):
+			// Postfix, the value stays one; prefix, there was none.
+			sc.pos += 2
+		case c == '{':
+			braces++
+			value = false
+			sc.pos++
+		case c == '}':
+			sc.pos++
+			if substitution && braces == 0 {
+				return
+			}
+			braces--
+			value = false
 		default:
 			value = false
-			i++
+			sc.pos++
 		}
 	}
-	return identifiers
+}
+
+// template scans a template literal from after its opening backtick past its
+// closing one. Its text is not code: a quote or two slashes in it start
+// nothing.
+func (sc *identifierScanner) template() {
+	s := sc.source
+	for sc.pos < len(s) {
+		switch {
+		case s[sc.pos] == '\\':
+			sc.pos += 2
+		case s[sc.pos] == '`':
+			sc.pos++
+			return
+		case strings.HasPrefix(s[sc.pos:], "${"):
+			sc.pos += 2
+			sc.code(true)
+		default:
+			sc.pos++
+		}
+	}
 }
 
 // regexpKeywords are the keywords after which a slash starts a regular
