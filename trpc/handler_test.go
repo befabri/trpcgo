@@ -1918,6 +1918,26 @@ func (c *stallingConn) Close() error {
 	return c.Conn.Close()
 }
 
+// A ticker panics on an interval of zero or less.
+func TestHandler_SSENonPositivePingIntervalIsTheDefault(t *testing.T) {
+	r := trpcgo.NewRouter(trpcgo.WithSSEPingInterval(-time.Second))
+	if got := r.SSEPingInterval(); got != 0 {
+		t.Fatalf("SSEPingInterval() = %v, want 0 for the default", got)
+	}
+	if err := trpcgo.VoidSubscribe(r, "events", func(ctx context.Context) (<-chan string, error) {
+		ch := make(chan string)
+		close(ch)
+		return ch, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	trpc.NewHandler(r, "/trpc").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/events", nil))
+	if !strings.Contains(rec.Body.String(), "event: return\n") {
+		t.Fatalf("SSE body missing return event: %s", rec.Body.String())
+	}
+}
+
 // An error in a stream's output hook is reported when it happens. A client
 // that left by then no longer reads the stream, so nothing else would report
 // it.

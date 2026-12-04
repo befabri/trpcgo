@@ -89,10 +89,10 @@ func WithContextCreator(fn func(ctx context.Context, r *http.Request) context.Co
 }
 
 // WithSSEPingInterval sets the keep-alive ping interval for SSE subscriptions.
-// Default is 10 seconds.
+// Default is 10 seconds, which an interval of 0 or less selects.
 func WithSSEPingInterval(d time.Duration) Option {
 	return func(o *routerOptions) {
-		o.ssePingInterval = d
+		o.ssePingInterval = max(d, 0)
 	}
 }
 
