@@ -331,7 +331,7 @@ func (m *Mapper) convert(t types.Type) string {
 		return m.convertAlias(t)
 
 	case *types.TypeParam:
-		return t.Obj().Name()
+		return typeScriptIdentifier(t.Obj().Name())
 
 	case *types.Pointer:
 		return m.convert(t.Elem())
@@ -493,7 +493,7 @@ func (m *Mapper) resolveStructDef(id, name string, named *types.Named) {
 	var params []string
 	if tp := named.TypeParams(); tp != nil {
 		for tparam := range tp.TypeParams() {
-			params = append(params, tparam.Obj().Name())
+			params = append(params, typeScriptIdentifier(tparam.Obj().Name()))
 		}
 	}
 
@@ -573,7 +573,7 @@ func declarationTypeParams(obj types.Object, underlying types.Type) (names, boun
 		return nil, nil
 	}
 	for param := range params.TypeParams() {
-		names = append(names, param.Obj().Name())
+		names = append(names, typeScriptIdentifier(param.Obj().Name()))
 	}
 	return names, typeParamBounds(params, underlying)
 }

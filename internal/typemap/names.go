@@ -2,6 +2,7 @@ package typemap
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -16,12 +17,14 @@ import (
 // a/models.User and b/models.User become AModelsUser and BModelsUser. A type
 // named after a reserved name is prefixed the same way, so wire.Error becomes
 // WireError. A prefixed name that still matches another type's name, or a
-// reserved one, takes a numeric suffix in sorted id order.
+// reserved one, takes a numeric suffix in sorted id order. Every name is an
+// identifier TypeScript accepts, as [typeScriptIdentifier] makes it.
 func UniqueTypeNames(ids []string, shortName, pkgPath func(id string) string) map[string]string {
 	result := make(map[string]string, len(ids))
 	groups := make(map[string][]string)
 	for _, id := range ids {
-		groups[shortName(id)] = append(groups[shortName(id)], id)
+		name := typeScriptIdentifier(shortName(id))
+		groups[name] = append(groups[name], id)
 	}
 	renamed := make(map[string]bool)
 	for name, group := range groups {
@@ -65,11 +68,9 @@ func UniqueTypeNames(ids []string, shortName, pkgPath func(id string) string) ma
 	})
 	used := maps.Clone(reservedTypeNames)
 	for _, id := range ordered {
-		name := result[id]
-		if r, _ := utf8First(name); unicode.IsDigit(r) {
-			name = "_" + name
-			result[id] = name
-		}
+		// A package prefix can begin with a digit.
+		name := typeScriptIdentifier(result[id])
+		result[id] = name
 		if !used[name] {
 			used[name] = true
 			continue
@@ -92,28 +93,55 @@ func boolRank(b bool) int {
 	return 0
 }
 
-func utf8First(s string) (rune, bool) {
-	for _, r := range s {
-		return r, true
+// typeScriptIdentifier returns name as an identifier TypeScript accepts. A
+// rune TypeScript rejects becomes _u and its code point in hex, and a name
+// that begins with a rune TypeScript allows only later gets a leading
+// underscore. Go takes identifier letters and digits from the Unicode version
+// of its toolchain, which can be newer than the one TypeScript knows.
+func typeScriptIdentifier(name string) string {
+	var b strings.Builder
+	for i, r := range name {
+		switch {
+		case unicode.Is(typeScriptIdentifierStart, r):
+		case unicode.Is(typeScriptIdentifierContinue, r):
+			if i == 0 {
+				b.WriteByte('_')
+			}
+		default:
+			fmt.Fprintf(&b, "_u%04X", r)
+			continue
+		}
+		b.WriteRune(r)
 	}
-	return 0, false
+	return b.String()
+}
+
+// typeScriptIdentifierPart reports whether TypeScript accepts r after the
+// first rune of an identifier.
+func typeScriptIdentifierPart(r rune) bool {
+	return unicode.Is(typeScriptIdentifierStart, r) || unicode.Is(typeScriptIdentifierContinue, r)
 }
 
 // packageNameSegments turns each path segment into identifier text, dropping
 // punctuation and capitalizing the letter that follows it: "go-models" becomes
-// GoModels and "github.com" becomes GithubCom.
+// GoModels and "github.com" becomes GithubCom. It keeps the letters and
+// digits TypeScript accepts in an identifier.
 func packageNameSegments(path string) []string {
 	var segments []string
 	for segment := range strings.SplitSeq(path, "/") {
 		var b strings.Builder
 		upper := true
 		for _, r := range segment {
-			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
+			if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' || !typeScriptIdentifierPart(r) {
 				upper = true
 				continue
 			}
 			if upper {
-				r = unicode.ToUpper(r)
+				// A newer Unicode version can pair a letter with a capital
+				// TypeScript does not know yet.
+				if capital := unicode.ToUpper(r); typeScriptIdentifierPart(capital) {
+					r = capital
+				}
 				upper = false
 			}
 			b.WriteRune(r)

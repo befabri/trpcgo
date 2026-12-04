@@ -2,6 +2,8 @@ package codegen_test
 
 import (
 	"bytes"
+	"go/token"
+	"go/types"
 	"io"
 	"path/filepath"
 	"regexp"
@@ -1466,6 +1468,71 @@ func TestTypeParametersMarkUnusedParameters(t *testing.T) {
 export type Use = [Kind<number>, ID<string>, List<number>, Box<boolean, string>, Keyed<"a", "a">, Taken<1, 2>];
 `,
 	}, []string{"--noUnusedLocals", "--noUnusedParameters"})
+}
+
+// Go 1.27 takes identifier letters from Unicode 17, and TypeScript rejects
+// the ones newer than its own tables. The types are built here because an
+// older Go cannot parse source that names them.
+func TestGeneratedNamesAreTypeScriptIdentifiers(t *testing.T) {
+	const newer = "\u1C89" // CYRILLIC CAPITAL LETTER TJE, from Unicode 16
+	pkg := types.NewPackage("example.com/names", "names")
+	named := func(name string, underlying types.Type) *types.Named {
+		return types.NewNamed(types.NewTypeName(token.NoPos, pkg, name, nil), underlying, nil)
+	}
+	param := types.NewTypeParam(types.NewTypeName(token.NoPos, pkg, "P"+newer, nil), types.Universe.Lookup("any").Type())
+	box := named("Box"+newer, nil)
+	box.SetTypeParams([]*types.TypeParam{param})
+	box.SetUnderlying(types.NewStruct([]*types.Var{
+		types.NewField(token.NoPos, pkg, "Value", param, false),
+	}, []string{`json:"value"`}))
+	boxOfString, err := types.Instantiate(nil, box, []types.Type{types.Typ[types.String]}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := named("Input"+newer, types.NewStruct([]*types.Var{
+		types.NewField(token.NoPos, pkg, "Name", types.Typ[types.String], false),
+		types.NewField(token.NoPos, pkg, "Box", boxOfString, false),
+		types.NewField(token.NoPos, pkg, "Note"+newer, types.Typ[types.String], false),
+	}, []string{`json:"name" validate:"required"`, `json:"box"`, ""}))
+
+	gen := codegen.Prepare(&analysis.Result{Procedures: []analysis.Procedure{
+		{Path: "create", Type: "mutation", InputType: input, OutputType: input},
+	}}, nil, nil)
+	var router, enums bytes.Buffer
+	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	if err := codegen.WriteEnums(&enums, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"export interface Input_u1C89 {",
+		"export interface Box_u1C89<P_u1C89> {",
+		"value: P_u1C89;",
+		// A property name is a string, which holds any character.
+		`"Note` + newer + `": string;`,
+	} {
+		if !strings.Contains(router.String(), want) {
+			t.Errorf("types missing %q:\n%s", want, router.String())
+		}
+	}
+	sources := map[string]string{"trpc.ts": router.String(), "enums.ts": enums.String()}
+	tstest.Compile(t, sources, []string{"--noUnusedLocals", "--noUnusedParameters"})
+	for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
+		var schemas bytes.Buffer
+		if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, style, codegen.ZodOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		sources["zod.ts"] = schemas.String()
+		sources["main.ts"] = `import type { Input_u1C89 } from "./trpc";
+import { Input_u1C89Schema } from "./zod";
+
+const input: Input_u1C89 = { name: "a", box: { value: "v" }, "Note` + newer + `": "n" };
+if (!Input_u1C89Schema.safeParse(input).success) throw new Error("rejected a valid input");
+if (Input_u1C89Schema.safeParse({ ...input, name: "" }).success) throw new Error("accepted an empty name");
+`
+		tstest.Run(t, sources, "main.ts")
+	}
 }
 
 // Generic types over basic types, a phantom generic struct, and types named

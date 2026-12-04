@@ -86,6 +86,126 @@ func typeNameKeywords(ctx context.Context, modules string) ([]string, error) {
 	return slices.Sorted(maps.Keys(rejected)), nil
 }
 
+// IdentifierRanges returns the code points the locked TypeScript release
+// accepts in an identifier, as sorted inclusive ranges. Those in start may
+// begin an identifier, and those in continues may only follow. The ranges
+// come from the scanner's tables, and it returns them only if the compiler
+// agrees with them.
+func IdentifierRanges(ctx context.Context) (start, continues []rune, err error) {
+	modules, err := installedModules()
+	if err != nil {
+		return nil, nil, err
+	}
+	list := exec.CommandContext(ctx, "node", "--input-type=module", "-e", `
+const { isIdentifierStart, isIdentifierPart } = await import("typescript/unstable/ast/scanner");
+const ranges = (test) => {
+  const out = [];
+  let low = -1;
+  for (let point = 0; point <= 0x110000; point++) {
+    const ok = point <= 0x10FFFF && test(point);
+    if (ok && low < 0) low = point;
+    if (!ok && low >= 0) { out.push(low, point - 1); low = -1; }
+  }
+  return out;
+};
+process.stdout.write(JSON.stringify({
+  start: ranges((point) => isIdentifierStart(point)),
+  continues: ranges((point) => isIdentifierPart(point) && !isIdentifierStart(point)),
+}));`)
+	list.Dir = filepath.Dir(modules)
+	out, err := list.Output()
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading TypeScript identifier tables: %w", err)
+	}
+	var tables struct{ Start, Continues []rune }
+	if err := json.Unmarshal(out, &tables); err != nil {
+		return nil, nil, fmt.Errorf("reading TypeScript identifier tables: %w", err)
+	}
+	if len(tables.Start) == 0 || len(tables.Start)%2 != 0 || len(tables.Continues)%2 != 0 {
+		return nil, nil, fmt.Errorf("reading TypeScript identifier tables: %d start and %d continue bounds", len(tables.Start), len(tables.Continues))
+	}
+	if err := compileIdentifierProbes(ctx, modules, tables.Start, tables.Continues); err != nil {
+		return nil, nil, err
+	}
+	return tables.Start, tables.Continues, nil
+}
+
+// compileIdentifierProbes returns an error unless the compiler accepts a
+// type name holding each code point the tables list, rejects one holding
+// each code point that borders a range, and rejects one that begins with
+// each code point in continues.
+func compileIdentifierProbes(ctx context.Context, modules string, start, continues []rune) error {
+	dir, err := os.MkdirTemp("", "tstest-identifiers-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	listed := func(ranges []rune, point rune) bool {
+		for i := 0; i < len(ranges); i += 2 {
+			if ranges[i] <= point && point <= ranges[i+1] {
+				return true
+			}
+		}
+		return false
+	}
+	var valid, invalid strings.Builder
+	rejected := 0
+	reject := func(name string) {
+		rejected++
+		fmt.Fprintf(&invalid, "type %s = 0;\n", name)
+	}
+	for i := 0; i < len(start); i += 2 {
+		for point := start[i]; point <= start[i+1]; point++ {
+			fmt.Fprintf(&valid, "type %c_%X = 0;\n", point, point)
+		}
+	}
+	for i := 0; i < len(continues); i += 2 {
+		for point := continues[i]; point <= continues[i+1]; point++ {
+			fmt.Fprintf(&valid, "type _%c_%X = 0;\n", point, point)
+			reject(fmt.Sprintf("%c_%X", point, point))
+		}
+	}
+	for _, ranges := range [][]rune{start, continues} {
+		for i := 0; i < len(ranges); i += 2 {
+			for _, point := range []rune{ranges[i] - 1, ranges[i+1] + 1} {
+				// ASCII punctuation, surrogates and line separators would
+				// change how the rest of the probe file reads.
+				if point < 0x80 || point > 0x10FFFF || 0xD800 <= point && point <= 0xDFFF || point == 0x2028 || point == 0x2029 {
+					continue
+				}
+				if !listed(start, point) && !listed(continues, point) {
+					reject(fmt.Sprintf("_%c_%X", point, point))
+				}
+			}
+		}
+	}
+	for name, source := range map[string]string{"valid.ts": valid.String(), "invalid.ts": invalid.String()} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0o644); err != nil {
+			return err
+		}
+	}
+	compile := func(file string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, filepath.Join(modules, ".bin", "tsc"), "--noEmit", "--target", "ESNext", file)
+		cmd.Dir = dir
+		return cmd.CombinedOutput()
+	}
+	if out, err := compile("valid.ts"); err != nil {
+		return fmt.Errorf("the compiler rejects identifiers its scanner tables allow: %w\n%.2000s", err, out)
+	}
+	out, _ := compile("invalid.ts")
+	failed := make(map[string]bool)
+	for _, match := range regexp.MustCompile(`(?m)^invalid\.ts\((\d+),`).FindAllSubmatch(out, -1) {
+		failed[string(match[1])] = true
+	}
+	for line := 1; line <= rejected; line++ {
+		if !failed[strconv.Itoa(line)] {
+			return fmt.Errorf("the compiler accepts line %d of the identifiers its scanner tables reject:\n%s", line, strings.SplitN(invalid.String(), "\n", line+1)[line-1])
+		}
+	}
+	return nil
+}
+
 var (
 	libReference = regexp.MustCompile(`^/// <reference lib="([^"]+)" />`)
 	libType      = regexp.MustCompile(`^(?:declare )?(?:interface|type|class|namespace|enum) ([A-Za-z_$][\w$]*)`)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/befabri/trpcgo/internal/tstest"
 )
@@ -118,12 +119,98 @@ func TestTypeScriptNamesAreCurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(keywords, typeScriptKeywords) || !slices.Equal(globals, typeScriptGlobalTypes) {
+	start, continues, err := tstest.IdentifierRanges(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(keywords, typeScriptKeywords) || !slices.Equal(globals, typeScriptGlobalTypes) ||
+		!slices.Equal(start, rangeBounds(typeScriptIdentifierStart)) || !slices.Equal(continues, rangeBounds(typeScriptIdentifierContinue)) {
 		t.Fatal("names_gen.go no longer matches the TypeScript release in testdata/zodruntime; run go generate ./internal/typemap")
 	}
 	for _, name := range []string{"Record", "Partial", "Error", "class", "object"} {
 		if !reservedTypeNames[name] {
 			t.Errorf("%s is not reserved", name)
+		}
+	}
+}
+
+// rangeBounds returns the inclusive ranges of table as tstest.IdentifierRanges
+// lists them, joining a range the table splits between its 16 and 32 bit
+// halves.
+func rangeBounds(table *unicode.RangeTable) []rune {
+	var bounds []rune
+	add := func(low, high rune) {
+		if n := len(bounds); n > 0 && bounds[n-1]+1 == low {
+			bounds[n-1] = high
+			return
+		}
+		bounds = append(bounds, low, high)
+	}
+	for _, r := range table.R16 {
+		add(rune(r.Lo), rune(r.Hi))
+	}
+	for _, r := range table.R32 {
+		add(rune(r.Lo), rune(r.Hi))
+	}
+	return bounds
+}
+
+// Go 1.27 takes identifier letters from Unicode 17, and TypeScript rejects
+// the ones newer than its own tables. A name keeps every rune TypeScript
+// accepts.
+func TestTypeScriptIdentifier(t *testing.T) {
+	for name, want := range map[string]string{
+		"":                 "",
+		"User":             "User",
+		"$ok_1":            "$ok_1",
+		"Пользователь":     "Пользователь",
+		"T\u1C89x":         "T_u1C89x",      // Unicode 16
+		"N\U00016EA0":      "N_u16EA0",      // Unicode 17
+		"\u1C89":           "_u1C89",        // nothing else to start with
+		"3d":               "_3d",           // a digit cannot come first
+		"\u0301x":          "_\u0301x",      // nor can a combining mark
+		"a b":              "a_u0020b",      // never a Go identifier
+		"T_u1C89x":         "T_u1C89x",      // already escaped
+		"\u2E2F":           "_u2E2F",        // a Go letter with Pattern_Syntax
+		"a\u200Db":         "a\u200Db",      // a joiner continues an identifier
+		"x\uFFFD":          "x_uFFFD",       // what invalid UTF-8 decodes to
+		"Ǆ\U0001E030":      "Ǆ\U0001E030",   // Unicode 15, known to both
+		"\U0001E030":       "\U0001E030",    // a modifier letter may come first
+		"T\u1C89\u1C8A":    "T_u1C89_u1C8A", // each rune on its own
+		"Über\u00B7Straße": "Über\u00B7Straße",
+	} {
+		if got := typeScriptIdentifier(name); got != want {
+			t.Errorf("typeScriptIdentifier(%q) = %q, want %q", name, got, want)
+		}
+		if got := typeScriptIdentifier(want); got != want {
+			t.Errorf("typeScriptIdentifier(%q) = %q, want it unchanged", want, got)
+		}
+	}
+}
+
+func TestUniqueTypeNamesEscapeWhatTypeScriptRejects(t *testing.T) {
+	ids := []string{
+		"example.com/a.T\u1C89",
+		"example.com/a.T_u1C89",
+		"example.com/3d.Error",
+		"example.com/\u1C8Awire.Error",
+		"example.com/\u019Bwire.Record",
+	}
+	got := UniqueTypeNames(ids, shortTypeName, typePackagePath)
+	want := map[string]string{
+		// Two types of one package that escape to the same name stay apart.
+		"example.com/a.T\u1C89": "ExampleComAT_u1C892",
+		"example.com/a.T_u1C89": "ExampleComAT_u1C89",
+		"example.com/3d.Error":  "_3dError",
+		// A package path keeps only what TypeScript accepts, so nothing is
+		// left of the first letter, and Go's newer capital of the second is
+		// one TypeScript does not know.
+		"example.com/\u1C8Awire.Error":  "WireError",
+		"example.com/\u019Bwire.Record": "\u019BwireRecord",
+	}
+	for id, name := range want {
+		if got[id] != name {
+			t.Errorf("%q = %q, want %q", id, got[id], name)
 		}
 	}
 }
