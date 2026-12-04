@@ -201,7 +201,7 @@ type StreamInput struct {
 
 ## Register Before Serving
 
-Register every procedure, guard, and middleware before the server starts accepting requests. A handler serves its router as it is at each request, so a request that arrives during setup would meet procedures whose guards are not all in place yet.
+Register every procedure, guard, and middleware before you create the handler. `trpc.NewHandler` seals its router, so no request meets a procedure whose guards are not all in place: a registration that comes later returns an error, and `Use` and `UseGuard` panic.
 
 ## Generate In CI
 

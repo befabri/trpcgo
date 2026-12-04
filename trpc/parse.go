@@ -20,10 +20,7 @@ import (
 type parsedRequest struct {
 	path  string
 	input json.RawMessage
-	// proc is the procedure path named when the request arrived, or nil when
-	// it named none. Every check on the call and the call itself use it, so
-	// a registration during the request cannot change what the call is
-	// between two of them.
+	// proc is the procedure path names, or nil when it names none.
 	proc *trpcgo.ProcedureEntry
 }
 

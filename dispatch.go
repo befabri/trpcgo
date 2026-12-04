@@ -11,10 +11,8 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
-	"runtime"
 	"runtime/debug"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -85,36 +83,13 @@ func (pm *ProcedureMap) Len() int {
 
 // BuildProcedureMap creates a frozen snapshot of all registered procedures
 // with their guards and pre-computed middleware chains. The router keeps the
-// snapshot until a registration, guard or middleware changes it, so a
-// protocol handler that calls this for each request serves the router as it
-// is at the time, at the cost of a lock.
+// snapshot until a registration, guard or middleware changes it, which
+// nothing does once the router is sealed. A protocol handler takes its
+// procedures from [Router.Seal] instead.
 //
 // The snapshot is independent of the Router — subsequent registrations or
 // middleware additions do not affect it.
-//
-// A procedure keeps its middleware chain from one snapshot to the next, so
-// its middleware wraps it once and whatever that keeps for the procedure
-// lasts. Only [Router.Use] builds the chains again: global middleware added
-// later wraps every procedure anew.
 func (r *Router) BuildProcedureMap() *ProcedureMap {
-	if cached := r.currentProcedureMap(); cached != nil {
-		return cached
-	}
-	// One snapshot is built at a time. Requests that find the router
-	// changed wait here for the first of them and share what it built.
-	if !r.build.TryLock() {
-		// A middleware that calls the router while it wraps a procedure
-		// would wait here for the snapshot it is part of.
-		if id := goroutineID(); id != 0 && id == r.builder.Load() {
-			panic("trpcgo: a middleware called its router while it wraps a procedure; Call, RawCall, BuildProcedureMap and trpc.NewHandler belong in the handler it returns")
-		}
-		r.build.Lock()
-	}
-	r.builder.Store(goroutineID())
-	defer func() {
-		r.builder.Store(0)
-		r.build.Unlock()
-	}()
 	r.mu.RLock()
 	if cached := r.procedureMap; cached != nil && cached.generation == r.generation {
 		r.mu.RUnlock()
@@ -124,18 +99,10 @@ func (r *Router) BuildProcedureMap() *ProcedureMap {
 	procedures, guards, middleware := maps.Clone(r.procedures), slices.Clone(r.guards), slices.Clone(r.middleware)
 	r.mu.RUnlock()
 
-	// Middleware is application code that may call Use, so it wraps the
-	// procedures outside the router lock.
-	if r.chains == nil {
-		r.chains = make(map[*procedure]middlewareChain)
-	}
+	// applyMiddleware runs application code that may call Use, so it must
+	// run outside the router lock.
 	entries := make(map[string]*ProcedureEntry, len(procedures))
 	for path, proc := range procedures {
-		chain, ok := r.chains[proc]
-		if !ok || chain.global != len(middleware) {
-			chain = middlewareChain{handler: applyMiddleware(proc.handler, middleware, proc.middleware), global: len(middleware)}
-			r.chains[proc] = chain
-		}
 		entries[path] = &ProcedureEntry{
 			path:            path,
 			typ:             proc.typ,
@@ -145,7 +112,7 @@ func (r *Router) BuildProcedureMap() *ProcedureMap {
 			keyPlan:         proc.keyPlan,
 			outputType:      proc.outputType,
 			guards:          entryGuards(guards, proc.guards),
-			handler:         chain.handler,
+			handler:         applyMiddleware(proc.handler, middleware, proc.middleware),
 			outputValidator: proc.outputValidator,
 			outputParser:    proc.outputParser,
 		}
@@ -153,44 +120,14 @@ func (r *Router) BuildProcedureMap() *ProcedureMap {
 	result := &ProcedureMap{entries: entries, generation: generation}
 	r.mu.Lock()
 	if r.generation == generation {
-		r.procedureMap = result
+		if cached := r.procedureMap; cached != nil && cached.generation == generation {
+			result = cached
+		} else {
+			r.procedureMap = result
+		}
 	}
 	r.mu.Unlock()
 	return result
-}
-
-// currentProcedureMap returns the snapshot of the router as it is now, or
-// nil when it has changed since one was built.
-func (r *Router) currentProcedureMap() *ProcedureMap {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if cached := r.procedureMap; cached != nil && cached.generation == r.generation {
-		return cached
-	}
-	return nil
-}
-
-// goroutineID returns the number the runtime gives the calling goroutine, or
-// 0 if a stack trace no longer starts with it. The runtime has no other way
-// to tell a goroutine its own identity; golang.org/x/net/http2 reads it the
-// same way for its own checks.
-func goroutineID() uint64 {
-	var buf [64]byte
-	fields := bytes.Fields(buf[:runtime.Stack(buf[:], false)])
-	if len(fields) < 2 || string(fields[0]) != "goroutine" {
-		return 0
-	}
-	id, _ := strconv.ParseUint(string(fields[1]), 10, 64)
-	return id
-}
-
-// middlewareChain is a procedure's handler wrapped in its own middleware and
-// in the router's global middleware, of which there were global when it was
-// built. Global middleware is only ever added, so their number tells whether
-// the chain is current.
-type middlewareChain struct {
-	handler HandlerFunc
-	global  int
 }
 
 // entryGuards returns the guards a procedure runs: the global ones, shared

@@ -18,12 +18,9 @@ type Router struct {
 	middleware   []Middleware
 	generation   uint64
 	procedureMap *ProcedureMap
-	// build is held while a procedure map is built, so that middleware,
-	// which is application code and may keep state, wraps one procedure at
-	// a time. It guards chains. builder is the goroutine that holds it.
-	build          sync.Mutex
-	builder        atomic.Uint64
-	chains         map[*procedure]middlewareChain
+	// sealed is set once a handler serves the router. Its procedures, guards
+	// and middleware are final from then on.
+	sealed         bool
 	opts           routerOptions
 	sseConnections atomic.Int64
 	watcherOnce    sync.Once
@@ -50,29 +47,61 @@ func NewRouter(opts ...Option) *Router {
 	return r
 }
 
-// Use adds global middleware that applies to all procedures.
+// errSealed reports a change to a router that a handler serves.
+var errSealed = errors.New("the router is sealed: a handler serves it as it was set up, so register procedures and add guards and middleware before trpc.NewHandler")
+
+// Seal ends the router's setup and returns its procedures with their guards
+// and middleware chains. A protocol handler calls it when it is created.
+//
+// A sealed router no longer changes: registering a procedure and
+// [Router.Merge] return an error, and [Router.Use] and [Router.UseGuard]
+// panic. What a handler serves is then what was set up before it, with every
+// guard in place, and a procedure or a guard that comes too late is reported
+// where it is added instead of being served half configured or not at all.
+// To serve other procedures, set up another router.
+//
+// Sealing again, as a second handler for the router does, returns the same
+// procedures.
+func (r *Router) Seal() *ProcedureMap {
+	r.mu.Lock()
+	r.sealed = true
+	r.mu.Unlock()
+	return r.BuildProcedureMap()
+}
+
+// Use adds global middleware that applies to all procedures. It panics once
+// the router is sealed, where the middleware would wrap nothing.
 func (r *Router) Use(mw ...Middleware) {
+	if len(mw) == 0 {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.middleware = append(r.middleware, mw...)
-	if len(mw) > 0 {
-		r.generation++
+	if r.sealed {
+		panic("trpcgo: Use: " + errSealed.Error())
 	}
+	r.middleware = append(r.middleware, mw...)
+	r.generation++
 }
 
 // UseGuard adds global guards, which run before every procedure's own
 // guards and before its input is decoded. It panics if a guard is nil, which
-// would fail every call.
+// would fail every call, and once the router is sealed, where the guard
+// would admit no call.
 func (r *Router) UseGuard(guards ...Guard) {
 	if slices.ContainsFunc(guards, func(g Guard) bool { return g == nil }) {
 		panic("trpcgo: UseGuard: nil guard")
 	}
+	if len(guards) == 0 {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.guards = append(r.guards, guards...)
-	if len(guards) > 0 {
-		r.generation++
+	if r.sealed {
+		panic("trpcgo: UseGuard: " + errSealed.Error())
 	}
+	r.guards = append(r.guards, guards...)
+	r.generation++
 }
 
 // register adds a procedure whose handler returns outputType, configured by
@@ -83,6 +112,9 @@ func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, i
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.sealed {
+		return fmt.Errorf("trpcgo: procedure %q: %w", path, errSealed)
+	}
 	if _, exists := r.procedures[path]; exists {
 		return fmt.Errorf("trpcgo: procedure %q already registered", path)
 	}
@@ -138,6 +170,9 @@ func (r *Router) Merge(sources ...*Router) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.sealed {
+		return fmt.Errorf("trpcgo: Merge: %w", errSealed)
+	}
 
 	type entry struct {
 		path   string

@@ -31,7 +31,7 @@ trpcgo.MustMutation(router, "user.update", updateUser,
 )
 ```
 
-The returned context carries on to later guards, middleware, and the handler; return `ctx` to keep it as it is. Global guards run first, then per-procedure guards in the order you pass them. A procedure [merged](/router-options/#router-merging) from another router keeps that router's global guards, which run after the merging router's own. Add global guards before the server starts, as with middleware. A guard sees the procedure through `GetProcedureMeta(ctx)` but not its input, so keep checks that need the input, such as access to the record it names, in middleware.
+The returned context carries on to later guards, middleware, and the handler; return `ctx` to keep it as it is. Global guards run first, then per-procedure guards in the order you pass them. A procedure [merged](/router-options/#router-merging) from another router keeps that router's global guards, which run after the merging router's own. Add global guards before you create the handler, as with middleware; `UseGuard` panics afterwards. A guard sees the procedure through `GetProcedureMeta(ctx)` but not its input, so keep checks that need the input, such as access to the record it names, in middleware.
 
 ## Middleware
 
@@ -43,11 +43,11 @@ type Middleware func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc
 
 `HandlerFunc` receives the decoded Go input, or `nil` for a void procedure. Input decoding and any configured validation happen before middleware, so invalid requests never enter the middleware chain.
 
-The router calls a middleware once for each procedure. A value it creates before it returns the handler, such as a rate limiter, belongs to that procedure and is kept. Global middleware added after the server starts wraps every procedure again, which starts those values over.
+Once a router is sealed, every handler and server-side call runs the same wrapped handler for a procedure. A value the middleware creates before it returns that handler, such as a rate limiter, belongs to the procedure and is kept.
 
 ### Global Middleware
 
-Global middleware applies to every procedure on a router. Add it before the server starts.
+Global middleware applies to every procedure on a router. Add it before you create the handler; `Use` panics afterwards.
 
 ```go
 router.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {

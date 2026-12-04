@@ -26,7 +26,7 @@ mux.Handle("/trpc/", trpc.NewHandler(router, "/trpc"))
 The base path is stripped before procedure lookup. With base path `/trpc`, `/trpc/user.get` maps to procedure `user.get`.
 
 :::caution
-The handler serves the router as it is at each request. Register procedures, merge routers, and add global guards and middleware before the server starts.
+`trpc.NewHandler` seals the router. Register procedures, merge routers, and add global guards and middleware before you create the handler; afterwards they fail.
 :::
 
 ## Request Options

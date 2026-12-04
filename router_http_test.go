@@ -768,122 +768,68 @@ func TestRouterMergeMethod(t *testing.T) {
 	}
 }
 
-// A handler serves its router as it is at each request. A handler that kept
-// the router it was created with would serve calls without a guard added
-// later, while Call and RawCall ran it.
-func TestHandlerFollowsItsRouter(t *testing.T) {
+// A handler seals its router: it serves what was set up before it. A
+// procedure, a merge, a guard or a middleware that comes later is refused
+// where it is added. Serving it would let requests meet a router half set
+// up, and leaving it out of the handler would skip a guard for every HTTP
+// call while server-side calls ran it.
+func TestHandlerSealsItsRouter(t *testing.T) {
+	ping := func(context.Context) (string, error) { return "pong", nil }
 	router := trpcgo.NewRouter()
-	trpcgo.MustVoidQuery(router, "before", func(ctx context.Context) (string, error) { return "ok", nil })
-	server := newTestServer(t, trpc.NewHandler(router, "/trpc"))
-	status := func(path string) int {
-		resp := mustGet(t, server, path)
-		defer func() { _ = resp.Body.Close() }()
-		return resp.StatusCode
-	}
-	if code := status("/trpc/before"); code != http.StatusOK {
-		t.Fatalf("before: status = %d, want 200", code)
-	}
-	if code := status("/trpc/after"); code != http.StatusNotFound {
-		t.Fatalf("after, not registered yet: status = %d, want 404", code)
-	}
+	trpcgo.MustVoidQuery(router, "before", ping)
+	handler := trpc.NewHandler(router, "/trpc")
 
-	trpcgo.MustVoidQuery(router, "after", func(ctx context.Context) (string, error) { return "ok", nil })
-	if code := status("/trpc/after"); code != http.StatusOK {
-		t.Fatalf("after, registered once the handler existed: status = %d, want 200", code)
+	if err := trpcgo.VoidQuery(router, "after", ping); err == nil || !strings.Contains(err.Error(), "sealed") {
+		t.Errorf("registering on a sealed router: %v, want its refusal", err)
 	}
+	source := trpcgo.NewRouter()
+	trpcgo.MustVoidQuery(source, "merged", ping)
+	if err := router.Merge(source); err == nil || !strings.Contains(err.Error(), "sealed") {
+		t.Errorf("merging into a sealed router: %v, want its refusal", err)
+	}
+	for name, change := range map[string]func(){
+		"MustVoidQuery": func() { trpcgo.MustVoidQuery(router, "must", ping) },
+		"UseGuard": func() {
+			router.UseGuard(func(ctx context.Context) (context.Context, error) { return ctx, nil })
+		},
+		"Use": func() { router.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc { return next }) },
+	} {
+		func() {
+			defer func() {
+				if value := recover(); value == nil || !strings.Contains(fmt.Sprint(value), "sealed") {
+					t.Errorf("%s on a sealed router: panic = %v, want its refusal", name, value)
+				}
+			}()
+			change()
+		}()
+	}
+	// Adding nothing changes nothing.
+	router.Use()
+	router.UseGuard()
 
-	merged := trpcgo.NewRouter()
-	trpcgo.MustVoidQuery(merged, "merged", func(ctx context.Context) (string, error) { return "ok", nil })
-	if err := router.Merge(merged); err != nil {
-		t.Fatal(err)
-	}
-	if code := status("/trpc/merged"); code != http.StatusOK {
-		t.Fatalf("merged once the handler existed: status = %d, want 200", code)
-	}
-
-	router.UseGuard(func(context.Context) (context.Context, error) {
-		return nil, trpcgo.NewError(trpcgo.CodeUnauthorized, "login required")
-	})
-	for _, path := range []string{"/trpc/before", "/trpc/after", "/trpc/merged"} {
-		if code := status(path); code != http.StatusUnauthorized {
-			t.Errorf("%s after a guard was added: status = %d, want 401", path, code)
-		}
-	}
-	if _, err := trpcgo.Call[any, string](router, t.Context(), "before", nil); err == nil {
-		t.Error("Call skipped the guard")
-	}
-}
-
-// A request reads its router once. A subscription registered while the
-// request is on its way was unknown to the checks that refuse a foreign
-// origin and a batched subscription, so the request must not reach it either.
-func TestHandlerServesOneRouterPerRequest(t *testing.T) {
-	// The context creator runs between those checks and the call, which is
-	// where another goroutine's registration could land.
-	newRouter := func() (*trpcgo.Router, *atomic.Int32) {
-		var router *trpcgo.Router
-		var once sync.Once
-		started := new(atomic.Int32)
-		router = trpcgo.NewRouter(trpcgo.WithBatching(true), trpcgo.WithContextCreator(func(ctx context.Context, _ *http.Request) context.Context {
-			once.Do(func() {
-				trpcgo.MustVoidSubscribe(router, "late", func(context.Context) (<-chan string, error) {
-					started.Add(1)
-					ch := make(chan string, 1)
-					ch <- "secret"
-					close(ch)
-					return ch, nil
-				})
-			})
-			return ctx
-		}))
-		trpcgo.MustVoidQuery(router, "ping", func(context.Context) (string, error) { return "pong", nil })
-		return router, started
-	}
-	serve := func(h http.Handler, target string, header http.Header) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, target, nil)
-		for name, values := range header {
-			req.Header[name] = values
-		}
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		return rec
-	}
-
-	t.Run("origin check", func(t *testing.T) {
-		router, started := newRouter()
-		h := trpc.NewHandler(router, "/trpc", trpc.WithSubscriptionOriginCheck(true))
-		foreign := http.Header{"Origin": {"https://evil.example"}, "Cookie": {"session=1"}}
-		if rec := serve(h, "/trpc/late", foreign); rec.Code != http.StatusNotFound {
-			t.Errorf("request during which the subscription was registered: status = %d, want 404: %s", rec.Code, rec.Body)
-		}
-		if rec := serve(h, "/trpc/late", foreign); rec.Code != http.StatusForbidden {
-			t.Errorf("next request: status = %d, want 403: %s", rec.Code, rec.Body)
-		}
-		if n := started.Load(); n != 0 {
-			t.Errorf("subscription ran %d times for an origin the handler refuses", n)
-		}
-	})
-
-	for _, accept := range []string{"", "application/jsonl"} {
-		t.Run("batch "+accept, func(t *testing.T) {
-			router, started := newRouter()
-			h := trpc.NewHandler(router, "/trpc")
-			header := http.Header{}
-			if accept != "" {
-				header.Set("trpc-accept", accept)
+	// Every handler of the router and its server-side calls see one router.
+	for _, h := range []http.Handler{handler, trpc.NewHandler(router, "/trpc")} {
+		for path, want := range map[string]int{"before": http.StatusOK, "after": http.StatusNotFound, "merged": http.StatusNotFound, "must": http.StatusNotFound} {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/"+path, nil))
+			if rec.Code != want {
+				t.Errorf("%s: status = %d, want %d", path, rec.Code, want)
 			}
-			rec := serve(h, "/trpc/late,ping?batch=1", header)
-			if body := rec.Body.String(); !strings.Contains(body, `"NOT_FOUND"`) || !strings.Contains(body, `"pong"`) {
-				t.Errorf("request during which the subscription was registered: status = %d, body = %s, want NOT_FOUND and pong", rec.Code, body)
-			}
-			if rec := serve(h, "/trpc/late,ping?batch=1", header); rec.Code != http.StatusBadRequest {
-				t.Errorf("next request: status = %d, want 400: %s", rec.Code, rec.Body)
-			}
-			if n := started.Load(); n != 0 {
-				t.Errorf("subscription ran %d times inside a batch", n)
-			}
-		})
+		}
 	}
+	if _, err := trpcgo.Call[any, string](router, t.Context(), "before", nil); err != nil {
+		t.Errorf("Call(before): %v", err)
+	}
+	if _, err := trpcgo.Call[any, string](router, t.Context(), "after", nil); err == nil {
+		t.Error("Call reached a procedure the sealed router refused")
+	}
+	if first, again := router.Seal(), router.Seal(); first != again {
+		t.Error("sealing again built other procedures")
+	}
+
+	// A router no handler serves stays open, also one merged from.
+	trpcgo.MustVoidQuery(source, "more", ping)
+	source.UseGuard(func(ctx context.Context) (context.Context, error) { return ctx, nil })
 }
 
 func TestWithOutputParserCodegenReflectionUsesUnknown(t *testing.T) {

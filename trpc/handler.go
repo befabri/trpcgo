@@ -26,6 +26,7 @@ import (
 // wire protocol. Create one via [NewHandler].
 type Handler struct {
 	router     *trpcgo.Router
+	procedures *trpcgo.ProcedureMap
 	basePath   string
 	opts       handlerOptions
 	noDeadline sync.Once // reports a ResponseWriter without write deadlines
@@ -36,22 +37,20 @@ type Handler struct {
 // basePath is the URL prefix stripped before procedure lookup
 // (e.g., "/trpc" means /trpc/user.getById → procedure "user.getById").
 //
-// The handler serves the router as it is when each request arrives: a
-// procedure, guard or middleware added to the router later applies to the
-// requests that follow.
+// NewHandler seals the router: the handler serves the procedures, guards and
+// middleware the router has now, and adding to the router afterwards fails
+// as [trpcgo.Router.Seal] describes. Set the router up first.
 func NewHandler(r *trpcgo.Router, basePath string, opts ...HandlerOption) *Handler {
 	r.StartDevWatcher()
 	handlerOpts := defaultHandlerOptions()
 	for _, opt := range opts {
 		opt(&handlerOpts)
 	}
-	// Building the procedures now runs the router's middleware constructors
-	// before the first request instead of during it.
-	r.BuildProcedureMap()
 	return &Handler{
-		router:   r,
-		basePath: basePath,
-		opts:     handlerOpts,
+		router:     r,
+		procedures: r.Seal(),
+		basePath:   basePath,
+		opts:       handlerOpts,
 	}
 }
 
@@ -77,16 +76,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The router's procedures are read once, here. The router keeps the map
-	// until it changes, so a guard or a procedure added after the handler was
-	// created is served like the rest, and a request never sees two routers.
-	procedures := h.router.BuildProcedureMap()
 	isBatch := isBatchRequest(r)
-	if h.rejectInvalidBatch(w, r, isBatch, procedures) {
+	if h.rejectInvalidBatch(w, r, isBatch) {
 		return
 	}
 
-	calls, err := h.parseCalls(r, isBatch, procedures)
+	calls, err := h.parseCalls(r, isBatch)
 	if err != nil {
 		h.writeParseError(w, err)
 		return
@@ -275,7 +270,7 @@ func (h *Handler) rejectAmbiguousRequest(w http.ResponseWriter, r *http.Request)
 	return false
 }
 
-func (h *Handler) rejectInvalidBatch(w http.ResponseWriter, r *http.Request, isBatch bool, procedures *trpcgo.ProcedureMap) bool {
+func (h *Handler) rejectInvalidBatch(w http.ResponseWriter, r *http.Request, isBatch bool) bool {
 	if !isBatch {
 		return false
 	}
@@ -288,28 +283,27 @@ func (h *Handler) rejectInvalidBatch(w http.ResponseWriter, r *http.Request, isB
 		h.writeErrorResponse(w, trpcgo.NewError(trpcgo.CodeBadRequest, fmt.Sprintf("batch size %d exceeds limit of %d", len(paths), max)), "", nil, "")
 		return true
 	}
-	if hasBatchSubscription(procedures, paths) {
+	if h.hasBatchSubscription(paths) {
 		h.writeErrorResponse(w, trpcgo.NewError(trpcgo.CodeBadRequest, "subscriptions cannot be batched"), "", nil, "")
 		return true
 	}
 	return false
 }
 
-func hasBatchSubscription(procedures *trpcgo.ProcedureMap, paths []string) bool {
+func (h *Handler) hasBatchSubscription(paths []string) bool {
 	for _, path := range paths {
-		if proc, ok := procedures.Lookup(path); ok && proc.Type() == trpcgo.ProcedureSubscription {
+		if proc, ok := h.procedures.Lookup(path); ok && proc.Type() == trpcgo.ProcedureSubscription {
 			return true
 		}
 	}
 	return false
 }
 
-// parseCalls returns the calls of r, each with the procedure it names in
-// procedures.
-func (h *Handler) parseCalls(r *http.Request, isBatch bool, procedures *trpcgo.ProcedureMap) ([]parsedRequest, error) {
+// parseCalls returns the calls of r, each with the procedure it names.
+func (h *Handler) parseCalls(r *http.Request, isBatch bool) ([]parsedRequest, error) {
 	calls, err := parseRequest(r, h.basePath, isBatch, h.router.MaxBodySize(), h.router.StrictInput())
 	for i := range calls {
-		calls[i].proc, _ = procedures.Lookup(calls[i].path)
+		calls[i].proc, _ = h.procedures.Lookup(calls[i].path)
 	}
 	return calls, err
 }

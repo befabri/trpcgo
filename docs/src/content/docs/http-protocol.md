@@ -143,16 +143,18 @@ Headers are sent before the procedures run, so cookies and response headers set 
 
 ## Handler And Router
 
-A handler serves its router as it is at each request. A procedure, guard, or middleware added after `trpc.NewHandler` applies to the calls that follow:
+`trpc.NewHandler` seals its router. The handler serves the procedures, guards, and middleware the router has when the handler is created, and server-side `Call` uses the same ones:
 
 ```go
+trpcgo.MustQuery(router, "user.get", getUser)
+router.UseGuard(requireUser)
+
 handler := trpc.NewHandler(router, "/trpc")
 
-// handler serves this procedure and runs this guard from now on.
+// Too late. Registering returns an error, and Must*, Use, and UseGuard panic.
 trpcgo.MustQuery(router, "user.late", lateHandler)
-router.UseGuard(requireUser)
 ```
 
-Set the router up before the server starts, so no request meets it half configured.
+Set the router up before you create its handler. To change what a running server serves, set up a new router, create its handler, swap the handler, and close the old router. Limits such as `WithSSEMaxConnections` and whatever middleware keeps belong to a router, so they start over with the new one while streams of the old one run out.
 
 A handler serves every procedure of its router. Register a procedure meant only for server-side `Call` on a router that has no handler.

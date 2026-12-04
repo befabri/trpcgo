@@ -376,20 +376,9 @@ func TestStrictInputLeavesSelfDecodingInputsTheirKeys(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("registering an input with an untagged LastEventID field that decodes itself: %v", err)
 	}
-	req := httptest.NewRequest(http.MethodGet, "/trpc/events?input="+url.QueryEscape(`{"topic":"t"}`), nil)
-	req.Header.Set("Last-Event-Id", "42")
-	rec := httptest.NewRecorder()
-	trpc.NewHandler(r, "/trpc").ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	if input := <-inputs; input != (selfDecodingInput{Topic: "t", LastEventID: "42"}) {
-		t.Fatalf("input = %+v, want the topic and the event ID", input)
-	}
-
-	// From an input encoding/json decodes, both keys would be removed here:
-	// no field declares lastEventId, and one declares cursor without
-	// direction.
+	// From an input encoding/json decodes, both keys would be removed for
+	// these two: no field declares lastEventId, and one declares cursor
+	// without direction.
 	resumes := make(chan selfDecodingResume, 1)
 	trpcgo.MustSubscribe(r, "resume", func(ctx context.Context, input selfDecodingResume) (<-chan string, error) {
 		resumes <- input
@@ -403,6 +392,18 @@ func TestStrictInputLeavesSelfDecodingInputsTheirKeys(t *testing.T) {
 		return "", nil
 	})
 	h := trpc.NewHandler(r, "/trpc")
+
+	req := httptest.NewRequest(http.MethodGet, "/trpc/events?input="+url.QueryEscape(`{"topic":"t"}`), nil)
+	req.Header.Set("Last-Event-Id", "42")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if input := <-inputs; input != (selfDecodingInput{Topic: "t", LastEventID: "42"}) {
+		t.Fatalf("input = %+v, want the topic and the event ID", input)
+	}
+
 	req = httptest.NewRequest(http.MethodGet, "/trpc/resume?input="+url.QueryEscape(`{"topic":"t"}`), nil)
 	req.Header.Set("Last-Event-Id", "42")
 	rec = httptest.NewRecorder()
