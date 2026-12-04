@@ -167,6 +167,8 @@ func TestZodScopeErrorsBeforeOutput(t *testing.T) {
 			}},
 		}}, "Input.value[].bad", "dive requires"},
 		{"composite uniqueness", typemap.Field{Name: "value", Type: "Record<string, Item>", GoKind: "map", Validate: []typemap.ValidateRule{{Tag: "unique"}}, Element: &typemap.ElementType{Type: "Item", GoKind: "struct"}}, "Input.value", "unique"},
+		{"__proto__ key", typemap.Field{Name: "__proto__", Type: "string", GoKind: "string"}, "Input.__proto__", "Zod skips"},
+		{"omitted __proto__ key", typemap.Field{Name: "__proto__", Type: "string", GoKind: "string", ZodOmit: true}, "Input.__proto__", "Zod skips"},
 		{"unsupported float map key", typemap.Field{Name: "value", Type: "Record<number, string>", GoKind: "map", Key: &typemap.ElementType{Type: "number", GoKind: "float64"}}, "Input.value{key}", "only string and integer keys are supported"},
 		{"unsupported pointer map key", typemap.Field{Name: "value", Type: "Record<number, string>", GoKind: "map", Key: &typemap.ElementType{Type: "number", GoKind: "int", IsPointer: true}}, "Input.value{key}", "only string and integer keys are supported"},
 		{"unsupported nested float map key", typemap.Field{Name: "value", Type: "Record<string, Record<number, string>>", GoKind: "map", Key: &typemap.ElementType{Type: "string", GoKind: "string"}, Element: &typemap.ElementType{

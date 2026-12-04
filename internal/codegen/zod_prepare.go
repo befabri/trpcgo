@@ -287,6 +287,11 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 	activeInline := make(map[*typemap.TypeDef]bool)
 	checkDefinition = func(def typemap.TypeDef, path string) error {
 		for _, field := range def.Fields {
+			if field.Name == "__proto__" {
+				// Zod neither checks nor outputs this key, so the schema
+				// would accept every value the server rejects.
+				return fmt.Errorf("zod validation %s.%s: Zod skips an object key named __proto__; give the field another JSON name", path, field.Name)
+			}
 			if field.ZodOmit {
 				continue
 			}
