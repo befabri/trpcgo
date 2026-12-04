@@ -735,13 +735,15 @@ func (h *Handler) writeJSONLStream(ctx context.Context, w http.ResponseWriter, r
 	ch := make(chan indexedResult, n)
 	for i, call := range calls {
 		go func(idx int, c parsedRequest) {
+			// ExecuteEntry recovers the call's own panics, which leaves the
+			// error callback and the error formatter. A panic on this
+			// goroutine would end the process, so the reply is built without
+			// calling either again.
 			defer func() {
-				if rv := recover(); rv != nil {
+				if value := recover(); value != nil {
+					log.Printf("trpc: batch call %q: panic reporting or formatting an error: %v\n%s", c.path, value, debug.Stack())
 					trpcErr := trpcgo.NewError(trpcgo.CodeInternalServerError, "internal server error")
-					ch <- indexedResult{
-						index:    idx,
-						response: h.fmtError(trpcErr, c.path, c.input, ctx, ""),
-					}
+					ch <- indexedResult{index: idx, response: trpcgo.DefaultErrorEnvelope(trpcErr, c.path, false)}
 				}
 			}()
 			resp, _ := h.executeCall(ctx, r, c)

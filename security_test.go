@@ -2,11 +2,14 @@ package trpcgo_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -1258,6 +1261,41 @@ func TestJSONLBatchPanicDoesNotCrashServer(t *testing.T) {
 	defer func() { _ = resp2.Body.Close() }()
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("server unhealthy after JSONL panic: status %d", resp2.StatusCode)
+	}
+}
+
+// The error callback and the error formatter are application code that a
+// JSONL batch runs on each call's own goroutine, where a panic ends the
+// process. Recovering by calling the formatter that just panicked ended it
+// too.
+func TestJSONLBatchErrorHookPanicDoesNotCrashServer(t *testing.T) {
+	for name, hook := range map[string]trpcgo.Option{
+		"formatter": trpcgo.WithErrorFormatter(func(trpcgo.ErrorFormatterInput) any { panic("hook panic") }),
+		"callback":  trpcgo.WithOnError(func(context.Context, *trpcgo.Error, string) { panic("hook panic") }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&logs)
+			t.Cleanup(func() { log.SetOutput(previous) })
+			r := trpcgo.NewRouter(trpcgo.WithBatching(true), hook)
+			trpcgo.MustVoidQuery(r, "safe", func(context.Context) (string, error) { return "ok", nil })
+			trpcgo.MustVoidQuery(r, "denied", func(context.Context) (string, error) {
+				return "", trpcgo.NewError(trpcgo.CodeUnauthorized, "login required")
+			})
+			req := httptest.NewRequest(http.MethodGet, "/trpc/safe,denied?batch=1", nil)
+			req.Header.Set("trpc-accept", "application/jsonl")
+			rec := httptest.NewRecorder()
+			trpc.NewHandler(r, "/trpc").ServeHTTP(rec, req)
+
+			body := rec.Body.String()
+			if !strings.Contains(body, `"ok"`) || !strings.Contains(body, "INTERNAL_SERVER_ERROR") || strings.Contains(body, "hook panic") {
+				t.Fatalf("batch did not answer both calls with a sanitized error for the failed one: %s", body)
+			}
+			if !strings.Contains(logs.String(), "hook panic") {
+				t.Fatalf("the hook's panic was not logged: %s", logs.String())
+			}
+		})
 	}
 }
 
