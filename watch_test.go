@@ -122,6 +122,7 @@ func TestNewWatcherConfigResolvesOutputsAndZodStyle(t *testing.T) {
 		WithZodOutput(filepath.Join("gen", "schemas.ts")),
 		WithEnumsOutput(filepath.Join("gen", "enums.ts")),
 		WithZodMini(true),
+		WithExportTypes(true),
 	)
 	cfg, err := r.newWatcherConfig()
 	if err != nil {
@@ -147,6 +148,9 @@ func TestNewWatcherConfigResolvesOutputsAndZodStyle(t *testing.T) {
 	}
 	if cfg.opts.zodStyle != typemap.ZodMini {
 		t.Fatalf("zod style = %v, want ZodMini", cfg.opts.zodStyle)
+	}
+	if !cfg.opts.exportTypes {
+		t.Fatal("watcher lost WithExportTypes")
 	}
 	if cfg.handleDirCreate == nil {
 		t.Fatal("handleDirCreate is nil")
@@ -585,6 +589,105 @@ func TestRegenerateFromSourceUsesValidationConfiguration(t *testing.T) {
 	afterZod, _ := os.ReadFile(opts.zodOutput)
 	if string(beforeTypes) != string(afterTypes) || string(output) != string(afterZod) {
 		t.Fatal("invalid config replaced previous generated outputs")
+	}
+}
+
+// The dev watcher rewrites the files the CLI wrote. Without the option, its
+// first pass dropped the exported types the CLI's --export-types had put
+// there.
+func TestRegenerateFromSourceExportsTypes(t *testing.T) {
+	dir := writeWatchAnalysisModule(t, `package watched
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+type Job struct {
+	ID string `+"`json:\"id\" validate:\"required\"`"+`
+}
+
+// JobUpdate reaches the browser over a socket, not through a procedure.
+type JobUpdate struct {
+	ID       string `+"`json:\"id\"`"+`
+	Progress int    `+"`json:\"progress\" validate:\"min=0,max=100\"`"+`
+}
+
+func Register(r *trpcgo.Router) {
+	trpcgo.MustMutation(r, "job.save", func(context.Context, Job) (Job, error) { return Job{}, nil })
+}
+`)
+	generate := func(t *testing.T, dir string, export bool) (types, zod string) {
+		t.Helper()
+		out := t.TempDir()
+		regenerateFromSource(watchOpts{
+			dir:         dir,
+			patterns:    []string{"."},
+			output:      filepath.Join(out, "trpc.ts"),
+			zodOutput:   filepath.Join(out, "zod.ts"),
+			exportTypes: export,
+		})
+		typesData, err := os.ReadFile(filepath.Join(out, "trpc.ts"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		zodData, err := os.ReadFile(filepath.Join(out, "zod.ts"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(typesData), string(zodData)
+	}
+	for _, export := range []bool{false, true} {
+		types, zod := generate(t, dir, export)
+		if !strings.Contains(types, "export type AppRouter") || !strings.Contains(zod, "export const JobSchema") {
+			t.Fatalf("export types = %v: procedure types missing:\n%s\n%s", export, types, zod)
+		}
+		if strings.Contains(types, "export interface JobUpdate") != export || strings.Contains(zod, "export const JobUpdateSchema") != export {
+			t.Errorf("export types = %v: JobUpdate in types = %v, in schemas = %v", export, strings.Contains(types, "export interface JobUpdate"), strings.Contains(zod, "export const JobUpdateSchema"))
+		}
+	}
+
+	// A package without procedures generates its exported types alone, for a
+	// frontend that has no tRPC package.
+	types, zod := generate(t, watchAnalysisFixtureDir(t, "protocol"), true)
+	if strings.Contains(types, "AppRouter") || strings.Contains(types, "@trpc/server") || !strings.Contains(types, "export interface ") {
+		t.Errorf("types of a package without procedures:\n%s", types)
+	}
+	if !strings.Contains(zod, "Schema = ") {
+		t.Errorf("schemas of a package without procedures:\n%s", zod)
+	}
+
+	// A package of generic types alone has declarations to write and no
+	// schema, so the files of an earlier pass must not stay as they were.
+	generics := writeWatchAnalysisModule(t, `package watched
+
+type Box[T any] struct {
+	Value T `+"`json:\"value\"`"+`
+}
+`)
+	out := t.TempDir()
+	typesOut, zodOut, enumsOut := filepath.Join(out, "trpc.ts"), filepath.Join(out, "zod.ts"), filepath.Join(out, "enums.ts")
+	for _, path := range []string{typesOut, zodOut} {
+		if err := os.WriteFile(path, []byte("// from an earlier pass\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Without the option the package has nothing to generate, which keeps
+	// the files: source that lost its procedures is usually mid-edit.
+	regenerateFromSource(watchOpts{dir: generics, patterns: []string{"."}, output: typesOut, zodOutput: zodOut, enumsOutput: enumsOut})
+	if data, err := os.ReadFile(typesOut); err != nil || !strings.HasPrefix(string(data), "// from an earlier pass") {
+		t.Errorf("types rewritten for a package with nothing to generate: %v\n%s", err, data)
+	}
+	regenerateFromSource(watchOpts{dir: generics, patterns: []string{"."}, output: typesOut, zodOutput: zodOut, enumsOutput: enumsOut, exportTypes: true})
+	if data, err := os.ReadFile(typesOut); err != nil || !strings.Contains(string(data), "export interface Box<T>") {
+		t.Errorf("types of a package of generic types: %v\n%s", err, data)
+	}
+	if _, err := os.Stat(zodOut); !os.IsNotExist(err) {
+		t.Errorf("schemas of an earlier pass were kept: %v", err)
+	}
+	if _, err := os.Stat(enumsOut); err != nil {
+		t.Errorf("enums file: %v", err)
 	}
 }
 

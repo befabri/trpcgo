@@ -57,7 +57,7 @@
 //   - [WithContextCreator] — custom context per request
 //   - [WithOnError] — error callback for logging
 //   - [WithSSEPingInterval], [WithSSEMaxDuration], [WithSSEMaxConnections] — SSE tuning
-//   - [WithTypeOutput], [WithZodOutput], [WithZodMini] — code generation
+//   - [WithTypeOutput], [WithZodOutput], [WithZodMini], [WithExportTypes] — code generation
 //   - [WithWatchPackages] — restrict dev watcher to specific package patterns
 //
 // # Guards and Middleware

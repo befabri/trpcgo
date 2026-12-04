@@ -34,6 +34,7 @@ type routerOptions struct {
 	zodOutput                     string
 	enumsOutput                   string
 	zodMini                       bool
+	exportTypes                   bool
 	zodValidation                 zodconfig.Config
 	watchPackages                 []string
 }
@@ -258,6 +259,18 @@ func WithZodOutput(path string) Option {
 func WithZodMini(enabled bool) Option {
 	return func(o *routerOptions) {
 		o.zodMini = enabled
+	}
+}
+
+// WithExportTypes makes the dev watcher also generate every exported type the
+// watched packages declare, each with a Zod schema, as the CLI's
+// --export-types flag does. Set it when the CLI writes the watcher's files
+// with that flag, and give WithWatchPackages the CLI's package patterns, so
+// both write the same files. GenerateTS and GenerateZod read the registered
+// procedures and generate their types alone.
+func WithExportTypes(enabled bool) Option {
+	return func(o *routerOptions) {
+		o.exportTypes = enabled
 	}
 }
 

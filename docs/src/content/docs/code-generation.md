@@ -99,7 +99,7 @@ trpcgo.WithWatchPackages("./cmd/api", "./internal/...")
 | runtime enum value objects (`enums.ts`) | Yes | No |
 | aliases and defined basic types | Yes | Limited |
 | generic struct declarations | Generic TypeScript interfaces | Concrete interfaces per instantiation |
-| types no procedure uses (`--export-types`) | CLI only | No |
+| types no procedure uses | With `--export-types` or `WithExportTypes(true)` | No |
 | source-level typed output parser discovery | Yes | Registered typed parsers only |
 
 Const groups generate unions for reachable named types declared in the analyzed packages or other packages in the same Go module. The union stays open, because the server accepts any value of the underlying Go type: `type Role string` with `admin` and `editor` constants generates `"admin" | "editor" | (string & {})`, which still offers the constants in completions. Restrict a field to the constants with `validate:"oneof=admin editor"`, which narrows both the Zod schema and the parsed type. Standard-library and third-party constants are ignored, so types like `time.Duration` still generate as their normal primitive TypeScript shape.
@@ -176,7 +176,7 @@ Important limits:
 - Packages must load and type-check successfully.
 - Only packages matched by the supplied patterns are scanned for registrations. Include subpackages with `./...` when needed.
 - Custom wrapper functions are only detected if the analyzer can see the underlying top-level registration call with a literal path.
-- Zod generation targets procedure input types and their dependencies, not output-only types, unless `--export-types` adds them.
+- Zod generation targets procedure input types and their dependencies, not output-only types, unless `--export-types` or `WithExportTypes(true)` adds them.
 - Reflection generation cannot emit source comments, const unions, or the runtime enum value objects derived from them. These need source analysis — the CLI or the dev watcher.
 
 ## Zod Output
@@ -250,7 +250,9 @@ socket.addEventListener('message', (event) => {
 
 To keep one file, add the flag to the command that generates your router. A type that procedures and messages share is declared once.
 
-A generic declaration such as `Batch[T]` gets a TypeScript declaration but no schema; an instantiation such as `type Heartbeats = Batch[Heartbeat]` gets one. The CLI prints how many types it included and warns about the ones it skips, such as func types, which have no TypeScript form. Runtime generation and the dev watcher generate procedure types only.
+The [dev watcher](/router-options/#generation-options) rewrites the same files while you develop. Set `WithExportTypes(true)` and give `WithWatchPackages` the command's package patterns, so the watcher keeps the exported types. `GenerateTS` and `GenerateZod` read the registered procedures and generate their types alone.
+
+A generic declaration such as `Batch[T]` gets a TypeScript declaration but no schema; an instantiation such as `type Heartbeats = Batch[Heartbeat]` gets one. The CLI prints how many types it included and warns about the ones it skips, such as func types, which have no TypeScript form.
 
 ## Enum Values
 

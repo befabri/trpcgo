@@ -32,7 +32,7 @@ defer router.Close()
 
 The dev watcher starts when you construct `trpc.NewHandler`. It requires both `WithDev(true)` and `WithTypeOutput`; setting `WithZodOutput` alone does not start generation.
 
-Zod generation emits schemas for named procedure input types and their dependencies, including recursive, generic, and anonymous nested types. It does not generate schemas for output-only types unless the CLI runs with [`--export-types`](/code-generation/#exported-types). Use a named input type when you need an exported schema for a procedure.
+Zod generation emits schemas for named procedure input types and their dependencies, including recursive, generic, and anonymous nested types. It does not generate schemas for output-only types unless [`--export-types`](/code-generation/#exported-types) or `WithExportTypes(true)` adds them. Use a named input type when you need an exported schema for a procedure.
 
 ## Install Zod
 
@@ -353,4 +353,4 @@ This is useful when transport or framework code supplies a field. The schema acc
 
 ## No Typed Inputs
 
-If every procedure takes no input or an unnamed scalar such as `string`, and `--export-types` adds no type, there are no schemas to export. trpcgo writes no Zod file and removes a stale one at the output path. TypeScript output is unaffected.
+If every procedure takes no input or an unnamed scalar such as `string`, and neither `--export-types` nor `WithExportTypes(true)` adds a type, there are no schemas to export. trpcgo writes no Zod file and removes a stale one at the output path. TypeScript output is unaffected.

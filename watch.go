@@ -27,6 +27,7 @@ type watchOpts struct {
 	zodStyle              typemap.ZodStyle
 	zodValidation         zodconfig.Config
 	zodAllowUnknownFields bool
+	exportTypes           bool
 }
 
 type watcherConfig struct {
@@ -78,6 +79,7 @@ func (r *Router) newWatcherConfig() (watcherConfig, error) {
 			zodStyle:              r.zodStyle(),
 			zodValidation:         r.opts.zodValidation.Clone(),
 			zodAllowUnknownFields: !r.opts.strictInput,
+			exportTypes:           r.opts.exportTypes,
 		},
 	}, nil
 }
@@ -191,18 +193,24 @@ func regenerateFromSource(opts watchOpts) {
 		log.Printf("trpcgo: invalid Zod validation configuration, keeping previous generated files: %v", err)
 		return
 	}
-	result, err := analysis.Analyze(opts.patterns, opts.dir, analysis.Options{})
+	result, err := analysis.Analyze(opts.patterns, opts.dir, analysis.Options{ExportedTypes: opts.exportTypes})
 	if err != nil {
 		log.Printf("trpcgo: source has errors, keeping previous generated files")
 		return
 	}
-
-	if len(result.Procedures) == 0 {
+	genResult := codegen.Prepare(result, result.TypeMetas, program)
+	if len(genResult.Procs) == 0 && len(genResult.Defs) == 0 {
 		return
 	}
 
 	var buf bytes.Buffer
-	genResult, err := codegen.Generate(&buf, result, result.TypeMetas, program)
+	if len(genResult.Procs) == 0 {
+		// Exported types alone, as the CLI writes them: a package without
+		// procedures may be used where @trpc/server is not installed.
+		err = codegen.WriteTypes(&buf, genResult.Defs)
+	} else {
+		err = codegen.WriteAppRouter(&buf, genResult.Procs, genResult.Defs)
+	}
 	if err != nil {
 		log.Printf("trpcgo: codegen failed, keeping previous generated files: %v", err)
 		return
@@ -210,14 +218,14 @@ func regenerateFromSource(opts watchOpts) {
 
 	var zodBuf, enumsBuf bytes.Buffer
 
-	if opts.zodOutput != "" && genResult != nil {
-		if err := codegen.WriteZodSchemas(&zodBuf, genResult.Procs, genResult.Defs, opts.zodStyle, codegen.ZodOptions{AllowUnknownFields: opts.zodAllowUnknownFields, Validation: program}); err != nil {
+	if opts.zodOutput != "" {
+		if err := codegen.WriteZodSchemas(&zodBuf, genResult.Procs, genResult.Defs, opts.zodStyle, codegen.ZodOptions{AllowUnknownFields: opts.zodAllowUnknownFields, Validation: program, Roots: genResult.Roots}); err != nil {
 			log.Printf("trpcgo: zod codegen failed, keeping previous generated files: %v", err)
 			return
 		}
 	}
 
-	if opts.enumsOutput != "" && genResult != nil {
+	if opts.enumsOutput != "" {
 		if err := codegen.WriteEnums(&enumsBuf, genResult.Defs); err != nil {
 			log.Printf("trpcgo: enums codegen failed, keeping previous generated files: %v", err)
 			return
