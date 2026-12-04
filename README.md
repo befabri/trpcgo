@@ -148,7 +148,7 @@ const user = await client.user.create.mutate({
 });
 ```
 
-The Go handler above allows browser requests from `http://localhost:3000`. Use your frontend's origin if it runs elsewhere. Install `zod@^4.5.4` if you also import the generated schemas.
+The Go handler above allows browser requests from `http://localhost:3000`. Use your frontend's origin if it runs elsewhere. Install `zod@^4.6.6` if you also import the generated schemas.
 
 ## Documentation
 
@@ -171,7 +171,7 @@ See [`examples/start-trpc/`](examples/start-trpc/) for a full working example wi
 
 - Go 1.26.11 or newer.
 - tRPC v11 client packages. Install `@trpc/server` alongside `@trpc/client` for the generated type imports, even though your server runs in Go.
-- Zod 4.5.4 or newer if you use the generated schemas.
+- Zod 4.6.6 or newer if you use the generated schemas.
 
 See [Compatibility](https://trpcgo.dev/reference/compatibility/) for subscriptions, CORS, and serialization.
 

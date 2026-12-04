@@ -36,10 +36,10 @@ Zod generation emits schemas for named procedure input types and their dependenc
 
 ## Install Zod
 
-Generated schemas need Zod 4.5.4 or newer. See [Compatibility](/reference/compatibility/#zod) for why.
+Generated schemas need Zod 4.6.6 or newer. See [Compatibility](/reference/compatibility/#zod) for why.
 
 ```bash
-npm install zod@^4.5.4
+npm install zod@^4.6.6
 ```
 
 ## Basic Example

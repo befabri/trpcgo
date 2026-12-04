@@ -42,10 +42,10 @@ If you use `GenerateTS` or `GenerateZod`, regenerate both files after upgrading 
 
 ## Zod
 
-Generated schemas need Zod 4.5.4 or newer. From 4.5 on, Zod counts code points in string `min`, `max`, and `len` checks, as validator counts runes. Earlier 4.x releases count string lengths differently from the server, and generated modules fail to type-check against them.
+Generated schemas need Zod 4.6.6 or newer. Releases before 4.5 count string lengths in `min`, `max`, and `len` checks differently from the server, and releases before 4.6.6 can run out of memory validating a large array ([GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5)). Generated modules fail to type-check against a Zod older than 4.6.
 
 ```bash
-npm install zod@^4.5.4
+npm install zod@^4.6.6
 ```
 
 Use `--zod-mini` or `WithZodMini(true)` to generate `zod/mini` functional syntax instead of standard chained syntax.

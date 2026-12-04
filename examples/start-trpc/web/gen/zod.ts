@@ -2,10 +2,11 @@
 
 import { z } from "zod";
 
-// Generated schemas need Zod 4.5.4 or newer: from 4.5 on Zod counts code
-// points in string length checks, as validator counts runes. An older Zod
-// fails to type-check here.
-type $ZodOutdated = typeof z.core.version extends { major: 4; minor: 0 | 1 | 2 | 3 | 4 } ? "trpcgo: generated schemas need zod 4.5.4 or newer" : never;
+// Generated schemas need Zod 4.6.6 or newer. Before 4.5 Zod counts string
+// lengths differently from validator, and before 4.6.6 a large array of
+// invalid elements can exhaust memory. A Zod older than 4.6 fails to
+// type-check here.
+type $ZodOutdated = typeof z.core.version extends { major: 4; minor: 0 | 1 | 2 | 3 | 4 | 5 } ? "trpcgo: generated schemas need zod 4.6.6 or newer" : never;
 
 type $ZodSupported<Outdated extends never> = Outdated;
 

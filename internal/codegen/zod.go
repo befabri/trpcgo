@@ -27,8 +27,9 @@ type ZodOptions struct {
 
 // ZodMinimumVersion is the oldest Zod release generated modules support. From
 // 4.5 on Zod counts code points in string length checks, as validator counts
-// runes, and the validation contracts run against 4.5.4.
-var ZodMinimumVersion = [3]int{4, 5, 4}
+// runes, and before 4.6.6 a large array of invalid elements can exhaust
+// memory (GHSA-mrhx-c7xc-m3w5). The validation contracts run against it.
+var ZodMinimumVersion = [3]int{4, 6, 6}
 
 // zodVersionCheck declares a type-level assertion that fails compilation on
 // a Zod release below ZodMinimumVersion within the same major. It is erased
@@ -37,13 +38,18 @@ var ZodMinimumVersion = [3]int{4, 5, 4}
 // the check resolves at the minor.
 func zodVersionCheck() string {
 	major, minor, patch := ZodMinimumVersion[0], ZodMinimumVersion[1], ZodMinimumVersion[2]
-	minors := make([]string, minor)
-	for i := range minors {
-		minors[i] = strconv.Itoa(i)
+	// No minor is older than a floor at minor 0.
+	minors := []string{"never"}
+	if minor > 0 {
+		minors = make([]string, minor)
+		for i := range minors {
+			minors[i] = strconv.Itoa(i)
+		}
 	}
-	return fmt.Sprintf(`// Generated schemas need Zod %d.%d.%d or newer: from %d.%d on Zod counts code
-// points in string length checks, as validator counts runes. An older Zod
-// fails to type-check here.
+	return fmt.Sprintf(`// Generated schemas need Zod %d.%d.%d or newer. Before 4.5 Zod counts string
+// lengths differently from validator, and before 4.6.6 a large array of
+// invalid elements can exhaust memory. A Zod older than %d.%d fails to
+// type-check here.
 type $ZodOutdated = typeof z.core.version extends { major: %d; minor: %s } ? "trpcgo: generated schemas need zod %d.%d.%d or newer" : never;
 type $ZodSupported<Outdated extends never> = Outdated;
 export type $ZodVersionCheck = $ZodSupported<$ZodOutdated>;

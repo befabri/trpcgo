@@ -401,3 +401,13 @@ let $d: string | undefined;`)
 		t.Errorf("statements:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// A floor at the first minor of a major has no older minor to name.
+func TestZodVersionCheckAtMinorZero(t *testing.T) {
+	floor := ZodMinimumVersion
+	t.Cleanup(func() { ZodMinimumVersion = floor })
+	ZodMinimumVersion = [3]int{5, 0, 2}
+	if check := zodVersionCheck(); !strings.Contains(check, "extends { major: 5; minor: never } ?") || !strings.Contains(check, "need zod 5.0.2 or newer") {
+		t.Fatalf("version check for a floor at minor 0:\n%s", check)
+	}
+}

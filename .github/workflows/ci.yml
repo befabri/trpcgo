@@ -59,7 +59,7 @@ jobs:
 
       - run: go test -race -count=1 ./...
 
-      # Generated schemas promise Zod 4.5.4 or newer while the lockfile may
+      # Generated schemas promise Zod 4.6.6 or newer while the lockfile may
       # resolve to a later release. Rerunning the suite at the floor keeps the
       # generator from depending on a later release unnoticed. Many tests
       # compile against Zod without naming it, so the whole suite reruns. The
@@ -67,7 +67,7 @@ jobs:
       - name: Test at the supported Zod floor
         if: matrix.go == 'go.mod'
         run: |
-          npm install --prefix testdata/zodruntime --no-save zod@4.5.4
+          npm install --prefix testdata/zodruntime --no-save zod@4.6.6
           npm ls --prefix testdata/zodruntime zod
           go test -count=1 ./...
 
