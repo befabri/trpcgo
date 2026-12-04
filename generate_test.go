@@ -10,7 +10,10 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -600,6 +603,116 @@ func TestGenerateSelfReferencingPointer(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("registration or generation did not end for a pointer type that reaches itself")
+	}
+}
+
+// A program generates the files the CLI generated from its source, so the
+// two must agree on every name. reflect knows the main package only as
+// "main", which changes the prefix a reserved name takes and the name of a
+// generic instantiation unless generation reads the import path from the
+// build.
+func TestRuntimeGenerationNamesMainPackageTypesAsTheCLI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a program")
+	}
+	repo, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	sums, err := os.ReadFile(filepath.Join(repo, "go.sum"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"go.mod": "module example.com/modf\n\ngo 1.26.11\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(repo) + "\n",
+		"go.sum": string(sums),
+		"main.go": `package main
+
+import (
+	"context"
+	"os"
+
+	"github.com/befabri/trpcgo"
+)
+
+type Error struct {
+	Message string ` + "`json:\"message\"`" + `
+}
+
+type Item struct {
+	Name string ` + "`json:\"name\" validate:\"required\"`" + `
+}
+
+type Box[T any] struct {
+	Value T ` + "`json:\"value\"`" + `
+}
+
+type Input struct {
+	Err   Error                ` + "`json:\"err\"`" + `
+	Box   Box[Item]            ` + "`json:\"box\"`" + `
+	Boxes Box[map[string]*Item] ` + "`json:\"boxes\"`" + `
+}
+
+func register(r *trpcgo.Router) {
+	trpcgo.MustMutation(r, "save", func(context.Context, Input) (Input, error) { return Input{}, nil })
+}
+
+func main() {
+	r := trpcgo.NewRouter()
+	register(r)
+	if err := r.GenerateTS(os.Args[1]); err != nil {
+		panic(err)
+	}
+	if err := r.GenerateZod(os.Args[2]); err != nil {
+		panic(err)
+	}
+}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := exec.CommandContext(t.Context(), "go", "run", ".", "trpc.ts", "zod.ts")
+	run.Dir = dir
+	run.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+	if out, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("running the program: %v\n%s", err, out)
+	}
+	runtimeTypes, err := os.ReadFile(filepath.Join(dir, "trpc.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeSchemas, err := os.ReadFile(filepath.Join(dir, "zod.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	var staticSchemas bytes.Buffer
+	if err := codegen.WriteZodSchemas(&staticSchemas, gen.Procs, gen.Defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	exported := func(source string) []string {
+		var names []string
+		for _, match := range regexp.MustCompile(`(?m)^export const (\S+)`).FindAllStringSubmatch(source, -1) {
+			names = append(names, match[1])
+		}
+		slices.Sort(names)
+		return names
+	}
+	if static, runtime := exported(staticSchemas.String()), exported(string(runtimeSchemas)); len(static) == 0 || !slices.Equal(static, runtime) {
+		t.Errorf("schemas: the CLI exports %v, the program %v", static, runtime)
+	}
+	// Error is a TypeScript global, so the type takes a prefix from the
+	// package's path.
+	if !strings.Contains(string(runtimeTypes), "export interface ModfError {") || !strings.Contains(staticSchemas.String(), "export const ModfErrorSchema") {
+		t.Errorf("the type named Error is not ModfError in both:\n%s", runtimeTypes)
 	}
 }
 

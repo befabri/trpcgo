@@ -256,6 +256,36 @@ func TestZodKeepsSafeUntranslatedKinds(t *testing.T) {
 	}
 }
 
+// reflect names a main package "main", and the static generator names it by
+// its import path, which the build records. Each qualifier of the main
+// package is rewritten and nothing else is. That alone gives both generators
+// one ID where they spell the type arguments alike, which they do not for
+// several arguments, structs or interfaces.
+func TestReflectTypeIDNamesTheMainPackageByItsImportPath(t *testing.T) {
+	for _, tc := range []struct{ pkgPath, name, mainPath, want string }{
+		{"main", "Box[main.Item]", "example.com/app", "example.com/app.Box[example.com/app.Item]"},
+		{"main", "Pair[map[string]*main.Item,[]main.Other]", "example.com/app", "example.com/app.Pair[map[string]*example.com/app.Item,[]example.com/app.Other]"},
+		{"example.com/lib", "Box[main.Item]", "example.com/app", "example.com/lib.Box[example.com/app.Item]"},
+		{"main", "Box[struct { A main.Item }]", "example.com/app", "example.com/app.Box[struct { A example.com/app.Item }]"},
+		{"main", "Box[func(main.Item, ...main.Item) main.Out]", "example.com/app", "example.com/app.Box[func(example.com/app.Item, ...example.com/app.Item) example.com/app.Out]"},
+		{"main", "Box[main.Pair[main.Item,int]]", "example.com/app", "example.com/app.Box[example.com/app.Pair[example.com/app.Item,int]]"},
+		// Other packages whose path ends in main, or starts with it, keep it.
+		{"example.com/main", "Box[example.com/main.Item]", "example.com/app", "example.com/main.Box[example.com/main.Item]"},
+		{"example.com/lib", "Box[domain.Item]", "example.com/app", "example.com/lib.Box[domain.Item]"},
+		{"example.com/lib", "Box[main.example.com/lib.Thing]", "example.com/app", "example.com/lib.Box[main.example.com/lib.Thing]"},
+		{"example.com/lib", "Box[[]main.go/x.Thing,main.Item]", "example.com/app", "example.com/lib.Box[[]main.go/x.Thing,example.com/app.Item]"},
+		{"example.com/lib", "Box[main.my-org.com/lib.Thing]", "example.com/app", "example.com/lib.Box[main.my-org.com/lib.Thing]"},
+		{"example.com/lib", "Box[main.x~y/lib.Thing,main.a+b.Thing]", "example.com/app", "example.com/lib.Box[main.x~y/lib.Thing,main.a+b.Thing]"},
+		{"main", "Box[struct { A main.Item; B main.Other }]", "example.com/app", "example.com/app.Box[struct { A example.com/app.Item; B example.com/app.Other }]"},
+		// A build that records no path, such as go run with file arguments.
+		{"main", "Box[main.Item]", "main", "main.Box[main.Item]"},
+	} {
+		if got := reflectTypeID(tc.pkgPath, tc.name, tc.mainPath); got != tc.want {
+			t.Errorf("reflectTypeID(%q, %q, %q) = %q, want %q", tc.pkgPath, tc.name, tc.mainPath, got, tc.want)
+		}
+	}
+}
+
 func testValidatorKindGeneration(t *testing.T, rt reflect.Type, st types.Type, tag, want string, config zodconfig.Config) {
 	t.Helper()
 	for _, strict := range []bool{false, true} {

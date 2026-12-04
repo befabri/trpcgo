@@ -10,8 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/fsutil"
@@ -363,7 +366,7 @@ func reflectStructToTS(t reflect.Type, defs *reflectDefs) string {
 func resolveStructDefTS(t reflect.Type, name, key string, defs *reflectDefs) {
 	defs.byKey[key] = &reflectDef{
 		name:    name,
-		pkgPath: t.PkgPath(),
+		pkgPath: reflectPkgPath(t),
 	}
 	defer defs.definitionScope()()
 
@@ -377,7 +380,7 @@ func resolveStructDefTS(t reflect.Type, name, key string, defs *reflectDefs) {
 // resolveAliasDefTS registers a named slice, array or map. The definition is
 // registered before its body is expanded, so recursive references stay named.
 func resolveAliasDefTS(t reflect.Type, key string, defs *reflectDefs) {
-	d := &reflectDef{name: reflectTypeName(t), pkgPath: t.PkgPath(), kind: typemap.TypeDefAlias}
+	d := &reflectDef{name: reflectTypeName(t), pkgPath: reflectPkgPath(t), kind: typemap.TypeDefAlias}
 	defs.byKey[key] = d
 	defer defs.definitionScope()()
 	d.aliasOf = reflectContainerToTS(t, defs)
@@ -517,9 +520,62 @@ func reflectGoKind(t reflect.Type) string {
 func reflectTypeName(t reflect.Type) string {
 	name := t.Name()
 	if i := strings.IndexByte(name, '['); i >= 0 {
-		return typemap.SpecializationName(name[:i], t.PkgPath()+"."+name)
+		return typemap.SpecializationName(name[:i], reflectTypeID(t.PkgPath(), name, mainPackagePath()))
 	}
 	return name
+}
+
+// mainPackagePath returns the import path of the program's main package, or
+// "main" when the build does not record one. reflect reports a type declared
+// in that package under the path "main", while the static generator reads
+// its import path, and both have to give the type the same name.
+var mainPackagePath = sync.OnceValue(func() string {
+	// go run with file arguments builds a package without an import path.
+	if info, ok := debug.ReadBuildInfo(); ok && info.Path != "" && info.Path != "command-line-arguments" {
+		return info.Path
+	}
+	return "main"
+})
+
+// reflectPkgPath returns the import path of the package that declares t.
+func reflectPkgPath(t reflect.Type) string {
+	if path := t.PkgPath(); path != "main" {
+		return path
+	}
+	return mainPackagePath()
+}
+
+// mainQualifier matches a type of the main package, with what precedes it,
+// in the name reflect gives an instantiated generic type, such as
+// Box[main.Item], Box[map[string]*main.Item] or Box[func(...main.Item)].
+var mainQualifier = regexp.MustCompile(`(^|[\[\]*,( ]|\.\.\.)main\.[\pL_][\pL\pN_]*`)
+
+// reflectTypeID returns the ID the static generator has for the instantiated
+// generic type that reflect names name in the package at pkgPath, given the
+// import path of the main package.
+func reflectTypeID(pkgPath, name, mainPath string) string {
+	if pkgPath == "main" {
+		pkgPath = mainPath
+	}
+	if mainPath == "main" {
+		return pkgPath + "." + name
+	}
+	var id strings.Builder
+	id.WriteString(pkgPath + ".")
+	rest := 0
+	for _, match := range mainQualifier.FindAllStringSubmatchIndex(name, -1) {
+		// An import path may itself start with main., as main.example.com/lib
+		// does. There the name goes on with the rest of the path, where a
+		// type's name ends at what can follow a type.
+		if end := match[1]; end < len(name) && strings.IndexByte("[],); }", name[end]) < 0 {
+			continue
+		}
+		qualifier := match[3] // after what precedes the type
+		id.WriteString(name[rest:qualifier] + mainPath)
+		rest = qualifier + len("main")
+	}
+	id.WriteString(name[rest:])
+	return id.String()
 }
 
 // reflectContainerToTS expands exactly one named container layer. Definitions
