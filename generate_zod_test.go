@@ -1654,6 +1654,27 @@ export const version = { major: %d, minor: %d, patch: 0 } as const;
 	})
 }
 
+// Bumping typemap.ValidatorVersion fails until the docs state it and the
+// example server, whose validator is the oracle of the validation contracts,
+// requires it.
+func TestValidatorVersionIsStatedConsistently(t *testing.T) {
+	version := typemap.ValidatorVersion
+	for file, want := range map[string]string{
+		"README.md": "validator " + version + " or newer",
+		"docs/src/content/docs/reference/compatibility.md":  "validator " + version + " or newer",
+		"docs/src/content/docs/reference/zod-validation.md": "validator " + version + " or newer",
+		"examples/start-trpc/server/go.mod":                 "github.com/go-playground/validator/v10 " + version + "\n",
+	} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), want) {
+			t.Errorf("%s does not state %q", file, want)
+		}
+	}
+}
+
 // Bumping ZodMinimumVersion fails until every place that states the Zod floor
 // agrees.
 func TestZodMinimumVersionIsStatedConsistently(t *testing.T) {

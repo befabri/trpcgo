@@ -422,6 +422,11 @@ const (
 	validatorNumberOrLength                = validatorString | validatorSigned | validatorUnsigned | 1<<reflect.Uintptr | validatorFloat | validatorCollection
 )
 
+// ValidatorVersion is the oldest go-playground/validator release whose rules
+// the generated checks reproduce. The validation contracts run against it,
+// and every week against the newest release.
+const ValidatorVersion = "v10.30.6"
+
 // supportedZodTags lists every translated tag with the kinds validator's
 // baked_in.go accepts for it; the example server checks the table against the
 // real validator. validatorAny means the rule reads Value.String() and panics

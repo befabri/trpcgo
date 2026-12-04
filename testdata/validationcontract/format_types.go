@@ -60,7 +60,8 @@ type FormatTimeGreater struct {
 
 // Tag fixtures give each supported tag that other families exercise only
 // incidentally a type of its own, so accepted and rejected controls isolate
-// that tag. Expected results follow go-playground/validator v10.30.4.
+// that tag. Expected results follow go-playground/validator at
+// [ValidatorVersion].
 type TagAlphanum struct {
 	Value string `json:"value" validate:"alphanum"`
 }

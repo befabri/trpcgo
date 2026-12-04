@@ -52,6 +52,14 @@ Use `--zod-mini` or `WithZodMini(true)` to generate `zod/mini` functional syntax
 
 See [Zod Validation](/reference/zod-validation/) for how generated schemas match validator and `encoding/json` in edge cases.
 
+## Validator
+
+Generated schemas match go-playground/validator v10.30.6 or newer. An older validator accepts values the schemas reject, such as a ULID that starts above `7`.
+
+```bash
+go get github.com/go-playground/validator/v10@latest
+```
+
 ## HTTP
 
 The runtime is plain `net/http`. No web framework is required.

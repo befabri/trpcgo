@@ -356,13 +356,12 @@ func TestValidatorKindsMatchGenerator(t *testing.T) {
 	}
 }
 
-// Ordered rules accept any time-convertible struct. Keep this distinction
-// covered without treating all type-dependent panics as kind restrictions:
-// nefield, for example, asserts time.Time directly instead of converting.
-func TestOrderedValidatorKindsAcceptDefinedTime(t *testing.T) {
+// Ordered and cross-field rules accept any time-convertible struct, which
+// validator converts to time.Time before comparing.
+func TestTimeValidatorKindsAcceptDefinedTime(t *testing.T) {
 	type namedTime time.Time
 	validate := validator.New()
-	for _, tag := range []string{"min", "max", "gt", "gte", "lt", "lte"} {
+	for _, tag := range []string{"min", "max", "gt", "gte", "lt", "lte", "eqfield", "nefield", "gtfield", "gtefield", "ltfield", "ltefield"} {
 		for _, sample := range []namedTime{{}, namedTime(time.Unix(1, 0).UTC())} {
 			value := reflect.ValueOf(sample)
 			input, rule := validatorKindInput(tag, value)

@@ -9,6 +9,9 @@ import (
 	"github.com/befabri/trpcgo/internal/typemap"
 )
 
+// ValidatorVersion is typemap.ValidatorVersion.
+const ValidatorVersion = typemap.ValidatorVersion
+
 // SupportedTags lists the validate tags the generator claims to translate.
 // The example server module cannot import internal packages, so the corpus
 // re-exports the generator's own table rather than keeping a copy.

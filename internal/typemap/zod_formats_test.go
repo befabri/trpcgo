@@ -18,7 +18,7 @@ import (
 )
 
 // These are independent standard-library oracles for the exact operations used
-// by validator v10.30.4, plus time.Time's JSON decoding contract.
+// by validator, plus time.Time's JSON decoding contract.
 func TestGoFormatHelpers(t *testing.T) {
 	emailPattern := regexp.MustCompile(goEmailPattern)
 	emailOracle := func(value string) bool {

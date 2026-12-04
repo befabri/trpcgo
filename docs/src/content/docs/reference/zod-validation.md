@@ -5,7 +5,7 @@ description: How generated Zod schemas match go-playground/validator and encodin
 
 Generated schemas accept and reject what the Go server does: validator's rules applied to the value `encoding/json` decodes. This page lists the cases where that behavior is not obvious. For everyday use, see [Zod Schemas](/zod-schemas/).
 
-Format checks are tested against Go 1.26, Go 1.27, and validator v10.30.4. Email, URL, IP, and timestamp checks use parsers derived from Go's, and Unicode character classes use the generator's Go Unicode tables.
+Checks follow validator v10.30.6 or newer and are tested on Go 1.26 and Go 1.27. Email, URL, IP, and timestamp checks use parsers derived from Go's, and Unicode character classes use the generator's Go Unicode tables.
 
 ## Tags
 

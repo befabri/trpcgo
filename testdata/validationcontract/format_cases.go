@@ -128,8 +128,11 @@ var FormatCases = []Case{
 	{Name: "format/timegreater-nanosecond-negative", Type: "FormatTimeGreater", JSON: `{"a":"2024-01-02T03:04:05.123456789Z","b":"2024-01-02T3:04:05,123456788Z"}`, Valid: false},
 	{Name: "format/timeequal-year-zero", Type: "FormatTimeEqual", JSON: `{"a":"0000-01-02T03:04:05Z","b":"0000-01-02T04:04:05+01:00"}`, Valid: true},
 	{Name: "format/ulid-ordinary", Type: "FormatULID", JSON: `{"value":"01ARZ3NDEKTSV4RRFFQ69G5FAV"}`, Valid: true},
-	{Name: "format/ulid-kelvin-sign", Type: "FormatULID", JSON: `{"value":"K0000000000000000000000000"}`, Valid: true},
-	{Name: "format/ulid-long-s", Type: "FormatULID", JSON: `{"value":"ſ0000000000000000000000000"}`, Valid: true},
+	{Name: "format/ulid-kelvin-sign", Type: "FormatULID", JSON: `{"value":"0K000000000000000000000000"}`, Valid: true},
+	{Name: "format/ulid-long-s", Type: "FormatULID", JSON: `{"value":"0ſ000000000000000000000000"}`, Valid: true},
+	{Name: "format/ulid-largest", Type: "FormatULID", JSON: `{"value":"7ZZZZZZZZZZZZZZZZZZZZZZZZZ"}`, Valid: true},
+	{Name: "format/ulid-overflow", Type: "FormatULID", JSON: `{"value":"80000000000000000000000000"}`, Valid: false},
+	{Name: "format/ulid-leading-letter", Type: "FormatULID", JSON: `{"value":"A0000000000000000000000000"}`, Valid: false},
 	{Name: "format/ulid-excluded-letter", Type: "FormatULID", JSON: `{"value":"O0000000000000000000000000"}`, Valid: false},
 	{Name: "format/ulid-short", Type: "FormatULID", JSON: `{"value":"0000000000000000000000000"}`, Valid: false},
 }
