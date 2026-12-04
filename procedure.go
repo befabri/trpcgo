@@ -34,6 +34,9 @@ type procedure struct {
 	outputType      reflect.Type
 	outputValidator func(any) error
 	outputParser    func(any) (any, error)
+	// chain is the handler in its middleware, kept from one snapshot of the
+	// router to the next. The router's lock guards the field.
+	chain *middlewareChain
 }
 
 // ProcedureOption configures a single procedure registration.

@@ -89,7 +89,12 @@ func (r *Router) Seal() *ProcedureMap {
 	r.mu.Lock()
 	r.sealed = true
 	r.mu.Unlock()
-	return r.BuildProcedureMap()
+	procedures := r.BuildProcedureMap()
+	// Whoever seals the router learns of a middleware that panics, not only
+	// the first to build its procedures. A procedure another goroutine is
+	// wrapping at this moment is left to it.
+	procedures.prepare()
+	return procedures
 }
 
 // Use adds global middleware that applies to all procedures. It panics once
@@ -246,6 +251,9 @@ func (r *Router) Merge(sources ...*Router) error {
 	for _, e := range toAdd {
 		proc := *e.proc
 		proc.guards = entryGuards(e.guards, proc.guards)
+		// The copy is wrapped in this router's global middleware, not in its
+		// source's.
+		proc.chain = nil
 		r.procedures[e.path] = &proc
 	}
 	if len(toAdd) > 0 {

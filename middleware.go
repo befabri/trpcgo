@@ -2,18 +2,17 @@ package trpcgo
 
 import "context"
 
-// Middleware wraps a procedure handler. The router calls it when it builds
-// its procedures, which the first handler or server-side call after a change
-// to the router makes it do. A sealed router no longer changes, so every
-// handler and server-side call then runs the same wrapped handler, and what
-// a middleware keeps for a procedure, such as a rate limiter, lasts as long
-// as the router. Handlers and calls that find nothing built at the same
-// moment may each build the procedures, and one result is kept.
+// Middleware wraps a procedure handler. A router calls it once for each of
+// its procedures it applies to, before the procedure is first served or
+// called and however many handlers and calls ask for it at the same moment.
+// What a middleware keeps for a procedure, such as a rate limiter, then
+// lasts as long as the router. It is called for a procedure again only
+// after it panicked there, and when global middleware is added with
+// [Router.Use], which only a router still being set up accepts.
 //
-// A middleware uses its router from the handler it returns. Calling [Call],
-// [Router.RawCall], [Router.BuildProcedureMap], [Router.Seal] or
-// trpc.NewHandler while it wraps a procedure builds the procedures within
-// themselves until the stack overflows.
+// A middleware may use its router while it wraps a procedure. A call that
+// comes back to the procedure being wrapped fails, since it could only wait
+// for the wrap it is part of; call procedures from the returned handler.
 type Middleware func(next HandlerFunc) HandlerFunc
 
 // Guard admits or rejects a call before its input is decoded or validated,

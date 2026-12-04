@@ -540,14 +540,21 @@ func TestMiddlewareChainsSharedAcrossCallPaths(t *testing.T) {
 	}
 }
 
-// A sealed router has one wrapped handler for each procedure. What
-// middleware holds for the procedure, here a call budget, is then the same
-// for every handler of the router and for its server-side calls.
-func TestSealedRouterSharesOneChainForEachProcedure(t *testing.T) {
-	var wrapped atomic.Int64
+// A middleware wraps each procedure once, however many handlers and calls
+// ask for the procedures at the same moment. Middleware may keep something
+// for its procedure, here a call budget, or do work that must not happen
+// twice, such as registering a metric.
+func TestMiddlewareWrapsEachProcedureOnce(t *testing.T) {
+	var wrapped, wrapping atomic.Int64
+	var overlapped atomic.Bool
 	budget := func(calls int64) trpcgo.Middleware {
 		return func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
 			wrapped.Add(1)
+			if wrapping.Add(1) > 1 {
+				overlapped.Store(true)
+			}
+			time.Sleep(time.Millisecond)
+			wrapping.Add(-1)
 			var used atomic.Int64 // one for each procedure
 			return func(ctx context.Context, input any) (any, error) {
 				if used.Add(1) > calls {
@@ -558,18 +565,48 @@ func TestSealedRouterSharesOneChainForEachProcedure(t *testing.T) {
 		}
 	}
 	ping := func(context.Context) (string, error) { return "pong", nil }
-	r := trpcgo.NewRouter()
-	r.Use(budget(2))
-	trpcgo.MustVoidQuery(r, "ping", ping)
-	trpcgo.MustVoidQuery(r, "other", ping)
-	handlers := []http.Handler{trpc.NewHandler(r, "/trpc"), trpc.NewHandler(r, "/api")}
 	status := func(h http.Handler, target string) int {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 		return rec.Code
 	}
-	if got, want := [3]int{status(handlers[0], "/trpc/ping"), status(handlers[1], "/api/ping"), status(handlers[0], "/trpc/ping")}, [3]int{200, 200, 429}; got != want {
-		t.Fatalf("ping: statuses = %v, want %v from one budget for both handlers", got, want)
+
+	// One procedure, handlers created and calls made at the same moment.
+	r := trpcgo.NewRouter()
+	r.Use(budget(1000))
+	trpcgo.MustVoidQuery(r, "ping", ping)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if code := status(trpc.NewHandler(r, "/trpc"), "/trpc/ping"); code != http.StatusOK {
+				t.Errorf("ping: status = %d, want 200", code)
+			}
+		})
+		wg.Go(func() {
+			if _, err := r.RawCall(t.Context(), "ping", nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := wrapped.Load(); n != 1 || overlapped.Load() {
+		t.Fatalf("middleware wrapped the procedure %d times, at once = %v; want once", n, overlapped.Load())
+	}
+
+	// What middleware keeps lasts through the router's setup: a call made
+	// before a later registration and before the handler counts.
+	wrapped.Store(0)
+	r = trpcgo.NewRouter()
+	r.Use(budget(2))
+	trpcgo.MustVoidQuery(r, "ping", ping)
+	if _, err := r.RawCall(t.Context(), "ping", nil); err != nil {
+		t.Fatal(err)
+	}
+	trpcgo.MustVoidQuery(r, "other", ping)
+	r.UseGuard(func(ctx context.Context) (context.Context, error) { return ctx, nil })
+	handlers := []http.Handler{trpc.NewHandler(r, "/trpc"), trpc.NewHandler(r, "/api")}
+	if got, want := [2]int{status(handlers[0], "/trpc/ping"), status(handlers[1], "/api/ping")}, [2]int{200, 429}; got != want {
+		t.Errorf("ping: statuses = %v, want %v from one budget for the call and both handlers", got, want)
 	}
 	if _, err := r.RawCall(t.Context(), "ping", nil); err == nil || !strings.Contains(err.Error(), "slow down") {
 		t.Errorf("RawCall of ping: %v, want the budget the handlers used up", err)
@@ -578,8 +615,157 @@ func TestSealedRouterSharesOneChainForEachProcedure(t *testing.T) {
 		t.Errorf("other: status = %d, want 200 from a budget of its own", code)
 	}
 	if n := wrapped.Load(); n != 2 {
-		t.Errorf("middleware wrapped a procedure %d times for two procedures and handlers created one after the other, want 2", n)
+		t.Errorf("middleware wrapped %d times for two procedures, want 2", n)
 	}
+
+	// More global middleware has to go around every procedure, so it wraps
+	// them again. Only a router still being set up can get any.
+	wrapped.Store(0)
+	r = trpcgo.NewRouter()
+	r.Use(budget(1000))
+	trpcgo.MustVoidQuery(r, "ping", ping)
+	r.BuildProcedureMap()
+	r.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc { return next })
+	r.BuildProcedureMap()
+	if n := wrapped.Load(); n != 2 {
+		t.Errorf("middleware wrapped the procedure %d times across an added global middleware, want 2", n)
+	}
+}
+
+// Middleware wraps a procedure outside the router's lock and apart from the
+// other procedures, so it may ask its router for the procedures, create a
+// handler for it, change it while it is still being set up, or call another
+// procedure. None of that may leave the program waiting for itself.
+func TestMiddlewareMayUseItsRouterWhileItWraps(t *testing.T) {
+	ping := func(context.Context) (string, error) { return "pong", nil }
+	pass := func(ctx context.Context) (context.Context, error) { return ctx, nil }
+	finishes := func(t *testing.T, what string, run func()) {
+		t.Helper()
+		finished := make(chan struct{})
+		go func() {
+			defer close(finished)
+			run()
+		}()
+		select {
+		case <-finished:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s never returned", what)
+		}
+	}
+
+	t.Run("uses", func(t *testing.T) {
+		r := trpcgo.NewRouter()
+		var seen atomic.Int64
+		trpcgo.MustVoidQuery(r, "plain", ping)
+		trpcgo.MustVoidQuery(r, "curious", ping, trpcgo.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+			seen.Add(int64(r.BuildProcedureMap().Len()))
+			trpc.NewHandler(r, "/inner")
+			if _, err := r.RawCall(context.Background(), "plain", nil); err != nil {
+				t.Errorf("calling another procedure while wrapping: %v", err)
+			}
+			return next
+		}))
+		finishes(t, "creating a handler", func() { trpc.NewHandler(r, "/trpc") })
+		if n := seen.Load(); n != 2 {
+			t.Errorf("the middleware saw %d procedures in total, want the 2 of its router, once", n)
+		}
+	})
+
+	// The router changes under the procedure that is being wrapped, and the
+	// next look at the router meets that procedure again.
+	t.Run("changes then uses", func(t *testing.T) {
+		r := trpcgo.NewRouter()
+		wraps := 0
+		trpcgo.MustVoidQuery(r, "plain", ping)
+		trpcgo.MustVoidQuery(r, "busy", ping, trpcgo.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+			wraps++
+			r.UseGuard(pass)
+			trpcgo.MustVoidQuery(r, "late", ping)
+			r.BuildProcedureMap()
+			if _, err := r.RawCall(context.Background(), "late", nil); err != nil {
+				t.Errorf("calling a procedure registered while wrapping: %v", err)
+			}
+			return next
+		}))
+		finishes(t, "building the procedures", func() { r.BuildProcedureMap() })
+		finishes(t, "creating a handler", func() { trpc.NewHandler(r, "/trpc") })
+		if got, err := r.RawCall(t.Context(), "busy", nil); err != nil || got != "pong" || wraps != 1 {
+			t.Errorf("busy: (%v, %v) after %d wraps, want pong after one", got, err, wraps)
+		}
+	})
+
+	// A call that comes back to the procedure being wrapped is refused. It
+	// could only wait for the wrap it is part of.
+	t.Run("calls itself", func(t *testing.T) {
+		var mu sync.Mutex
+		var reported []string
+		r := trpcgo.NewRouter(trpcgo.WithOnError(func(_ context.Context, err *trpcgo.Error, _ string) {
+			mu.Lock()
+			defer mu.Unlock()
+			reported = append(reported, fmt.Sprint(err.Cause))
+		}))
+		var own, other error
+		trpcgo.MustVoidQuery(r, "selfish", ping, trpcgo.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+			_, own = r.RawCall(context.Background(), "selfish", nil)
+			return next
+		}))
+		// Each of these two calls the other while it wraps.
+		trpcgo.MustVoidQuery(r, "a", ping, trpcgo.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+			_, _ = r.RawCall(context.Background(), "b", nil)
+			return next
+		}))
+		trpcgo.MustVoidQuery(r, "b", ping, trpcgo.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+			_, other = r.RawCall(context.Background(), "a", nil)
+			return next
+		}))
+		finishes(t, "creating a handler", func() { trpc.NewHandler(r, "/trpc") })
+		if own == nil {
+			t.Error("a middleware called the procedure it was wrapping and got a result")
+		}
+		mu.Lock()
+		named := slices.ContainsFunc(reported, func(cause string) bool { return strings.Contains(cause, "wrapping it") })
+		mu.Unlock()
+		if !named {
+			t.Errorf("reported %q, want an error that names the call from the wrapping middleware", reported)
+		}
+		_ = other // one of the two is refused, whichever is wrapped first
+		for _, path := range []string{"selfish", "a", "b"} {
+			if got, err := r.RawCall(t.Context(), path, nil); err != nil || got != "pong" {
+				t.Errorf("%s once it is wrapped: (%v, %v), want pong", path, got, err)
+			}
+		}
+	})
+
+	// A middleware that panics has wrapped nothing. Every handler created
+	// for the router after that reports it, and the procedure is wrapped by
+	// the next to ask once the middleware works.
+	t.Run("panics", func(t *testing.T) {
+		r := trpcgo.NewRouter()
+		broken := true
+		trpcgo.MustVoidQuery(r, "ping", ping, trpcgo.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+			if broken {
+				panic("not ready")
+			}
+			return next
+		}))
+		for attempt := range 3 {
+			func() {
+				defer func() {
+					if recover() == nil {
+						t.Errorf("handler %d was created though the middleware panicked", attempt)
+					}
+				}()
+				trpc.NewHandler(r, "/trpc")
+			}()
+		}
+		if _, err := r.RawCall(t.Context(), "ping", nil); err == nil {
+			t.Error("a call ran a procedure whose middleware panicked")
+		}
+		broken = false
+		if got, err := r.RawCall(t.Context(), "ping", nil); err != nil || got != "pong" {
+			t.Errorf("call once the middleware works: (%v, %v), want pong", got, err)
+		}
+	})
 }
 
 // guardedInput records every call to its JSON decoder.
