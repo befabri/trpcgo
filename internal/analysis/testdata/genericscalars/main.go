@@ -43,6 +43,57 @@ type Tagged[T any] struct {
 	Name string `json:"name"`
 }
 
+// Inline never uses T either: the property named T is a string.
+type Inline[T any] struct {
+	Inner struct {
+		T string `json:"T"`
+	} `json:"inner"`
+}
+
+// Hidden declares a string where its schema takes a T.
+type Hidden[T any] struct {
+	Value T `json:"value" tstype:"string"`
+}
+
+// HiddenInline, HiddenItems, HiddenByKey and HiddenPointer do the same a
+// level down, in an anonymous struct.
+type HiddenInline[T any] struct {
+	Inner struct {
+		Value T `json:"value" tstype:"string"`
+	} `json:"inner"`
+}
+
+type HiddenItems[T any] struct {
+	Items []struct {
+		Value T `json:"value" tstype:"string"`
+	} `json:"items"`
+}
+
+type HiddenByKey[T any] struct {
+	ByKey map[string]struct {
+		Value T `json:"value" tstype:"string"`
+	} `json:"by_key"`
+}
+
+type HiddenPointer[T any] struct {
+	Inner *struct {
+		Value T `json:"value" tstype:"string"`
+	} `json:"inner"`
+}
+
+// Dropped leaves its T field out of the declaration and of the schema.
+type Dropped[T any] struct {
+	Name  string `json:"name"`
+	Value T      `json:"value" tstype:"-"`
+}
+
+// ReadOnly never uses T: its read-only property named T is a string.
+type ReadOnly[T any] struct {
+	Inner struct {
+		T string `json:"T" tstype:",readonly"`
+	} `json:"inner"`
+}
+
 // Value shares its name with a fixed Zod helper, $goWireValue.
 type Value string
 

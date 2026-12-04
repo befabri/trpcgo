@@ -1682,6 +1682,46 @@ if (LinkSchema.safeParse({ url: "https://example.com/a", name: "don't" }).succes
 	}
 }
 
+// A generic type gets a schema of its own when neither its declaration nor
+// its schema takes a parameter. A property named as the parameter takes none.
+// A tstype tag hides the parameter from the declaration alone, and a schema
+// written for that type would name one that does not exist.
+func TestExportedGenericTypesGetSchemasWithoutParameters(t *testing.T) {
+	gen := prepareWithExportedTypes(t, testdataDir("genericscalars"), ".")
+	for _, root := range []string{"Tagged", "Inline", "Dropped", "ReadOnly"} {
+		if !slices.Contains(gen.Roots, root) {
+			t.Errorf("roots %v lack %s, which uses no type parameter", gen.Roots, root)
+		}
+	}
+	for _, name := range []string{"Hidden", "HiddenInline", "HiddenItems", "HiddenByKey", "HiddenPointer"} {
+		if slices.Contains(gen.Roots, name) {
+			t.Errorf("roots %v hold %s, whose schema takes a type parameter", gen.Roots, name)
+		}
+		if want := (codegen.SkippedType{Name: name, Reason: "generic declaration; its instantiations get schemas", Declared: true}); !slices.Contains(gen.Skipped, want) {
+			t.Errorf("skipped = %v, want %s in it", gen.Skipped, name)
+		}
+	}
+	var types bytes.Buffer
+	if err := codegen.WriteAppRouter(&types, gen.Procs, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"export interface Inline<_T> {", "export interface Hidden<_T> {", "export interface HiddenItems<_T> {", "export interface ReadOnly<_T> {"} {
+		if !strings.Contains(types.String(), want) {
+			t.Errorf("types missing %q:\n%s", want, types.String())
+		}
+	}
+	for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
+		var schemas bytes.Buffer
+		if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, style, codegen.ZodOptions{Roots: gen.Roots}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(schemas.String(), "export const InlineSchema") || strings.Contains(schemas.String(), "HiddenSchema") {
+			t.Errorf("schemas should hold InlineSchema and no HiddenSchema:\n%s", schemas.String())
+		}
+		tstest.Compile(t, map[string]string{"trpc.ts": types.String(), "zod.ts": schemas.String()}, []string{"--noUnusedLocals", "--noUnusedParameters"})
+	}
+}
+
 // Generic types over basic types, a phantom generic struct, and types named
 // like the fixed Zod helpers generate files that compile, also under
 // noUnusedLocals and noUnusedParameters for the types, and validate.

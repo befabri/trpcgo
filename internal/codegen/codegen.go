@@ -112,7 +112,7 @@ func Prepare(result *analysis.Result, metas map[string]typemap.TypeMeta, validat
 		switch {
 		case !ok:
 			gen.Skipped = append(gen.Skipped, SkippedType{Name: root.Name, Reason: "no TypeScript declaration"})
-		case slices.Contains(usedTypeParameters(def), true):
+		case slices.Contains(usedTypeParameters(def), true), schemaUsesTypeParameter(def):
 			gen.Skipped = append(gen.Skipped, SkippedType{Name: root.Name, Reason: "generic declaration; its instantiations get schemas", Declared: true})
 		default:
 			gen.Roots = append(gen.Roots, def.Name)
@@ -371,6 +371,56 @@ func usedTypeParameters(def typemap.TypeDef) []bool {
 		used[i] = identifiers[name]
 	}
 	return used
+}
+
+// schemaUsesTypeParameter reports whether the schema of def refers to one of
+// its type parameters. A tstype tag replaces a field's type in the
+// declaration and not in the schema, which still needs the parameter, at any
+// depth: the schema of an anonymous struct is built from its own fields.
+// Naming a parameter the schema does not use only withholds a schema, while
+// missing one writes a schema that does not compile, so everything the schema
+// could be built from is read.
+func schemaUsesTypeParameter(def typemap.TypeDef) bool {
+	identifiers := make(map[string]bool)
+	scan := func(ts string) { maps.Copy(identifiers, typemap.TypeScriptTypeReferences(ts)) }
+	var definition func(typemap.TypeDef)
+	element := func(e *typemap.ElementType) {
+		for ; e != nil; e = e.Element {
+			scan(e.Type)
+			if e.Inline != nil {
+				definition(*e.Inline)
+			}
+			for key := e.Key; key != nil; key = key.Element {
+				scan(key.Type)
+			}
+		}
+	}
+	definition = func(def typemap.TypeDef) {
+		for _, f := range def.Fields {
+			if f.ZodOmit {
+				continue
+			}
+			scan(zodFieldType(f))
+			if f.Inline != nil {
+				definition(*f.Inline)
+			}
+			element(f.Element)
+			element(f.Key)
+		}
+		for _, base := range def.ZodExtends {
+			scan(base)
+		}
+		if def.Underlying != nil {
+			scan(zodFieldType(*def.Underlying))
+			if def.Underlying.Inline != nil {
+				definition(*def.Underlying.Inline)
+			}
+			element(def.Underlying.Element)
+			element(def.Underlying.Key)
+		}
+	}
+	definition(def)
+	return slices.ContainsFunc(def.TypeParams, func(name string) bool { return identifiers[name] })
 }
 
 type procLeaf struct {
