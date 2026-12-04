@@ -11,9 +11,10 @@ type $ZodSupported<Outdated extends never> = Outdated;
 
 export type $ZodVersionCheck = $ZodSupported<$ZodOutdated>;
 
+const $trpcgoEmail = (options?: { unless?: (value: any) => boolean }) => $trpcgoIssue((value) => options?.unless?.(value) || ($trpcgoIsEmail(String(value).replace(/\p{Surrogate}/gu, "\uFFFD"))), { code: "invalid_format", format: "email" });
 const $trpcgoIssue = (valid: (value: any) => boolean, issue: Record<string, unknown>) => z.superRefine((value: any, ctx) => { if (!valid(value)) ctx.addIssue({ ...issue, input: value } as z.core.$ZodRawIssue); });
 
-const $trpcgoEmail = (value: string): boolean => {
+const $trpcgoIsEmail = (value: string): boolean => {
   const at = value.lastIndexOf("@");
   if (at <= 0) return false;
   const local = value.slice(0, at), domain = value.slice(at + 1);
@@ -70,7 +71,7 @@ export const RoleSchema = z.string().meta({ id: "Role" });
 
 export const CreateUserInputSchema = z.strictObject({
   name: z.string().min(1).max(100),
-  email: EmailSchema.check($trpcgoIssue((value) => $trpcgoEmail(String(value).replace(/\p{Surrogate}/gu, "\uFFFD")), { code: "invalid_format", format: "email" })),
+  email: EmailSchema.check($trpcgoEmail()),
   role: z.enum(["", "admin", "editor", "viewer"]).optional(),
   bio: z.string().max(500).optional(),
 }).meta({ id: "CreateUserInput" });

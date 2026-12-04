@@ -119,7 +119,7 @@ export type AppRouter = { /* ... structural types matching @trpc/client */ };
 ```typescript
 export const CreateUserInputSchema = z.strictObject({
   name: z.string().min(1).max(100),
-  email: z.string().check($trpcgoIssue((value) => $trpcgoEmail(String(value).replace(/\p{Surrogate}/gu, "\uFFFD")), { code: "invalid_format", format: "email" })),
+  email: z.string().check($trpcgoEmail()),
 }).meta({ id: "CreateUserInput" });
 ```
 

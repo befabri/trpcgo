@@ -181,18 +181,30 @@ func TestGoUnicodeHelpers(t *testing.T) {
 func TestFormatHelperHoisting(t *testing.T) {
 	source := zodFormatBase("url") + ";" + zodFormatBase("url") + ";" + zodFormatBase("ip") + ";" + zodFormatBase("alphaunicode")
 	declarations, body := HoistZodRuntimeHelpers(source)
-	for _, name := range []string{"$trpcgoURL", "$trpcgoIPBytes", "$trpcgoUnicodeLetter"} {
+	if want := "z.string().check($trpcgoURL());z.string().check($trpcgoURL());z.string().check($trpcgoIP());z.string().check($trpcgoAlphaUnicode())"; body != want {
+		t.Errorf("body = %s, want %s", body, want)
+	}
+	for _, name := range []string{"$trpcgoURL", "$trpcgoIP", "$trpcgoAlphaUnicode", "$trpcgoIssue", "$trpcgoIsURL", "$trpcgoIPBytes", "$trpcgoUnicodeLetter"} {
 		if strings.Count(declarations, "const "+name+" = ") != 1 {
 			t.Errorf("helper %s was not emitted exactly once", name)
 		}
 	}
-	if strings.Contains(declarations, "const $trpcgoUnicodeNumber") || strings.Contains(declarations, "const $trpcgoEmail") {
+	if strings.Contains(declarations, "const $trpcgoUnicodeNumber") || strings.Contains(declarations, "const $trpcgoEmail") || strings.Contains(declarations, "const $trpcgoIsEmail") {
 		t.Fatal("unreferenced helpers were emitted")
+	}
+	if strings.Contains(declarations, "("+goIssueCheck+")") {
+		t.Fatal("a format helper retained an inline issue check")
 	}
 	if strings.Contains(body, goIPBytes) || strings.Count(declarations, goIPBytes) != 1 {
 		t.Fatal("URL dependency retained an inline IP decoder")
 	}
 	if _, again := HoistZodRuntimeHelpers(body); again != body {
 		t.Fatal("hoisted body was not stable")
+	}
+
+	omitted := Field{Name: "value", Type: "string", GoKind: "string", Validate: []ValidateRule{{Tag: "omitempty"}, {Tag: "email"}}}
+	_, body = HoistZodRuntimeHelpers(ApplyZodRules("z.string()", omitted, ZodStandard))
+	if want := `z.string().check($trpcgoEmail({ unless: (value) => value === "" }))`; body != want {
+		t.Errorf("format after an omission = %s, want %s", body, want)
 	}
 }

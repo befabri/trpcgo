@@ -2,6 +2,8 @@ package typemap
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,19 +23,7 @@ func HoistZodRuntimeHelpers(source string) (declarations, body string) {
 // they stand alone; hoisting matches each helper's exact text, so it needs no
 // JavaScript parser.
 func HoistZodRuntimeHelperStatements(statements []string) (declarations []string) {
-	for _, helper := range []struct{ name, expression string }{
-		{"$trpcgoIssue", goIssueCheck},
-		{"$trpcgoValid", goSchemaCheck},
-		{"$trpcgoURL", goURLValidator},
-		{"$trpcgoEmail", goEmailValidator},
-		{"$trpcgoTimeParts", goTimeParts},
-		{"$trpcgoIPBytes", goIPBytes},
-		{"$trpcgoQuotedFloat", goQuotedFloatDecoder},
-		{"$trpcgoUnicodeLetter", goUnicodeLetter},
-		{"$trpcgoUnicodeNumber", goUnicodeNumber},
-		{"$trpcgoUnicodeLowerChanges", goUnicodeLowerChanges},
-		{"$trpcgoUnicodeUpperChanges", goUnicodeUpperChanges},
-	} {
+	for _, helper := range zodRuntimeHelpers {
 		expression := "(" + helper.expression + ")"
 		used := false
 		for _, texts := range [][]string{statements, declarations} {
@@ -50,6 +40,31 @@ func HoistZodRuntimeHelperStatements(statements []string) (declarations []string
 	}
 	return declarations
 }
+
+type zodRuntimeHelper struct{ name, expression string }
+
+// zodRuntimeHelpers lists every runtime helper. A helper comes before the
+// helpers its expression contains, so hoisting them rewrites its declaration.
+var zodRuntimeHelpers = func() []zodRuntimeHelper {
+	var helpers []zodRuntimeHelper
+	for _, tag := range slices.Sorted(maps.Keys(zodFormats)) {
+		format := zodFormats[tag]
+		helpers = append(helpers, zodRuntimeHelper{format.helper, zodFormatHelper(format)})
+	}
+	return append(helpers, []zodRuntimeHelper{
+		{"$trpcgoIssue", goIssueCheck},
+		{"$trpcgoValid", goSchemaCheck},
+		{"$trpcgoIsURL", goURLValidator},
+		{"$trpcgoIsEmail", goEmailValidator},
+		{"$trpcgoTimeParts", goTimeParts},
+		{"$trpcgoIPBytes", goIPBytes},
+		{"$trpcgoQuotedFloat", goQuotedFloatDecoder},
+		{"$trpcgoUnicodeLetter", goUnicodeLetter},
+		{"$trpcgoUnicodeNumber", goUnicodeNumber},
+		{"$trpcgoUnicodeLowerChanges", goUnicodeLowerChanges},
+		{"$trpcgoUnicodeUpperChanges", goUnicodeUpperChanges},
+	}...)
+}()
 
 // ZodParameters renders a parameter list for a generated function whose body
 // is body. Each parameter is a name with an optional type annotation; one the

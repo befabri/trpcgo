@@ -119,13 +119,12 @@ The generated `zod.ts` contains schemas for typed procedure inputs:
 ```ts
 import { z } from 'zod';
 
-// Helpers defined earlier in the generated file.
-declare function $trpcgoEmail(value: string): boolean;
-declare function $trpcgoIssue(valid: (value: any) => boolean, issue: Record<string, unknown>): z.core.$ZodCheck;
+// Helper defined earlier in the generated file.
+declare function $trpcgoEmail(): z.core.$ZodCheck<string>;
 
 export const CreateUserInputSchema = z.strictObject({
   name: z.string().min(1).max(100),
-  email: z.string().check($trpcgoIssue((value) => $trpcgoEmail(String(value).replace(/\p{Surrogate}/gu, '\uFFFD')), { code: 'invalid_format', format: 'email' })),
+  email: z.string().check($trpcgoEmail()),
 }).meta({ id: 'CreateUserInput' });
 ```
 

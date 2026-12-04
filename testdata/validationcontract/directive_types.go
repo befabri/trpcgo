@@ -67,6 +67,13 @@ type DirectiveOmitZeroPointer struct {
 	N *int `json:"n" validate:"omitzero,min=1"`
 }
 
+// A format after an omission passes the omitted value and nothing else the
+// format rejects.
+type DirectiveOmitEmptyFormat struct {
+	Email string `json:"email" validate:"omitempty,email"`
+	ID    string `json:"id" validate:"omitempty,uuid"`
+}
+
 type DirectiveOmitEmptyPointer struct {
 	N *int `json:"n" validate:"omitempty,min=1"`
 }

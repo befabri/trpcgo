@@ -58,14 +58,13 @@ Generated standard Zod:
 ```ts
 import { z } from 'zod';
 
-// Helpers defined earlier in the generated file.
-declare function $trpcgoEmail(value: string): boolean;
-declare function $trpcgoIssue(valid: (value: any) => boolean, issue: Record<string, unknown>): z.core.$ZodCheck;
+// Helper defined earlier in the generated file.
+declare function $trpcgoEmail(): z.core.$ZodCheck<string>;
 
 export const CreateUserInputSchema = z
   .strictObject({
     name: z.string().min(1).max(100),
-    email: z.string().check($trpcgoIssue((value) => $trpcgoEmail(String(value).replace(/\p{Surrogate}/gu, '�')), { code: 'invalid_format', format: 'email' })),
+    email: z.string().check($trpcgoEmail()),
     role: z.enum(['', 'admin', 'editor', 'viewer']).optional(),
     bio: z.string().max(500).optional(),
   })
@@ -187,7 +186,7 @@ There are two separate concepts:
 - JSON tags and pointers control whether a key may be missing.
 - Validator omission tags control whether later rules run for a zero value.
 
-On a `string`, `validate:"omitempty,email"` allows an empty string or a valid email address. On a `*string`, a missing value skips validation, but a supplied value, even `""`, must be a valid email.
+On a `string`, `validate:"omitempty,email"` allows an empty string or a valid email address, and generates `z.string().check($trpcgoEmail({ unless: (value) => value === '' }))`. On a `*string`, a missing value skips validation, but a supplied value, even `""`, must be a valid email.
 
 The validate tag alone does not make a field optional, and `json:",omitempty"` alone does not skip validation: a missing string decodes to `""` in Go, so an `email` rule still fails. See [Struct Tags](/struct-tags/#json-tags) for optional fields and JSON `null`.
 

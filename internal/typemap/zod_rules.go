@@ -11,15 +11,26 @@ import (
 // zodCheck is a typed rendering instruction. Constraints are never serialized
 // into JavaScript and subsequently parsed to convert between the Zod APIs.
 // A check with an issue tests args, a predicate of value, and raises the issue,
-// a JavaScript object literal, when the predicate fails.
+// a JavaScript object literal, when the predicate fails. A check with a helper
+// renders as a call to helper, the expression of a function that builds the
+// same issue check and passes the values unless, a predicate of value, holds
+// for.
 type zodCheck struct {
 	method   string
 	function string
 	args     string
 	issue    string
+	helper   string
+	unless   string
 }
 
 func (c zodCheck) functional() string {
+	if c.helper != "" {
+		if c.unless != "" {
+			return "(" + c.helper + ")({ unless: (value) => " + c.unless + " })"
+		}
+		return "(" + c.helper + ")()"
+	}
 	if c.issue != "" {
 		return "(" + goIssueCheck + ")((value) => " + c.args + ", " + c.issue + ")"
 	}
@@ -165,6 +176,7 @@ func zodSegmentChecks(base string, f Field, omission zodOmission) (string, []zod
 		}
 		for _, check := range zodRuleIssueChecks(f, rule) {
 			check.args = "(" + omission.skip + ") || (" + check.args + ")"
+			check.unless = omission.skip
 			checks = append(checks, check)
 		}
 	}
@@ -463,6 +475,9 @@ func zodRuleIssueChecks(f Field, rule ValidateRule) []zodCheck {
 	isStr := f.GoKind == "string" || f.GoKind == "json.Number" || f.GoKind == "" && f.Type == "string"
 	quoted := ZodStringLiteral(rule.Param)
 	if format, ok := zodFormats[rule.Tag]; ok && isStr {
+		if check := zodFormatCheck(format); check.args == predicate {
+			return []zodCheck{check}
+		}
 		return []zodCheck{zodIssueCheck(predicate, `{ code: "invalid_format", format: `+ZodStringLiteral(format.issue)+` }`)}
 	}
 	switch rule.Tag {

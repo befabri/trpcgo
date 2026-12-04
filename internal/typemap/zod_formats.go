@@ -15,59 +15,60 @@ import (
 // Zod words the message for its own format names and applications can
 // translate it.
 type zodFormat struct {
-	issue string // Issue format name; the validator tag where Zod has no name.
+	helper string // Name of the hoisted function that returns the format's check.
+	issue  string // Issue format name; the validator tag where Zod has no name.
 	// base formats select the field's schema. Every one rejects the empty
 	// string, which makes a required rule on the same field redundant.
 	base      bool
 	predicate func(value string) string // JavaScript test of a Go-decoded string.
 }
 
-func zodRegexFormat(issue string, base bool, pattern string) zodFormat {
-	return zodFormat{issue: issue, base: base, predicate: func(value string) string { return pattern + ".test(" + value + ")" }}
+func zodRegexFormat(helper, issue string, base bool, pattern string) zodFormat {
+	return zodFormat{helper: helper, issue: issue, base: base, predicate: func(value string) string { return pattern + ".test(" + value + ")" }}
 }
 
-func zodFunctionFormat(issue, function string) zodFormat {
-	return zodFormat{issue: issue, base: true, predicate: func(value string) string { return "(" + function + ")(" + value + ")" }}
+func zodFunctionFormat(helper, issue, function string) zodFormat {
+	return zodFormat{helper: helper, issue: issue, base: true, predicate: func(value string) string { return "(" + function + ")(" + value + ")" }}
 }
 
 // zodBlockFormat evaluates a function body once for the tested string.
-func zodBlockFormat(issue, body string) zodFormat {
-	return zodFormat{issue: issue, base: true, predicate: func(value string) string { return "((value: string): boolean => { " + body + " })(" + value + ")" }}
+func zodBlockFormat(helper, issue, body string) zodFormat {
+	return zodFormat{helper: helper, issue: issue, base: true, predicate: func(value string) string { return "((value: string): boolean => { " + body + " })(" + value + ")" }}
 }
 
-func zodUnicodeFormat(tag string) zodFormat {
-	return zodFormat{issue: tag, base: true, predicate: func(value string) string {
+func zodUnicodeFormat(helper, tag string) zodFormat {
+	return zodFormat{helper: helper, issue: tag, base: true, predicate: func(value string) string {
 		return "((value: string) => " + zodGoUnicodePredicate(tag, "value") + ")(" + value + ")"
 	}}
 }
 
 var zodFormats = map[string]zodFormat{
-	"alpha":            zodRegexFormat("alpha", false, `/^[a-zA-Z]+$(?![\s\S])/`),
-	"alphanum":         zodRegexFormat("alphanum", false, `/^[a-zA-Z0-9]+$(?![\s\S])/`),
-	"numeric":          zodRegexFormat("numeric", false, `/^[-+]?[0-9]+(?:\.[0-9]+)?$(?![\s\S])/`),
-	"number":           zodRegexFormat("number", false, `/^[0-9]+$(?![\s\S])/`),
-	"ascii":            zodRegexFormat("ascii", false, `/^[\x00-\x7F]*$(?![\s\S])/`),
-	"printascii":       zodRegexFormat("printascii", false, `/^[\x20-\x7E]*$(?![\s\S])/`),
-	"alphaunicode":     zodUnicodeFormat("alphaunicode"),
-	"alphanumunicode":  zodUnicodeFormat("alphanumunicode"),
-	"email":            zodFunctionFormat("email", goEmailValidator),
-	"url":              zodFunctionFormat("url", goURLValidator),
-	"uuid":             zodRegexFormat("uuid", true, `/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$(?![\s\S])/`),
-	"e164":             zodRegexFormat("e164", true, `/^\+?[1-9][0-9]{7,14}$(?![\s\S])/`),
-	"jwt":              zodRegexFormat("jwt", true, `/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$(?![\s\S])/`),
-	"base64":           zodRegexFormat("base64", true, `/^(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=|[A-Za-z0-9+\/]{4})$(?![\s\S])/`),
-	"base64url":        zodRegexFormat("base64url", true, `/^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2}==|[A-Za-z0-9_-]{3}=|[A-Za-z0-9_-]{4})$(?![\s\S])/`),
-	"base64rawurl":     zodRegexFormat("base64rawurl", true, `/^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2,4})$(?![\s\S])/`),
-	"hostname":         zodRegexFormat("hostname", true, `/^[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$(?![\s\S])/`),
-	"hostname_rfc1123": zodRegexFormat("hostname_rfc1123", true, `/^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$(?![\s\S])/`),
-	"hexadecimal":      zodRegexFormat("hexadecimal", true, `/^(0[xX])?[0-9a-fA-F]+$(?![\s\S])/`),
-	"ulid":             zodRegexFormat("ulid", true, `/^[A-HJKMNP-TV-Z0-9ſK]{26}$(?![\s\S])/i`),
-	"mac":              zodRegexFormat("mac", true, `/^(?:(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}:){7}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}:){19}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}-){5}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}-){7}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}-){19}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}|(?:[0-9a-fA-F]{4}\.){3}[0-9a-fA-F]{4}|(?:[0-9a-fA-F]{4}\.){9}[0-9a-fA-F]{4}|[0-9a-fA-F]{12}|[0-9a-fA-F]{16}|[0-9a-fA-F]{40})$(?![\s\S])/`),
-	"ip":               zodBlockFormat("ip", `return (`+goIPBytes+`)(value) !== null;`),
-	"ipv4":             zodBlockFormat("ipv4", `const ip = (`+goIPBytes+`)(value); return ip !== null && ip.v4;`),
-	"ipv6":             zodBlockFormat("ipv6", `const ip = (`+goIPBytes+`)(value); return ip !== null && !ip.v4;`),
-	"cidrv4":           zodBlockFormat("cidrv4", `const parts = value.split("/"); if (parts.length !== 2 || !/^[0-9]+$(?![\s\S])/.test(parts[1]!)) return false; const ip = (`+goIPBytes+`)(parts[0]!); if (!ip || !ip.v4) return false; let bits = Number(parts[1]); if (ip.bytes.length === 16) bits -= 96; if (bits < 0 || bits > 32) return false; const bytes = ip.bytes.slice(-4); return bytes.every((byte, index) => { const host = Math.max(0, Math.min(8, (index + 1) * 8 - bits)); return (byte & (2 ** host - 1)) === 0; });`),
-	"cidrv6":           zodBlockFormat("cidrv6", `const parts = value.split("/"); if (parts.length !== 2 || !/^[0-9]+$(?![\s\S])/.test(parts[1]!)) return false; const ip = (`+goIPBytes+`)(parts[0]!); return ip !== null && !ip.v4 && Number(parts[1]) <= 128;`),
+	"alpha":            zodRegexFormat("$trpcgoAlpha", "alpha", false, `/^[a-zA-Z]+$(?![\s\S])/`),
+	"alphanum":         zodRegexFormat("$trpcgoAlphanum", "alphanum", false, `/^[a-zA-Z0-9]+$(?![\s\S])/`),
+	"numeric":          zodRegexFormat("$trpcgoNumeric", "numeric", false, `/^[-+]?[0-9]+(?:\.[0-9]+)?$(?![\s\S])/`),
+	"number":           zodRegexFormat("$trpcgoNumber", "number", false, `/^[0-9]+$(?![\s\S])/`),
+	"ascii":            zodRegexFormat("$trpcgoASCII", "ascii", false, `/^[\x00-\x7F]*$(?![\s\S])/`),
+	"printascii":       zodRegexFormat("$trpcgoPrintASCII", "printascii", false, `/^[\x20-\x7E]*$(?![\s\S])/`),
+	"alphaunicode":     zodUnicodeFormat("$trpcgoAlphaUnicode", "alphaunicode"),
+	"alphanumunicode":  zodUnicodeFormat("$trpcgoAlphanumUnicode", "alphanumunicode"),
+	"email":            zodFunctionFormat("$trpcgoEmail", "email", goEmailValidator),
+	"url":              zodFunctionFormat("$trpcgoURL", "url", goURLValidator),
+	"uuid":             zodRegexFormat("$trpcgoUUID", "uuid", true, `/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$(?![\s\S])/`),
+	"e164":             zodRegexFormat("$trpcgoE164", "e164", true, `/^\+?[1-9][0-9]{7,14}$(?![\s\S])/`),
+	"jwt":              zodRegexFormat("$trpcgoJWT", "jwt", true, `/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$(?![\s\S])/`),
+	"base64":           zodRegexFormat("$trpcgoBase64", "base64", true, `/^(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=|[A-Za-z0-9+\/]{4})$(?![\s\S])/`),
+	"base64url":        zodRegexFormat("$trpcgoBase64URL", "base64url", true, `/^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2}==|[A-Za-z0-9_-]{3}=|[A-Za-z0-9_-]{4})$(?![\s\S])/`),
+	"base64rawurl":     zodRegexFormat("$trpcgoBase64RawURL", "base64rawurl", true, `/^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2,4})$(?![\s\S])/`),
+	"hostname":         zodRegexFormat("$trpcgoHostname", "hostname", true, `/^[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$(?![\s\S])/`),
+	"hostname_rfc1123": zodRegexFormat("$trpcgoHostnameRFC1123", "hostname_rfc1123", true, `/^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$(?![\s\S])/`),
+	"hexadecimal":      zodRegexFormat("$trpcgoHexadecimal", "hexadecimal", true, `/^(0[xX])?[0-9a-fA-F]+$(?![\s\S])/`),
+	"ulid":             zodRegexFormat("$trpcgoULID", "ulid", true, `/^[A-HJKMNP-TV-Z0-9ſK]{26}$(?![\s\S])/i`),
+	"mac":              zodRegexFormat("$trpcgoMAC", "mac", true, `/^(?:(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}:){7}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}:){19}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}-){5}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}-){7}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{2}-){19}[0-9a-fA-F]{2}|(?:[0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}|(?:[0-9a-fA-F]{4}\.){3}[0-9a-fA-F]{4}|(?:[0-9a-fA-F]{4}\.){9}[0-9a-fA-F]{4}|[0-9a-fA-F]{12}|[0-9a-fA-F]{16}|[0-9a-fA-F]{40})$(?![\s\S])/`),
+	"ip":               zodBlockFormat("$trpcgoIP", "ip", `return (`+goIPBytes+`)(value) !== null;`),
+	"ipv4":             zodBlockFormat("$trpcgoIPv4", "ipv4", `const ip = (`+goIPBytes+`)(value); return ip !== null && ip.v4;`),
+	"ipv6":             zodBlockFormat("$trpcgoIPv6", "ipv6", `const ip = (`+goIPBytes+`)(value); return ip !== null && !ip.v4;`),
+	"cidrv4":           zodBlockFormat("$trpcgoCIDRv4", "cidrv4", `const parts = value.split("/"); if (parts.length !== 2 || !/^[0-9]+$(?![\s\S])/.test(parts[1]!)) return false; const ip = (`+goIPBytes+`)(parts[0]!); if (!ip || !ip.v4) return false; let bits = Number(parts[1]); if (ip.bytes.length === 16) bits -= 96; if (bits < 0 || bits > 32) return false; const bytes = ip.bytes.slice(-4); return bytes.every((byte, index) => { const host = Math.max(0, Math.min(8, (index + 1) * 8 - bits)); return (byte & (2 ** host - 1)) === 0; });`),
+	"cidrv6":           zodBlockFormat("$trpcgoCIDRv6", "cidrv6", `const parts = value.split("/"); if (parts.length !== 2 || !/^[0-9]+$(?![\s\S])/.test(parts[1]!)) return false; const ip = (`+goIPBytes+`)(parts[0]!); return ip !== null && !ip.v4 && Number(parts[1]) <= 128;`),
 }
 
 // zodFormatBase returns the schema a base format selects for a string field.
@@ -79,8 +80,30 @@ func zodFormatBase(tag string) string {
 	return "z.string().check(" + zodFormatCheck(format).functional() + ")"
 }
 
+// zodFormatCheck returns the format's check of a Go-decoded string. It renders
+// as a call to the format's helper, such as $trpcgoEmail(), whose body is the
+// same check, so the field reads like a Zod built-in.
 func zodFormatCheck(format zodFormat) zodCheck {
-	return zodIssueCheck(format.predicate(ZodGoStringValue("value")), `{ code: "invalid_format", format: `+ZodStringLiteral(format.issue)+` }`)
+	check := zodFormatIssueCheck(format, "")
+	check.helper = zodFormatHelper(format)
+	return check
+}
+
+// zodFormatHelper returns the expression of a function that builds the
+// format's check. Its unless option passes the values an omission skips, as
+// in $trpcgoEmail({ unless: (value) => value === "" }).
+func zodFormatHelper(format zodFormat) string {
+	return "(options?: { unless?: (value: any) => boolean }) => " + zodFormatIssueCheck(format, "options?.unless?.(value) || ").functional()
+}
+
+// zodFormatIssueCheck returns the format's issue check. Its predicate begins
+// with pass, an expression ending in ||, when pass is not empty.
+func zodFormatIssueCheck(format zodFormat, pass string) zodCheck {
+	predicate := format.predicate(ZodGoStringValue("value"))
+	if pass != "" {
+		predicate = pass + "(" + predicate + ")"
+	}
+	return zodIssueCheck(predicate, `{ code: "invalid_format", format: `+ZodStringLiteral(format.issue)+` }`)
 }
 
 // Pattern from go-playground/validator v10.30.4. It is compiled to a finite
