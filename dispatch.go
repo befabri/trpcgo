@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // ProcedureEntry is a read-only handle to a registered procedure with
@@ -269,6 +270,11 @@ func (r *Router) decodeInput(entry *ProcedureEntry, raw json.RawMessage) (any, e
 // JSON the decoder accepted.
 func (r *Router) decodeRawInput(ptr reflect.Value, raw json.RawMessage, reserved []string, keys *keyPlan) error {
 	if r.opts.strictInput {
+		// Every decoder replaces invalid UTF-8 in its own way, so two keys
+		// here can be one key to a layer in front of the server.
+		if !utf8.Valid(raw) {
+			return NewError(CodeBadRequest, "input is not valid UTF-8")
+		}
 		decoded := raw
 		if len(reserved) > 0 {
 			decoded = stripTopLevelKeys(raw, reserved)

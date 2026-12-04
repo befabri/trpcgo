@@ -496,19 +496,30 @@ func TestBatchInputs(t *testing.T) {
 		wantErr   string
 	}{
 		{"inputs by index", `{"0":{"a":1},"1":null}`, true, map[string]string{"0": `{"a":1}`, "1": `null`}, ""},
-		{"null", ` null `, true, nil, ""},
+		{"null", " null\n", true, nil, ""},
 		{"empty object", `{}`, true, map[string]string{}, ""},
 		{"repeated index", `{"0":1,"0":2}`, true, nil, `trpc error BAD_REQUEST: duplicate key "0" in batch input`},
 		{"repeated escaped index", `{"0":1,"\u0030":2}`, true, nil, `trpc error BAD_REQUEST: duplicate key "0" in batch input`},
-		{"repeated long key", `{"` + strings.Repeat("k", 80) + `":1,"` + strings.Repeat("k", 80) + `":2}`, true, nil, `trpc error BAD_REQUEST: duplicate key "` + strings.Repeat("k", 64) + `"... in batch input`},
 		{"lenient repeated index", `{"0":1,"0":2}`, false, map[string]string{"0": `2`}, ""},
+		// JavaScript reads a batch's inputs by index, so it never sees a key
+		// that is not one.
+		{"index of no call", `{"0":1,"2":2}`, true, nil, `trpc error BAD_REQUEST: key "2" in batch input is not the index of a call`},
+		{"index spelled otherwise", `{"00":1}`, true, nil, `trpc error BAD_REQUEST: key "00" in batch input is not the index of a call`},
+		{"signed index", `{"+1":1}`, true, nil, `trpc error BAD_REQUEST: key "+1" in batch input is not the index of a call`},
+		{"key that is no index", `{"0":1,"x":{"a":1,"a":2}}`, true, nil, `trpc error BAD_REQUEST: key "x" in batch input is not the index of a call`},
+		{"long key", `{"` + strings.Repeat("k", 80) + `":1}`, true, nil, `trpc error BAD_REQUEST: key "` + strings.Repeat("k", 64) + `"... in batch input is not the index of a call`},
+		{"lenient key that is no index", `{"0":1,"x":2}`, false, map[string]string{"0": `1`, "x": `2`}, ""},
+		// Go's own notion of space is wider than JSON's.
+		{"vertical tab", "\v{}", true, nil, "trpc error PARSE_ERROR: failed to parse batch input"},
+		{"no-break space", "{}\u00a0", true, nil, "trpc error PARSE_ERROR: failed to parse batch input"},
+		{"line separator", "\u2028null", false, nil, "trpc error PARSE_ERROR: failed to parse batch input"},
 		{"array", `[1]`, true, nil, "trpc error PARSE_ERROR: failed to parse batch input"},
 		{"trailing value", `{"0":1} {}`, true, nil, "trpc error PARSE_ERROR: failed to parse batch input"},
 		{"malformed", `{"0":}`, true, nil, "trpc error PARSE_ERROR: failed to parse batch input"},
 		{"whitespace", `  `, true, nil, "trpc error PARSE_ERROR: failed to parse batch input"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			inputs, err := batchInputs([]byte(tc.raw), tc.strict)
+			inputs, err := batchInputs([]byte(tc.raw), 2, tc.strict)
 			if tc.wantErr != "" {
 				if err == nil || err.Error() != tc.wantErr {
 					t.Fatalf("batchInputs(%s) error = %v, want %s", tc.raw, err, tc.wantErr)
@@ -530,6 +541,13 @@ func TestBatchInputs(t *testing.T) {
 }
 
 func TestAmbiguousRequest(t *testing.T) {
+	post := httptest.NewRequest(http.MethodPost, "/trpc/m?input=%7B%7D", strings.NewReader(`{"id":2}`))
+	if err := ambiguousRequest(post); err == nil || err.Code != trpcgo.CodeBadRequest || !strings.Contains(err.Message, `"input"`) {
+		t.Errorf("a POST with an input query parameter beside its body: %v, want BAD_REQUEST", err)
+	}
+	if err := ambiguousRequest(httptest.NewRequest(http.MethodPost, "/trpc/m?batch=1", strings.NewReader(`{}`))); err != nil {
+		t.Errorf("a POST batch: %v", err)
+	}
 	for _, tc := range []struct {
 		name, target string
 		header       http.Header
@@ -705,7 +723,7 @@ func TestMergeLastEventId(t *testing.T) {
 	t.Run("malformed input returned unchanged", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/trpc/sub", nil)
 		req.Header.Set("Last-Event-Id", "evt-1")
-		for _, input := range []string{`{"a":1} {}`, `{"a":}`, `{"a":1`, `null x`, `  `} {
+		for _, input := range []string{`{"a":1} {}`, `{"a":}`, `{"a":1`, `null x`, `  `, "\v{}", "{}\u00a0", "\u3000null"} {
 			if got := mustMergeLastEventId(t, req, json.RawMessage(input)); string(got) != input {
 				t.Errorf("mergeLastEventId(%q) = %q, want it unchanged", input, got)
 			}

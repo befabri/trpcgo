@@ -58,6 +58,7 @@ Strict input also rejects keys that JSON parsers read differently, so a proxy, g
 - A key repeated in one object, such as `{"role":"user","role":"admin"}`. Go keeps the last value, and other parsers may keep the first.
 - A key that matches a struct field only by case, such as `ROLE` for `role`. Go accepts it, and `JSON.parse` reads it as another key.
 - A number map key that JavaScript would write differently, such as `"01"` or `"+1"` in a `map[int]T`. Go reads it as entry 1, and `JSON.parse` reads it as another key.
+- Input that is not valid UTF-8. Each parser replaces the invalid bytes in its own way, so two keys to Go can be one key to another parser.
 
 Sending `{"role":"user","ROLE":"admin"}` to `user.update` returns:
 

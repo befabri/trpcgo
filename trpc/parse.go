@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/befabri/trpcgo"
@@ -71,7 +72,7 @@ func parseRequest(r *http.Request, basePath string, isBatch bool, maxBodySize in
 	}
 	var indexedInputs map[string]json.RawMessage
 	if len(rawInputs) > 0 {
-		inputs, err := batchInputs(rawInputs, strict)
+		inputs, err := batchInputs(rawInputs, len(paths), strict)
 		if err != nil {
 			return nil, err
 		}
@@ -161,11 +162,16 @@ func stripBasePath(path, basePath string) (string, bool) {
 	return "", false
 }
 
-// batchInputs returns the inputs of a batch by call index from raw, a JSON
-// object or null. Strict input rejects an index given twice; otherwise the
-// last copy wins, as it does in json.Unmarshal.
-func batchInputs(raw []byte, strict bool) (map[string]json.RawMessage, error) {
-	raw = bytes.TrimSpace(raw)
+// jsonSpace is the whitespace JSON allows around a value. Go's other
+// whitespace, such as a vertical tab or a no-break space, is not JSON.
+const jsonSpace = " \t\r\n"
+
+// batchInputs returns the inputs of a batch of calls by call index from raw,
+// a JSON object or null. Strict input rejects an index given twice and a key
+// that is not the index of a call; otherwise the last copy wins, as it does
+// in json.Unmarshal, and other keys are ignored.
+func batchInputs(raw []byte, calls int, strict bool) (map[string]json.RawMessage, error) {
+	raw = bytes.Trim(raw, jsonSpace)
 	if string(raw) == "null" {
 		return nil, nil
 	}
@@ -175,8 +181,13 @@ func batchInputs(raw []byte, strict bool) (map[string]json.RawMessage, error) {
 	}
 	inputs := make(map[string]json.RawMessage, len(members))
 	for _, m := range members {
-		if _, repeated := inputs[m.Name]; repeated && strict {
-			return nil, trpcgo.NewError(trpcgo.CodeBadRequest, fmt.Sprintf("duplicate key %s in batch input", gojson.QuoteKey(m.Name)))
+		if strict {
+			if _, repeated := inputs[m.Name]; repeated {
+				return nil, trpcgo.NewError(trpcgo.CodeBadRequest, fmt.Sprintf("duplicate key %s in batch input", gojson.QuoteKey(m.Name)))
+			}
+			if index, err := strconv.Atoi(m.Name); err != nil || index < 0 || index >= calls || strconv.Itoa(index) != m.Name {
+				return nil, trpcgo.NewError(trpcgo.CodeBadRequest, fmt.Sprintf("key %s in batch input is not the index of a call", gojson.QuoteKey(m.Name)))
+			}
 		}
 		inputs[m.Name] = m.Value
 	}
@@ -202,7 +213,7 @@ func mergeLastEventId(r *http.Request, input json.RawMessage, maxSize int64) (js
 		return input, nil
 	}
 	var members []gojson.Member
-	if trimmed := bytes.TrimSpace(input); len(input) > 0 && string(trimmed) != "null" {
+	if trimmed := bytes.Trim(input, jsonSpace); len(input) > 0 && string(trimmed) != "null" {
 		object, rest, ok := gojson.ObjectMembers(trimmed)
 		if !ok || len(rest) > 0 {
 			return input, nil
@@ -253,10 +264,12 @@ func mergeLastEventId(r *http.Request, input json.RawMessage, maxSize int64) (js
 	return out.Bytes(), nil
 }
 
-// ambiguousRequest returns an error for a query string net/url cannot parse
-// and for a repeated query parameter or header the handler reads, or nil. Go
-// reads the first copy of a repeated parameter and drops a pair it cannot
-// parse, while a proxy in front of the server may read another.
+// ambiguousRequest returns an error for a query string net/url cannot parse,
+// for a repeated query parameter or header the handler reads, and for an
+// input query parameter the handler does not read, or nil. Go reads the
+// first copy of a repeated parameter, drops a pair it cannot parse, and takes
+// the input of any request but a GET from its body, while a proxy in front
+// of the server may read another.
 func ambiguousRequest(r *http.Request) *trpcgo.Error {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
@@ -266,6 +279,9 @@ func ambiguousRequest(r *http.Request) *trpcgo.Error {
 		if len(query[name]) > 1 {
 			return trpcgo.NewError(trpcgo.CodeBadRequest, fmt.Sprintf("repeated query parameter %q", name))
 		}
+	}
+	if r.Method != http.MethodGet && query.Has("input") {
+		return trpcgo.NewError(trpcgo.CodeBadRequest, `query parameter "input" on a request that sends its input in the body`)
 	}
 	if len(r.Header.Values("Last-Event-Id")) > 1 {
 		return trpcgo.NewError(trpcgo.CodeBadRequest, `repeated header "Last-Event-Id"`)
