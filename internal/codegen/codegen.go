@@ -112,7 +112,7 @@ func Prepare(result *analysis.Result, metas map[string]typemap.TypeMeta, validat
 		switch {
 		case !ok:
 			gen.Skipped = append(gen.Skipped, SkippedType{Name: root.Name, Reason: "no TypeScript declaration"})
-		case slices.Contains(usedTypeParameters(def, declarationBody(def)), true):
+		case slices.Contains(usedTypeParameters(def), true):
 			gen.Skipped = append(gen.Skipped, SkippedType{Name: root.Name, Reason: "generic declaration; its instantiations get schemas", Declared: true})
 		default:
 			gen.Roots = append(gen.Roots, def.Name)
@@ -251,7 +251,7 @@ func writeTypeDeclaration(ew *errWriter, def typemap.TypeDef) {
 		keyword = "interface"
 	}
 	body := declarationBody(def)
-	ew.printf("export %s %s%s%s", keyword, def.Name, typeParameters(def, body), body)
+	ew.printf("export %s %s%s%s", keyword, def.Name, typeParameters(def), body)
 }
 
 // blockCommentText returns s for the inside of a block comment, where "*/"
@@ -318,11 +318,11 @@ func declarationBody(def typemap.TypeDef) string {
 // parameter as its Go constraint requires. A parameter the declaration never
 // uses, as in a generic type over a basic type, takes a leading underscore,
 // which exempts it from TypeScript's noUnusedLocals and noUnusedParameters.
-func typeParameters(def typemap.TypeDef, body string) string {
+func typeParameters(def typemap.TypeDef) string {
 	if len(def.TypeParams) == 0 {
 		return ""
 	}
-	used := usedTypeParameters(def, body)
+	used := usedTypeParameters(def)
 	taken := make(map[string]bool, len(def.TypeParams))
 	for _, name := range def.TypeParams {
 		taken[name] = true
@@ -344,11 +344,27 @@ func typeParameters(def typemap.TypeDef, body string) string {
 }
 
 // usedTypeParameters reports which of def's type parameters its declaration
-// refers to, in body or in a parameter's constraint.
-func usedTypeParameters(def typemap.TypeDef, body string) []bool {
-	identifiers := typemap.TypeScriptIdentifiers(body)
+// refers to: in the type of a field, in what it extends or stands for, or in
+// a parameter's constraint. A property may have a parameter's name without
+// using it, at any depth of a field's type.
+func usedTypeParameters(def typemap.TypeDef) []bool {
+	identifiers := make(map[string]bool)
+	scan := func(ts string) { maps.Copy(identifiers, typemap.TypeScriptTypeReferences(ts)) }
+	switch def.Kind {
+	case typemap.TypeDefInterface:
+		for _, base := range def.Extends {
+			scan(base)
+		}
+		for _, f := range def.Fields {
+			scan(f.Type)
+		}
+	case typemap.TypeDefUnion:
+		// Its members are literals.
+	default:
+		scan(def.AliasOf)
+	}
 	for _, bound := range def.TypeParamBounds {
-		maps.Copy(identifiers, typemap.TypeScriptIdentifiers(bound))
+		scan(bound)
 	}
 	used := make([]bool, len(def.TypeParams))
 	for i, name := range def.TypeParams {

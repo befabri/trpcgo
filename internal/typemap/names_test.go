@@ -251,3 +251,34 @@ func TestTypeScriptIdentifiers(t *testing.T) {
 		}
 	}
 }
+
+// The name of a member, a parameter or a tuple label refers to nothing. A
+// name left out by mistake would rename a type parameter its type still uses,
+// so every doubtful one counts.
+func TestTypeScriptTypeReferences(t *testing.T) {
+	for source, want := range map[string][]string{
+		`T[]`:                          {"T"},
+		`{ T: string }`:                {"string"},
+		`{ T: T; U?: V }[]`:            {"T", "V"},
+		`{ a: { T: K }, b ?: T }`:      {"K", "T"},
+		`Record<K, { K: V }>`:          {"K", "Record", "V"},
+		`{ [key: string]: T }`:         {"T", "string"},
+		`[first: T, second?: U]`:       {"T", "U"},
+		`(value: T) => U`:              {"T", "U"},
+		`{ "T": string; 'U': number }`: {"number", "string"},
+		// The branches of a conditional type are references.
+		`K extends string ? T : U`:                    {"K", "T", "U", "extends", "string"},
+		`{ a: A extends B ? T : U }`:                  {"A", "B", "T", "U", "extends"},
+		`A extends B ? C extends D ? T : U : V`:       {"A", "B", "C", "D", "T", "U", "V", "extends"},
+		`[A extends B ? T : U, V]`:                    {"A", "B", "T", "U", "V", "extends"},
+		`{ readonly T: string; m(): U }`:              {"U", "m", "readonly", "string"},
+		`{ a: readonly T[]; b: Array<readonly U[]> }`: {"Array", "T", "U", "readonly"},
+		// A comment opens nothing.
+		"A extends B ? // see (\n T : U":      {"A", "B", "T", "U", "extends"},
+		"A extends B ? /* { */ T : /* , */ U": {"A", "B", "T", "U", "extends"},
+	} {
+		if got := slices.Sorted(maps.Keys(TypeScriptTypeReferences(source))); !slices.Equal(got, want) {
+			t.Errorf("%s: references %v, want %v", source, got, want)
+		}
+	}
+}

@@ -1444,6 +1444,16 @@ func TestTypeParametersMarkUnusedParameters(t *testing.T) {
 		}},
 		{Name: "Keyed", Kind: typemap.TypeDefAlias, TypeParams: []string{"K", "V"}, TypeParamBounds: []string{"string", "K"}, AliasOf: "string"},
 		{Name: "Taken", Kind: typemap.TypeDefAlias, TypeParams: []string{"T", "_T"}, AliasOf: "number"},
+		// A property named as a parameter does not use it.
+		{Name: "Envelope", Kind: typemap.TypeDefInterface, TypeParams: []string{"P", "Q"}, Fields: []typemap.Field{
+			{Name: "P", Type: "string"},
+			{Name: "payload", Type: "Q"},
+		}},
+		// Nor does one of an object nested in a field's type.
+		{Name: "Inline", Kind: typemap.TypeDefInterface, TypeParams: []string{"T", "U"}, Fields: []typemap.Field{
+			{Name: "inner", Type: "{ T: string; U?: U }"},
+			{Name: "list", Type: "{ T: number }[]"},
+		}},
 	}
 	var buf bytes.Buffer
 	if err := codegen.WriteTypes(&buf, defs); err != nil {
@@ -1458,6 +1468,8 @@ func TestTypeParametersMarkUnusedParameters(t *testing.T) {
 		// K is used by V's constraint.
 		"export type Keyed<K extends string, _V extends K> = string;",
 		"export type Taken<__T, ___T> = number;",
+		"export interface Envelope<_P, Q> {",
+		"export interface Inline<_T, U> {",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
@@ -1465,8 +1477,8 @@ func TestTypeParametersMarkUnusedParameters(t *testing.T) {
 	}
 	tstest.Compile(t, map[string]string{
 		"types.ts": out,
-		"use.ts": `import type { Kind, ID, List, Box, Keyed, Taken } from "./types";
-export type Use = [Kind<number>, ID<string>, List<number>, Box<boolean, string>, Keyed<"a", "a">, Taken<1, 2>];
+		"use.ts": `import type { Kind, ID, List, Box, Keyed, Taken, Envelope, Inline } from "./types";
+export type Use = [Kind<number>, ID<string>, List<number>, Box<boolean, string>, Keyed<"a", "a">, Taken<1, 2>, Envelope<1, 2>, Inline<1, 2>];
 `,
 	}, []string{"--noUnusedLocals", "--noUnusedParameters"})
 }

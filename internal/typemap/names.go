@@ -192,10 +192,38 @@ func TypeScriptIdentifiers(s string) map[string]bool {
 	return scanner.identifiers
 }
 
+// TypeScriptTypeReferences returns the identifiers a TypeScript type refers
+// to: those TypeScriptIdentifiers finds, without the names of object members,
+// parameters and tuple labels. In { T: string } the member T is a name of its
+// own, whatever else is called T.
+func TypeScriptTypeReferences(s string) map[string]bool {
+	scanner := identifierScanner{source: s, identifiers: make(map[string]bool), typeOnly: true}
+	scanner.code(false)
+	return scanner.identifiers
+}
+
 type identifierScanner struct {
 	source      string
 	pos         int
 	identifiers map[string]bool
+	// typeOnly reads the source as a type and leaves out the names that
+	// refer to nothing.
+	typeOnly bool
+}
+
+// namesMember reports whether the word that ends at source[end] of a type
+// names an object member, a parameter or a tuple label: it opens a member or
+// an element, as the byte before it tells, and a colon follows it. The
+// branches of a conditional type follow a question mark or a colon, so they
+// are never taken for one.
+func (sc *identifierScanner) namesMember(before byte, end int) bool {
+	if strings.IndexByte("{;,([", before) < 0 {
+		return false
+	}
+	const space = " \t\r\n"
+	after := strings.TrimLeft(sc.source[end:], space)
+	after = strings.TrimLeft(strings.TrimPrefix(after, "?"), space)
+	return strings.HasPrefix(after, ":")
 }
 
 // code scans code from the read position to the end of the source, or, in a
@@ -209,6 +237,12 @@ func (sc *identifierScanner) code(substitution bool) {
 	// A slash divides after a value and starts a regular expression elsewhere.
 	value := false
 	braces := 0
+	// before is the last byte of the code read so far, comments and space
+	// left out: zero at the start, a letter after a word.
+	var before byte
+	if substitution {
+		before = '{'
+	}
 	for sc.pos < len(s) {
 		c := s[sc.pos]
 		switch {
@@ -219,11 +253,11 @@ func (sc *identifierScanner) code(substitution bool) {
 				}
 			}
 			sc.pos++
-			value = true
+			value, before = true, c
 		case c == '`':
 			sc.pos++
 			sc.template()
-			value = true
+			value, before = true, c
 		case strings.HasPrefix(s[sc.pos:], "//"):
 			end := strings.IndexByte(s[sc.pos:], '\n')
 			if end < 0 {
@@ -252,23 +286,30 @@ func (sc *identifierScanner) code(substitution bool) {
 			}
 			for sc.pos++; sc.pos < len(s) && identPart(s[sc.pos]); sc.pos++ {
 			}
-			value = true
+			value, before = true, c
 		case identStart(c):
 			end := sc.pos + 1
 			for end < len(s) && identPart(s[end]) {
 				end++
 			}
 			word := s[sc.pos:end]
-			sc.identifiers[word] = true
+			if !sc.typeOnly || !sc.namesMember(before, end) {
+				sc.identifiers[word] = true
+			}
 			value = !regexpKeywords[word]
+			// A member may be read-only, and the modifier does not close
+			// what the member opens.
+			if !sc.typeOnly || word != "readonly" {
+				before = 'a'
+			}
 			sc.pos = end
 		case '0' <= c && c <= '9':
 			// A number such as 1e5 is not an identifier.
 			for sc.pos++; sc.pos < len(s) && (identPart(s[sc.pos]) || s[sc.pos] == '.'); sc.pos++ {
 			}
-			value = true
+			value, before = true, c
 		case c == ')' || c == ']':
-			value = true
+			value, before = true, c
 			sc.pos++
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
 			sc.pos++
@@ -278,13 +319,15 @@ func (sc *identifierScanner) code(substitution bool) {
 			if !value || strings.IndexByte(" \t\n\r", s[sc.pos-1]) >= 0 {
 				value = false
 			}
+			before = c
 			sc.pos++
 		case strings.HasPrefix(s[sc.pos:], "++") || strings.HasPrefix(s[sc.pos:], "--"):
 			// Postfix, the value stays one; prefix, there was none.
+			before = c
 			sc.pos += 2
 		case c == '{':
 			braces++
-			value = false
+			value, before = false, c
 			sc.pos++
 		case c == '}':
 			sc.pos++
@@ -292,9 +335,9 @@ func (sc *identifierScanner) code(substitution bool) {
 				return
 			}
 			braces--
-			value = false
+			value, before = false, c
 		default:
-			value = false
+			value, before = false, c
 			sc.pos++
 		}
 	}
