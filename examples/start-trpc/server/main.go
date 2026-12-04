@@ -387,9 +387,9 @@ func main() {
 	router.Use(requestTimer)
 
 	// Queries
-	trpcgo.Query(router, "user.get", svc.GetUser)
-	trpcgo.Query(router, "user.list", svc.ListUsers)
-	trpcgo.VoidQuery(router, "system.health", svc.ServerHealth,
+	trpcgo.MustQuery(router, "user.get", svc.GetUser)
+	trpcgo.MustQuery(router, "user.list", svc.ListUsers)
+	trpcgo.MustVoidQuery(router, "system.health", svc.ServerHealth,
 		trpcgo.OutputValidator(func(info HealthInfo) error {
 			if !info.OK {
 				return fmt.Errorf("health response must be ok")
@@ -399,17 +399,17 @@ func main() {
 	)
 
 	// Mutations
-	trpcgo.Mutation(router, "user.create", svc.CreateUser,
+	trpcgo.MustMutation(router, "user.create", svc.CreateUser,
 		trpcgo.Use(logMutation),
 		trpcgo.WithMeta(map[string]string{"action": "write"}),
 	)
-	trpcgo.Mutation(router, "user.delete", svc.DeleteUser)
-	trpcgo.VoidMutation(router, "system.reset", svc.ResetDemo(router),
+	trpcgo.MustMutation(router, "user.delete", svc.DeleteUser)
+	trpcgo.MustVoidMutation(router, "system.reset", svc.ResetDemo(router),
 		trpcgo.UseGuard(requireRequestID),
 	)
 
 	// Subscriptions
-	trpcgo.VoidSubscribe(router, "user.onCreated", svc.OnUserCreated)
+	trpcgo.MustVoidSubscribe(router, "user.onCreated", svc.OnUserCreated)
 
 	r := chi.NewRouter()
 	r.Use(middleware.Logger)
