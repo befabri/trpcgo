@@ -43,6 +43,8 @@ type Middleware func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc
 
 `HandlerFunc` receives the decoded Go input, or `nil` for a void procedure. Input decoding and any configured validation happen before middleware, so invalid requests never enter the middleware chain.
 
+The router calls a middleware once for each procedure. A value it creates before it returns the handler, such as a rate limiter, belongs to that procedure and is kept. Global middleware added after the server starts wraps every procedure again, which starts those values over.
+
 ### Global Middleware
 
 Global middleware applies to every procedure on a router. Add it before the server starts.

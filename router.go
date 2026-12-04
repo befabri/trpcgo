@@ -12,12 +12,18 @@ import (
 // Router holds registered procedures. Use [trpc.NewHandler] from the
 // protocol sub-package to serve them over HTTP.
 type Router struct {
-	mu             sync.RWMutex
-	procedures     map[string]*procedure
-	guards         []Guard
-	middleware     []Middleware
-	generation     uint64
-	procedureMap   *ProcedureMap
+	mu           sync.RWMutex
+	procedures   map[string]*procedure
+	guards       []Guard
+	middleware   []Middleware
+	generation   uint64
+	procedureMap *ProcedureMap
+	// build is held while a procedure map is built, so that middleware,
+	// which is application code and may keep state, wraps one procedure at
+	// a time. It guards chains. builder is the goroutine that holds it.
+	build          sync.Mutex
+	builder        atomic.Uint64
+	chains         map[*procedure]middlewareChain
 	opts           routerOptions
 	sseConnections atomic.Int64
 	watcherOnce    sync.Once

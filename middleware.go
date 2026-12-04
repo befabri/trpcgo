@@ -2,7 +2,13 @@ package trpcgo
 
 import "context"
 
-// Middleware wraps a procedure handler.
+// Middleware wraps a procedure handler. The router calls it once for each
+// procedure it applies to, so what it keeps for a procedure, such as a rate
+// limiter, lasts as long as the router. Global middleware added later with
+// [Router.Use] wraps every procedure again; add it before serving. A
+// middleware uses its router from the handler it returns. While it wraps a
+// procedure the router is being read, and [Call], [Router.RawCall],
+// [Router.BuildProcedureMap] and a new HTTP handler for the router panic.
 type Middleware func(next HandlerFunc) HandlerFunc
 
 // Guard admits or rejects a call before its input is decoded or validated,

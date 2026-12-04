@@ -540,6 +540,162 @@ func TestMiddlewareChainsSharedAcrossCallPaths(t *testing.T) {
 	}
 }
 
+// A procedure keeps its middleware chain while the router changes around it,
+// so what middleware holds for the procedure, here a call budget, outlasts a
+// procedure, a guard or a merge that comes later. A handler serves the router
+// as it changes, and building every chain anew would reset the budget each
+// time.
+func TestMiddlewareWrapsAProcedureOnce(t *testing.T) {
+	budget := func(calls int64) trpcgo.Middleware {
+		return func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+			var used atomic.Int64 // one for each procedure
+			return func(ctx context.Context, input any) (any, error) {
+				if used.Add(1) > calls {
+					return nil, trpcgo.NewError(trpcgo.CodeTooManyRequests, "slow down")
+				}
+				return next(ctx, input)
+			}
+		}
+	}
+	ping := func(context.Context) (string, error) { return "pong", nil }
+	r := trpcgo.NewRouter()
+	r.Use(budget(2))
+	trpcgo.MustVoidQuery(r, "ping", ping)
+	h := trpc.NewHandler(r, "/trpc")
+	status := func(path string) int {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/"+path, nil))
+		return rec.Code
+	}
+	if got, want := [3]int{status("ping"), status("ping"), status("ping")}, [3]int{200, 200, 429}; got != want {
+		t.Fatalf("statuses = %v, want %v", got, want)
+	}
+
+	trpcgo.MustVoidQuery(r, "late", ping)
+	r.UseGuard(func(ctx context.Context) (context.Context, error) { return ctx, nil })
+	source := trpcgo.NewRouter()
+	trpcgo.MustVoidQuery(source, "merged", ping)
+	if err := r.Merge(source); err != nil {
+		t.Fatal(err)
+	}
+	if code := status("ping"); code != http.StatusTooManyRequests {
+		t.Errorf("ping after the router changed: status = %d, want 429: its budget was reset", code)
+	}
+	for _, path := range []string{"late", "merged"} {
+		if code := status(path); code != http.StatusOK {
+			t.Errorf("%s: status = %d, want 200 from a budget of its own", path, code)
+		}
+	}
+}
+
+// Calls that find the router changed build its procedures once between them.
+// Middleware is application code, which need not be safe to run twice at
+// once.
+func TestMiddlewareWrapsOneProcedureAtATime(t *testing.T) {
+	var runs, running atomic.Int64
+	var overlapped atomic.Bool
+	r := trpcgo.NewRouter()
+	r.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+		runs.Add(1)
+		if running.Add(1) > 1 {
+			overlapped.Store(true)
+		}
+		time.Sleep(time.Millisecond)
+		running.Add(-1)
+		return next
+	})
+	trpcgo.MustVoidQuery(r, "ping", func(context.Context) (string, error) { return "pong", nil })
+	r.BuildProcedureMap()
+
+	// More global middleware wraps every procedure again.
+	r.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc { return next })
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			if _, err := r.RawCall(t.Context(), "ping", nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := runs.Load(); n != 2 || overlapped.Load() {
+		t.Errorf("middleware wrapped the procedure %d times, at once = %v; want twice, one after the other", n, overlapped.Load())
+	}
+}
+
+// A middleware that calls its router while it wraps a procedure asks for the
+// procedures it is itself part of building. The router says so. Waiting would
+// never end, and neither would any request after it.
+func TestMiddlewareCallingItsRouterWhileWrappingPanics(t *testing.T) {
+	for name, call := range map[string]func(*trpcgo.Router){
+		"BuildProcedureMap": func(r *trpcgo.Router) { r.BuildProcedureMap() },
+		"RawCall":           func(r *trpcgo.Router) { _, _ = r.RawCall(context.Background(), "ping", nil) },
+		"NewHandler":        func(r *trpcgo.Router) { trpc.NewHandler(r, "/trpc") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := trpcgo.NewRouter()
+			r.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+				call(r)
+				return next
+			})
+			trpcgo.MustVoidQuery(r, "ping", func(context.Context) (string, error) { return "pong", nil })
+			panicked := make(chan any, 1)
+			go func() {
+				defer func() { panicked <- recover() }()
+				r.BuildProcedureMap()
+			}()
+			select {
+			case value := <-panicked:
+				if value == nil || !strings.Contains(fmt.Sprint(value), "while it wraps a procedure") {
+					t.Fatalf("panic = %v, want one naming the middleware's call", value)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the router waited for the procedures it was building")
+			}
+		})
+	}
+
+	// Another router is not the one being built. A middleware may call it,
+	// and waits its turn when that router is being built elsewhere.
+	other := trpcgo.NewRouter()
+	wrapping, finish := make(chan struct{}), make(chan struct{})
+	other.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+		close(wrapping)
+		<-finish
+		return next
+	})
+	trpcgo.MustVoidQuery(other, "ping", func(context.Context) (string, error) { return "pong", nil })
+	go other.BuildProcedureMap()
+	<-wrapping
+	caller := trpcgo.NewRouter()
+	caller.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+		time.AfterFunc(20*time.Millisecond, func() { close(finish) })
+		if _, ok := other.BuildProcedureMap().Lookup("ping"); !ok {
+			t.Error("the other router's procedures lack ping")
+		}
+		return next
+	})
+	trpcgo.MustVoidQuery(caller, "ping", func(context.Context) (string, error) { return "pong", nil })
+	caller.BuildProcedureMap()
+
+	// Changing the router from a middleware is not a call into it.
+	r := trpcgo.NewRouter()
+	var once sync.Once
+	r.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+		once.Do(func() {
+			r.UseGuard(func(ctx context.Context) (context.Context, error) { return ctx, nil })
+			trpcgo.MustVoidQuery(r, "late", func(context.Context) (string, error) { return "late", nil })
+		})
+		return next
+	})
+	trpcgo.MustVoidQuery(r, "ping", func(context.Context) (string, error) { return "pong", nil })
+	for _, path := range []string{"ping", "late"} {
+		if _, err := r.RawCall(t.Context(), path, nil); err != nil {
+			t.Errorf("%s after a middleware changed the router: %v", path, err)
+		}
+	}
+}
+
 // guardedInput records every call to its JSON decoder.
 type guardedInput struct {
 	Name string `json:"name" validate:"required"`
