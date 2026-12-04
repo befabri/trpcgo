@@ -316,6 +316,34 @@ func TestCheckInputKeysKeepsOffTheStack(t *testing.T) {
 	}
 }
 
+// A client decides how many keys an object holds. Comparing each key with
+// every key before it would cost seconds of CPU for one megabyte.
+func TestCheckInputKeysWideObject(t *testing.T) {
+	var raw strings.Builder
+	raw.WriteByte('{')
+	for i := range 120_000 {
+		if i > 0 {
+			raw.WriteByte(',')
+		}
+		fmt.Fprintf(&raw, `"k%d":1`, i)
+	}
+	raw.WriteByte('}')
+	plan := inputKeyPlan(reflect.TypeFor[map[string]any]())
+	start := time.Now()
+	if err := checkInputKeys(plan, []byte(raw.String())); err != nil {
+		t.Fatal(err)
+	}
+	// About 50 ms; a search through the earlier keys for each key takes far
+	// longer than the bound on any machine.
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("checking %d distinct keys took %v", 120_000, elapsed)
+	}
+	repeated := raw.String()[:raw.Len()-1] + `,"k7":2}`
+	if trpcErr, ok := errors.AsType[*Error](checkInputKeys(plan, []byte(repeated))); !ok || trpcErr.Message != `duplicate key "k7" in input` {
+		t.Fatal("a key repeated after many others was not found")
+	}
+}
+
 // The walk reads JSON the decoder accepted; anything else ends it.
 func TestCheckInputKeysRejectsUnexpectedJSON(t *testing.T) {
 	for _, raw := range []string{``, `{`, `{"a":1`, `{"a" 1}`, `{"a":1 "b":2}`, `[{"role":"a"} {}]`, `{"a":"x}`, `{"a":}`, `[`} {

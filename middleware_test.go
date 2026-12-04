@@ -736,6 +736,19 @@ func TestAdmitRunsGuardsOnce(t *testing.T) {
 		t.Fatalf("guards ran for %v, want %v", guarded, want)
 	}
 
+	// An admission of one procedure admits no other, also while it is unused.
+	guarded = nil
+	fresh, err := r.Admit(ctx, self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ExecuteEntry(trpcgo.WithProcedureMeta(fresh, trpcgo.ProcedureMeta{Path: "other", Type: trpcgo.ProcedureQuery}), other, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"self", "other"}; !slices.Equal(guarded, want) {
+		t.Fatalf("guards ran for %v, want %v: the admission of self skipped the guards of other", guarded, want)
+	}
+
 	r2 := trpcgo.NewRouter()
 	r2.UseGuard(func(context.Context) (context.Context, error) { panic("guard panic") })
 	trpcgo.MustVoidQuery(r2, "p", func(context.Context) (string, error) { return "", nil })

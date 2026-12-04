@@ -23,6 +23,10 @@ func TestDecodeRejectsInvalidConfiguration(t *testing.T) {
 	if _, err := Decode(strings.NewReader(`{"tagName":"check","rules":{"database":{"serverOnly":true}},"strict":true}`)); err != nil {
 		t.Fatal(err)
 	}
+	// Generated modules no longer declare decodeGoJSON, so the name is free.
+	if _, err := Decode(strings.NewReader(`{"imports":{"decodeGoJSON":"./rules"}}`)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestConfigCloneOwnsNestedCollections(t *testing.T) {

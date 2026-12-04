@@ -1967,6 +1967,98 @@ func TestHandler_SSENonPositivePingIntervalIsTheDefault(t *testing.T) {
 	}
 }
 
+// The return event tells a tRPC client its subscription is complete. A
+// stream that ends because the client's request was cancelled has not
+// completed, and a client that got the event would not reconnect.
+func TestHandler_SSEClientDisconnectSendsNoReturn(t *testing.T) {
+	r := trpcgo.NewRouter(trpcgo.WithSSEPingInterval(time.Hour))
+	started := make(chan struct{})
+	if err := trpcgo.VoidSubscribe(r, "idle", func(ctx context.Context) (<-chan string, error) {
+		close(started)
+		return make(chan string), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		trpc.NewHandler(r, "/trpc").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/idle", nil).WithContext(ctx))
+	}()
+	<-started
+	cancel()
+	<-done
+	if body := rec.Body.String(); !strings.Contains(body, "event: connected\n") || strings.Contains(body, "event: return") {
+		t.Fatalf("stream of a client that went away: %s", body)
+	}
+}
+
+// failingWriter fails every write after its first few, as a connection the
+// client closed does.
+type failingWriter struct {
+	*httptest.ResponseRecorder
+	mu     sync.Mutex
+	writes int // writes that reached the recorder
+	failed int // writes refused
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.writes >= 3 {
+		w.failed++
+		return 0, errors.New("connection reset")
+	}
+	w.writes++
+	return w.ResponseRecorder.Write(p)
+}
+
+// A write that fails ends the stream: its resolver stops and nothing more is
+// written to a connection that is gone.
+func TestHandler_SSEWriteErrorEndsStream(t *testing.T) {
+	r := trpcgo.NewRouter(trpcgo.WithSSEMaxConnections(1))
+	stopped := make(chan struct{})
+	if err := trpcgo.VoidSubscribe(r, "flood", func(ctx context.Context) (<-chan string, error) {
+		ch := make(chan string)
+		go func() {
+			defer close(stopped)
+			for {
+				select {
+				case ch <- "item":
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return ch, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := &failingWriter{ResponseRecorder: httptest.NewRecorder()}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		trpc.NewHandler(r, "/trpc").ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/trpc/flood", nil))
+	}()
+	for name, ended := range map[string]chan struct{}{"handler": done, "resolver": stopped} {
+		select {
+		case <-ended:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s still running after a write failed", name)
+		}
+	}
+	w.mu.Lock()
+	failed := w.failed
+	w.mu.Unlock()
+	if failed != 1 {
+		t.Fatalf("%d writes after the connection failed, want the stream to stop at the first", failed)
+	}
+	if n := r.TrackSSEConnection(0); n != 0 {
+		t.Fatalf("connection count = %d, want 0", n)
+	}
+}
+
 // An error in a stream's output hook is reported when it happens. A client
 // that left by then no longer reads the stream, so nothing else would report
 // it.

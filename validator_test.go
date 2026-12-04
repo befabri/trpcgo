@@ -193,10 +193,23 @@ func TestStructValidatorStopsOnCycles(t *testing.T) {
 	}
 }
 
-// A client controls how deep its input nests, up to encoding/json's limit of
-// 10000 levels, so the walk must use heap in proportion to the input and keep
-// off the goroutine's stack. A path is spelled out only for a struct that
-// fails.
+// The walk remembers the containers on its way down so a cycle ends. One it
+// has left must be forgotten: two values may hold the same slice or map.
+func TestStructValidatorValidatesSharedContainers(t *testing.T) {
+	shared := []walkItem{{}}
+	nested := map[string][]walkItem{"k": shared}
+	var calls []any
+	err := trpcgo.StructValidator(recordingValidator(&calls))(map[string]any{"a": shared, "b": shared, "c": nested, "d": nested})
+	if len(calls) != 4 {
+		t.Fatalf("validated %d values, want the shared item once for each of its 4 holders", len(calls))
+	}
+	for _, path := range []string{`["a"][0]`, `["b"][0]`, `["c"]["k"][0]`, `["d"]["k"][0]`} {
+		if err == nil || !strings.Contains(err.Error(), path+": ") {
+			t.Errorf("error %v does not report %s", err, path)
+		}
+	}
+}
+
 // A client decides how many elements an input holds. Keeping an error for
 // every one let a body of empty objects hold gigabytes.
 func TestStructValidatorStopsAfterManyErrors(t *testing.T) {
@@ -236,6 +249,10 @@ func TestStructValidatorStopsAfterManyErrors(t *testing.T) {
 	}
 }
 
+// A client controls how deep its input nests, up to encoding/json's limit of
+// 10000 levels, so the walk must use heap in proportion to the input and keep
+// off the goroutine's stack. A path is spelled out only for a struct that
+// fails.
 func TestStructValidatorMemoryGrowsWithInputSize(t *testing.T) {
 	nested := func(depth int, leaf string) any {
 		raw := strings.Repeat(`{"k":[`, depth) + leaf + strings.Repeat(`]}`, depth)
