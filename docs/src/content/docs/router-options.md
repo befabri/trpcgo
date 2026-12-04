@@ -167,6 +167,6 @@ if err := apiRouter.Merge(userRouter, adminRouter); err != nil {
 }
 ```
 
-`Merge` is atomic: if any duplicate path is found, no procedures are copied. It copies procedures with their guards, per-procedure middleware, metadata, and output hooks. The global guards a source router has at the merge stay on the procedures copied from it, so `adminRouter.UseGuard(requireAdmin)` still protects `admin.ban` after the merge. A guard added to the source router later does not reach the copies. Source router options and global middleware are not copied.
+`Merge` is atomic: if any duplicate path is found, no procedures are copied. It copies procedures with their guards, per-procedure middleware, metadata, and output hooks. The global guards of a source router stay on the procedures copied from it, so `adminRouter.UseGuard(requireAdmin)` still protects `admin.ban` after the merge. `Merge` seals its source routers, as a handler seals its router: finish a router before you merge it, because a procedure or guard added to it afterwards fails. Source router options and global middleware are not copied.
 
 `MergeRouters(...)` creates a new router with default options and no global guards or middleware of its own.

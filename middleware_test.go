@@ -828,8 +828,6 @@ func TestGuardsOfMergedProcedures(t *testing.T) {
 	if err := r.Merge(admin, public); err != nil {
 		t.Fatal(err)
 	}
-	// Guards a source gets after the merge stay with it.
-	public.UseGuard(reject)
 	h := trpc.NewHandler(r, "/trpc")
 
 	serve := func(path string) int {

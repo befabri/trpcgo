@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/befabri/trpcgo"
 	"github.com/befabri/trpcgo/trpc"
@@ -827,9 +828,116 @@ func TestHandlerSealsItsRouter(t *testing.T) {
 		t.Error("sealing again built other procedures")
 	}
 
-	// A router no handler serves stays open, also one merged from.
+	// The merge that was refused took nothing, so its source stays open.
 	trpcgo.MustVoidQuery(source, "more", ping)
 	source.UseGuard(func(ctx context.Context) (context.Context, error) { return ctx, nil })
+}
+
+// A merge copies its sources as they are, so it seals them: a guard added to
+// one of them afterwards would never reach the copies, and the merging
+// router would serve them without it.
+func TestMergeSealsItsSources(t *testing.T) {
+	ping := func(context.Context) (string, error) { return "pong", nil }
+	pass := func(ctx context.Context) (context.Context, error) { return ctx, nil }
+	refused := func(t *testing.T, name string, change func()) {
+		t.Helper()
+		defer func() {
+			if value := recover(); value == nil || !strings.Contains(fmt.Sprint(value), "sealed") {
+				t.Errorf("%s on a merged router: panic = %v, want its refusal", name, value)
+			}
+		}()
+		change()
+	}
+
+	admin := trpcgo.NewRouter()
+	trpcgo.MustVoidQuery(admin, "admin.ban", ping)
+	app := trpcgo.NewRouter()
+	if err := app.Merge(admin); err != nil {
+		t.Fatal(err)
+	}
+	refused(t, "UseGuard", func() { admin.UseGuard(pass) })
+	refused(t, "Use", func() { admin.Use(func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc { return next }) })
+	if err := trpcgo.VoidQuery(admin, "admin.late", ping); err == nil || !strings.Contains(err.Error(), "sealed") {
+		t.Errorf("registering on a merged router: %v, want its refusal", err)
+	}
+	// The merging router is still being set up, and a sealed router can be
+	// merged again and served.
+	trpcgo.MustVoidQuery(app, "app.more", ping)
+	app.UseGuard(pass)
+	if err := trpcgo.NewRouter().Merge(admin); err != nil {
+		t.Errorf("merging a sealed router into another: %v", err)
+	}
+	if _, err := admin.RawCall(t.Context(), "admin.ban", nil); err != nil {
+		t.Errorf("calling a merged router: %v", err)
+	}
+
+	// A merge that fails takes nothing and seals nothing.
+	open := trpcgo.NewRouter()
+	trpcgo.MustVoidQuery(open, "admin.ban", ping)
+	if err := app.Merge(open); err == nil {
+		t.Fatal("merging a duplicate path returned no error")
+	}
+	open.UseGuard(pass)
+	// Merging nothing changes nothing, also for a sealed router.
+	if err := admin.Merge(); err != nil {
+		t.Errorf("merging nothing into a sealed router: %v", err)
+	}
+}
+
+// Two routers that merge each other at the same moment take their locks in
+// one order. One merge wins and seals the other router, whose merge is then
+// refused.
+func TestCrossingMergesDoNotWaitForEachOther(t *testing.T) {
+	ping := func(context.Context) (string, error) { return "pong", nil }
+	for range 200 {
+		a, b := trpcgo.NewRouter(), trpcgo.NewRouter()
+		trpcgo.MustVoidQuery(a, "a", ping)
+		trpcgo.MustVoidQuery(b, "b", ping)
+		results := make(chan error, 2)
+		start := make(chan struct{})
+		go func() { <-start; results <- a.Merge(b) }()
+		go func() { <-start; results <- b.Merge(a) }()
+		close(start)
+		refusals := 0
+		for range 2 {
+			select {
+			case err := <-results:
+				if err != nil {
+					if !strings.Contains(err.Error(), "sealed") {
+						t.Fatalf("merge: %v, want the sealed router's refusal", err)
+					}
+					refusals++
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("two routers merging each other waited for each other")
+			}
+		}
+		if refusals != 1 {
+			t.Fatalf("%d of the two crossing merges were refused, want one", refusals)
+		}
+	}
+
+	// Routers that NewRouter did not make have their place in the order too,
+	// also when one is named twice.
+	for range 200 {
+		var z1, z2 trpcgo.Router
+		results := make(chan error, 3)
+		start := make(chan struct{})
+		go func() { <-start; results <- trpcgo.NewRouter().Merge(&z1, &z2, &z1) }()
+		go func() { <-start; results <- trpcgo.NewRouter().Merge(&z2, &z1) }()
+		go func() { <-start; results <- trpcgo.NewRouter().Merge(&z1, &z2) }()
+		close(start)
+		for range 3 {
+			select {
+			case err := <-results:
+				if err != nil {
+					t.Fatalf("merging empty routers: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("merges of routers that NewRouter did not make waited for each other")
+			}
+		}
+	}
 }
 
 func TestWithOutputParserCodegenReflectionUsesUnknown(t *testing.T) {

@@ -1,6 +1,7 @@
 package trpcgo
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"reflect"
@@ -11,21 +12,41 @@ import (
 
 // Router holds registered procedures. Use [trpc.NewHandler] from the
 // protocol sub-package to serve them over HTTP.
+//
+// A router is set up first and used after: a handler that serves it, and
+// another router that merges it, take it as it is and seal it, as
+// [Router.Seal] describes.
 type Router struct {
+	// id orders the locks of the routers in a merge. See lockOrder.
+	id           atomic.Uint64
 	mu           sync.RWMutex
 	procedures   map[string]*procedure
 	guards       []Guard
 	middleware   []Middleware
 	generation   uint64
 	procedureMap *ProcedureMap
-	// sealed is set once a handler serves the router. Its procedures, guards
-	// and middleware are final from then on.
+	// sealed is set once a handler serves the router or another router
+	// merges it. Its procedures, guards and middleware are final from then on.
 	sealed         bool
 	opts           routerOptions
 	sseConnections atomic.Int64
 	watcherOnce    sync.Once
 	closeOnce      sync.Once
 	done           chan struct{} // closed by Close() to stop the watcher goroutine
+}
+
+// routerIDs numbers the routers of the process.
+var routerIDs atomic.Uint64
+
+// lockOrder returns the router's place in the one order in which a merge
+// locks its routers. A router gets it the first time it is asked, so one
+// that NewRouter did not make has a place of its own too.
+func (r *Router) lockOrder() uint64 {
+	if id := r.id.Load(); id != 0 {
+		return id
+	}
+	r.id.CompareAndSwap(0, routerIDs.Add(1))
+	return r.id.Load()
 }
 
 // NewRouter creates a new Router with the given options.
@@ -47,18 +68,20 @@ func NewRouter(opts ...Option) *Router {
 	return r
 }
 
-// errSealed reports a change to a router that a handler serves.
-var errSealed = errors.New("the router is sealed: a handler serves it as it was set up, so register procedures and add guards and middleware before trpc.NewHandler")
+// errSealed reports a change to a router that is in use.
+var errSealed = errors.New("the router is sealed: a handler serves it, or another router merged it, as it was set up. Register procedures, merge routers and add guards and middleware before that")
 
 // Seal ends the router's setup and returns its procedures with their guards
-// and middleware chains. A protocol handler calls it when it is created.
+// and middleware chains. A protocol handler calls it when it is created, and
+// [Router.Merge] seals the routers it merges.
 //
-// A sealed router no longer changes: registering a procedure and
-// [Router.Merge] return an error, and [Router.Use] and [Router.UseGuard]
-// panic. What a handler serves is then what was set up before it, with every
-// guard in place, and a procedure or a guard that comes too late is reported
-// where it is added instead of being served half configured or not at all.
-// To serve other procedures, set up another router.
+// A sealed router no longer changes: registering a procedure and merging
+// routers into it return an error, and [Router.Use] and [Router.UseGuard]
+// panic.
+// What a handler serves is then what was set up before it, with every guard
+// in place, and a procedure or a guard that comes too late is reported where
+// it is added instead of being left out without a word. To serve other
+// procedures, set up another router.
 //
 // Sealing again, as a second handler for the router does, returns the same
 // procedures.
@@ -113,7 +136,7 @@ func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, i
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.sealed {
-		return fmt.Errorf("trpcgo: procedure %q: %w", path, errSealed)
+		return fmt.Errorf("trpcgo: procedure %q: %v", path, errSealed)
 	}
 	if _, exists := r.procedures[path]; exists {
 		return fmt.Errorf("trpcgo: procedure %q already registered", path)
@@ -155,10 +178,13 @@ func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, i
 // in this router cannot serve a procedure, as registration reports it.
 // The operation is atomic: on error, no procedures are added.
 //
-// A copied procedure keeps the global guards its source router has at the
-// time, which run after this router's global guards and before the
-// procedure's own, so merging never drops an admission check. Global
-// middleware and options on source routers are NOT copied.
+// A copied procedure keeps the global guards of its source router, which run
+// after this router's global guards and before the procedure's own, so
+// merging never drops an admission check. Global middleware and options on
+// source routers are NOT copied.
+//
+// A merge seals its sources, as [Router.Seal] describes: a guard or a
+// procedure added to one of them afterwards would never reach its copies.
 func (r *Router) Merge(sources ...*Router) error {
 	for _, src := range sources {
 		switch src {
@@ -168,10 +194,27 @@ func (r *Router) Merge(sources ...*Router) error {
 			return errors.New("trpcgo: Merge: a router cannot merge itself")
 		}
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	if len(sources) == 0 {
+		return nil
+	}
+	// Every router of the merge stays locked until it is done, so that the
+	// copies and the seal of their sources happen at once. The locks are
+	// taken in one order, whichever router merges which.
+	locked := make(map[*Router]bool, 1+len(sources))
+	var routers []*Router
+	for _, router := range append([]*Router{r}, sources...) {
+		if !locked[router] {
+			locked[router] = true
+			routers = append(routers, router)
+		}
+	}
+	slices.SortFunc(routers, func(a, b *Router) int { return cmp.Compare(a.lockOrder(), b.lockOrder()) })
+	for _, router := range routers {
+		router.mu.Lock()
+		defer router.mu.Unlock()
+	}
 	if r.sealed {
-		return fmt.Errorf("trpcgo: Merge: %w", errSealed)
+		return fmt.Errorf("trpcgo: Merge: %v", errSealed)
 	}
 
 	type entry struct {
@@ -182,27 +225,22 @@ func (r *Router) Merge(sources ...*Router) error {
 	var toAdd []entry
 	seen := make(map[string]bool)
 	for _, src := range sources {
-		src.mu.RLock()
 		guards := slices.Clone(src.guards)
 		for path, proc := range src.procedures {
 			if _, exists := r.procedures[path]; exists {
-				src.mu.RUnlock()
 				return fmt.Errorf("trpcgo: Merge: duplicate procedure %q", path)
 			}
 			if seen[path] {
-				src.mu.RUnlock()
 				return fmt.Errorf("trpcgo: Merge: duplicate procedure %q across sources", path)
 			}
 			if r.opts.strictInput {
 				if err := reservedKeyFieldError(path, proc.typ, proc.inputType); err != nil {
-					src.mu.RUnlock()
 					return fmt.Errorf("trpcgo: Merge: %w", err)
 				}
 			}
 			seen[path] = true
 			toAdd = append(toAdd, entry{path, proc, guards})
 		}
-		src.mu.RUnlock()
 	}
 
 	for _, e := range toAdd {
@@ -213,12 +251,16 @@ func (r *Router) Merge(sources ...*Router) error {
 	if len(toAdd) > 0 {
 		r.generation++
 	}
+	for _, src := range sources {
+		src.sealed = true
+	}
 	return nil
 }
 
 // MergeRouters creates a new Router combining procedures from all sources.
 // Returns an error if any two routers define a procedure at the same path.
-// The returned router has default options and no global middleware.
+// The returned router has default options and no global middleware. The
+// sources are sealed, as [Router.Merge] seals them.
 func MergeRouters(routers ...*Router) (*Router, error) {
 	merged := NewRouter()
 	if err := merged.Merge(routers...); err != nil {

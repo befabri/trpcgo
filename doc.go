@@ -82,6 +82,8 @@
 //
 // Combine procedures from multiple routers with [MergeRouters] or [Router.Merge].
 // A merged procedure keeps the global guards of the router it came from.
+// Set a router up before a handler serves it or another router merges it:
+// both seal it, see [Router.Seal].
 // Call [Router.Close] to stop the file watcher on shutdown.
 //
 // # Server-Side Calls
