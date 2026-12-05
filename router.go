@@ -183,13 +183,16 @@ func (r *Router) register(path string, typ ProcedureType, handler HandlerFunc, i
 // in this router cannot serve a procedure, as registration reports it.
 // The operation is atomic: on error, no procedures are added.
 //
-// A copied procedure keeps the global guards of its source router, which run
-// after this router's global guards and before the procedure's own, so
-// merging never drops an admission check. Global middleware and options on
-// source routers are NOT copied.
+// A copied procedure keeps the global guards and the global middleware of
+// its source router. They run after this router's own and before the
+// procedure's, so what a router does for its procedures it still does once
+// they are merged: no admission check and no middleware is left behind.
+// Options on source routers are NOT copied: the validator, the error
+// formatter and the limits are those of the router that serves the call.
 //
-// A merge seals its sources, as [Router.Seal] describes: a guard or a
-// procedure added to one of them afterwards would never reach its copies.
+// A merge seals its sources, as [Router.Seal] describes: a guard, a
+// middleware or a procedure added to one of them afterwards would never
+// reach its copies.
 func (r *Router) Merge(sources ...*Router) error {
 	for _, src := range sources {
 		switch src {
@@ -223,14 +226,15 @@ func (r *Router) Merge(sources ...*Router) error {
 	}
 
 	type entry struct {
-		path   string
-		proc   *procedure
-		guards []Guard // the source router's global guards
+		path       string
+		proc       *procedure
+		guards     []Guard      // the source router's global guards
+		middleware []Middleware // and its global middleware
 	}
 	var toAdd []entry
 	seen := make(map[string]bool)
 	for _, src := range sources {
-		guards := slices.Clone(src.guards)
+		guards, middleware := slices.Clone(src.guards), slices.Clone(src.middleware)
 		for path, proc := range src.procedures {
 			if _, exists := r.procedures[path]; exists {
 				return fmt.Errorf("trpcgo: Merge: duplicate procedure %q", path)
@@ -244,15 +248,17 @@ func (r *Router) Merge(sources ...*Router) error {
 				}
 			}
 			seen[path] = true
-			toAdd = append(toAdd, entry{path, proc, guards})
+			toAdd = append(toAdd, entry{path, proc, guards, middleware})
 		}
 	}
 
 	for _, e := range toAdd {
 		proc := *e.proc
 		proc.guards = entryGuards(e.guards, proc.guards)
-		// The copy is wrapped in this router's global middleware, not in its
-		// source's.
+		// The source's global middleware goes around the copy as middleware
+		// of its own, inside this router's global middleware, which wraps
+		// the copy anew.
+		proc.middleware = slices.Concat(e.middleware, proc.middleware)
 		proc.chain = nil
 		r.procedures[e.path] = &proc
 	}
@@ -267,8 +273,9 @@ func (r *Router) Merge(sources ...*Router) error {
 
 // MergeRouters creates a new Router combining procedures from all sources.
 // Returns an error if any two routers define a procedure at the same path.
-// The returned router has default options and no global middleware. The
-// sources are sealed, as [Router.Merge] seals them.
+// The returned router has default options and no global guards or
+// middleware of its own; its procedures keep those of their sources, and
+// the sources are sealed, as [Router.Merge] describes.
 func MergeRouters(routers ...*Router) (*Router, error) {
 	merged := NewRouter()
 	if err := merged.Merge(routers...); err != nil {

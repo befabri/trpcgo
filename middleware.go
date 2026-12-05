@@ -7,12 +7,14 @@ import "context"
 // called and however many handlers and calls ask for it at the same moment.
 // What a middleware keeps for a procedure, such as a rate limiter, then
 // lasts as long as the router. It is called for a procedure again only
-// after it panicked there, and when global middleware is added with
-// [Router.Use], which only a router still being set up accepts.
+// after it panicked there, when global middleware is added with
+// [Router.Use], which only a router still being set up accepts, and by each
+// router that merges the procedure, which runs it under its own options.
 //
 // A middleware may use its router while it wraps a procedure. A call that
-// comes back to the procedure being wrapped fails, since it could only wait
-// for the wrap it is part of; call procedures from the returned handler.
+// comes back, on the same goroutine, to the procedure being wrapped fails,
+// since it could only wait for the wrap it is part of; call procedures from
+// the returned handler.
 type Middleware func(next HandlerFunc) HandlerFunc
 
 // Guard admits or rejects a call before its input is decoded or validated,

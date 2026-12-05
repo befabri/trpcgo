@@ -73,7 +73,7 @@ trpcgo.MustMutation(router, "user.create", createUser,
 )
 ```
 
-Global middleware runs first, followed by per-procedure middleware in the order you pass it, then the handler. Code after `next(ctx, input)` runs in reverse order as each call returns. Return an error without calling `next` to stop the call before it reaches the handler.
+Global middleware runs first, followed by per-procedure middleware in the order you pass it, then the handler. A procedure [merged](/router-options/#router-merging) from another router keeps that router's global middleware, which runs after the merging router's own. Code after `next(ctx, input)` runs in reverse order as each call returns. Return an error without calling `next` to stop the call before it reaches the handler.
 
 ## Server-Side Calls
 

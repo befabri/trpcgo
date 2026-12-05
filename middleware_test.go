@@ -989,6 +989,91 @@ func TestAdmitRunsGuardsOnce(t *testing.T) {
 	}
 }
 
+// A merged procedure keeps the global middleware of the router it came from,
+// as it keeps that router's guards. What a router does for its procedures,
+// it still does once another router serves them: a check that lives in
+// middleware is not left behind by a merge.
+func TestMiddlewareOfMergedProcedures(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	record := func(name string) trpcgo.Middleware {
+		return func(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+			return func(ctx context.Context, input any) (any, error) {
+				mu.Lock()
+				order = append(order, name)
+				mu.Unlock()
+				return next(ctx, input)
+			}
+		}
+	}
+	deny := func(trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+		return func(context.Context, any) (any, error) {
+			return nil, trpcgo.NewError(trpcgo.CodeForbidden, "admins only")
+		}
+	}
+	ping := func(context.Context) (string, error) { return "pong", nil }
+
+	inner := trpcgo.NewRouter()
+	inner.Use(record("inner"))
+	trpcgo.MustVoidQuery(inner, "deep", ping, trpcgo.Use(record("own")))
+	middle := trpcgo.NewRouter()
+	middle.Use(record("middle"))
+	trpcgo.MustVoidQuery(middle, "mid", ping)
+	if err := middle.Merge(inner); err != nil {
+		t.Fatal(err)
+	}
+	admin := trpcgo.NewRouter()
+	admin.Use(deny)
+	trpcgo.MustVoidQuery(admin, "admin.ban", ping)
+	outer := trpcgo.NewRouter()
+	outer.Use(record("outer"))
+	if err := outer.Merge(middle, admin); err != nil {
+		t.Fatal(err)
+	}
+	// The merging router is still being set up, and what it adds goes
+	// around the procedures it merged too.
+	outer.Use(record("outer, later"))
+
+	for _, tc := range []struct {
+		router *trpcgo.Router
+		name   string
+		path   string
+		want   []string
+	}{
+		{inner, "inner", "deep", []string{"inner", "own"}},
+		{middle, "middle", "deep", []string{"middle", "inner", "own"}},
+		{middle, "middle", "mid", []string{"middle"}},
+		{outer, "outer", "deep", []string{"outer", "outer, later", "middle", "inner", "own"}},
+		{outer, "outer", "mid", []string{"outer", "outer, later", "middle"}},
+	} {
+		mu.Lock()
+		order = nil
+		mu.Unlock()
+		if _, err := tc.router.RawCall(t.Context(), tc.path, nil); err != nil {
+			t.Fatalf("router %s, %s: %v", tc.name, tc.path, err)
+		}
+		mu.Lock()
+		got := slices.Clone(order)
+		mu.Unlock()
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("router %s, %s: middleware ran as %v, want %v", tc.name, tc.path, got, tc.want)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	trpc.NewHandler(outer, "/trpc").ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/trpc/admin.ban", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("admin.ban through the merging router: status = %d, want 403 from the middleware of the router it came from", rec.Code)
+	}
+	merged, err := trpcgo.MergeRouters(admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := merged.RawCall(t.Context(), "admin.ban", nil); err == nil {
+		t.Error("MergeRouters dropped the source router's global middleware")
+	}
+}
+
 // A merged procedure keeps the global guards of the router it came from,
 // which a merge must not drop.
 func TestGuardsOfMergedProcedures(t *testing.T) {
