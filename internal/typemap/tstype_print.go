@@ -32,7 +32,10 @@ func (p Printer) Print(t Type) string {
 			// The declaration itself, with the arguments it is written with.
 			p.Zod = false
 		}
-		name := t.ID
+		name := t.Name
+		if name == "" {
+			name = t.ID
+		}
 		if p.Name != nil {
 			name = p.Name(t)
 		}
@@ -85,3 +88,8 @@ func (p Printer) list(types []Type, separator string) string {
 	}
 	return strings.Join(parts, separator)
 }
+
+// Print writes a type with the display names assigned by ResolveType.
+func Print(t Type) string { return Printer{}.Print(t) }
+
+func PrintZod(t Type) string { return Printer{Zod: true}.Print(Validated(t)) }

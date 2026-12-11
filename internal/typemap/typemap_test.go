@@ -25,7 +25,7 @@ func TestBasicTypes(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		got := m.Convert(tt.goType)
+		got := Print(m.Tree(tt.goType))
 		if got != tt.want {
 			t.Errorf("Convert(%v) = %q, want %q", tt.goType, got, tt.want)
 		}
@@ -37,13 +37,13 @@ func TestSliceType(t *testing.T) {
 
 	// []string → string[]
 	sliceStr := types.NewSlice(types.Typ[types.String])
-	if got := m.Convert(sliceStr); got != "string[]" {
+	if got := Print(m.Tree(sliceStr)); got != "string[]" {
 		t.Errorf("Convert([]string) = %q, want %q", got, "string[]")
 	}
 
 	// []byte → string (base64)
 	sliceByte := types.NewSlice(types.Typ[types.Byte])
-	if got := m.Convert(sliceByte); got != "string" {
+	if got := Print(m.Tree(sliceByte)); got != "string" {
 		t.Errorf("Convert([]byte) = %q, want %q", got, "string")
 	}
 }
@@ -53,7 +53,7 @@ func TestMapType(t *testing.T) {
 
 	// map[string]int → Record<string, number>
 	mapType := types.NewMap(types.Typ[types.String], types.Typ[types.Int])
-	got := m.Convert(mapType)
+	got := Print(m.Tree(mapType))
 	want := "Record<string, number>"
 	if got != want {
 		t.Errorf("Convert(map[string]int) = %q, want %q", got, want)
@@ -65,7 +65,7 @@ func TestPointerType(t *testing.T) {
 
 	// *string → string (pointer unwrapped)
 	ptr := types.NewPointer(types.Typ[types.String])
-	if got := m.Convert(ptr); got != "string" {
+	if got := Print(m.Tree(ptr)); got != "string" {
 		t.Errorf("Convert(*string) = %q, want %q", got, "string")
 	}
 }
@@ -134,7 +134,7 @@ func TestEmptyInterface(t *testing.T) {
 	// interface{} / any → unknown
 	iface := types.NewInterfaceType(nil, nil)
 	iface.Complete()
-	if got := m.Convert(iface); got != "unknown" {
+	if got := Print(m.Tree(iface)); got != "unknown" {
 		t.Errorf("Convert(interface{}) = %q, want %q", got, "unknown")
 	}
 }
@@ -146,7 +146,7 @@ func TestNamedBasicWithoutMetaResolvesUnderlying(t *testing.T) {
 	obj := types.NewTypeName(0, pkg, "MyString", nil)
 	named := types.NewNamed(obj, types.Typ[types.String], nil)
 
-	got := m.Convert(named)
+	got := Print(m.Tree(named))
 	if got != "string" {
 		t.Errorf("Convert(MyString) = %q, want %q (should resolve to underlying)", got, "string")
 	}
@@ -237,7 +237,7 @@ func TestJSONRawMessageShapes(t *testing.T) {
 			if got := goKind(tt.typ); got != "json.RawMessage" {
 				t.Errorf("goKind = %q, want %q", got, "json.RawMessage")
 			}
-			if got := NewMapper(nil).Convert(tt.typ); got != "unknown" {
+			if got := Print(NewMapper(nil).Tree(tt.typ)); got != "unknown" {
 				t.Errorf("Convert = %q, want %q", got, "unknown")
 			}
 		})

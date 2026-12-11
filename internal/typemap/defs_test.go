@@ -53,7 +53,7 @@ func TestCollectFieldsEmbeddedExtendsAndFlattening(t *testing.T) {
 	})
 
 	var fields []Field
-	var extends []string
+	var extends []Extend
 	m.collectFields(st, &fields, &extends, nil)
 
 	if len(fields) != 2 {
@@ -69,7 +69,7 @@ func TestCollectFieldsEmbeddedExtendsAndFlattening(t *testing.T) {
 	if len(name.UnsupportedZod) != 1 || name.UnsupportedZod[0].Tag != "unknown_rule" {
 		t.Errorf("unsupported rules = %#v", name.UnsupportedZod)
 	}
-	if len(extends) != 1 || m.Resolve(extends[0]) != "Partial<Ext>" {
+	if len(extends) != 1 || Print(m.Resolve(extends[0])) != "Partial<Ext>" {
 		t.Errorf("extends = %#v, want Partial<Ext>", extends)
 	}
 }
@@ -83,7 +83,7 @@ func TestUnionType(t *testing.T) {
 		TypeID(statusObj): {ConstValues: []string{`"active"`, `"pending"`}},
 	})
 
-	got := m.Resolve(m.Convert(statusType))
+	got := Print(m.Resolve(m.Tree(statusType)))
 	if got != "Status" {
 		t.Errorf("Resolve(Convert(Status)) = %q, want %q", got, "Status")
 	}
@@ -109,8 +109,8 @@ func TestUnionTypeDedup(t *testing.T) {
 		TypeID(obj): {ConstValues: []string{`"a"`, `"b"`}},
 	})
 
-	m.Convert(named)
-	m.Convert(named)
+	m.Tree(named)
+	m.Tree(named)
 
 	if len(m.Defs()) != 1 {
 		t.Errorf("got %d defs after double Convert, want 1", len(m.Defs()))
@@ -126,7 +126,7 @@ func TestAliasType(t *testing.T) {
 		TypeID(obj): {IsAlias: true},
 	})
 
-	got := m.Resolve(m.Convert(alias))
+	got := Print(m.Resolve(m.Tree(alias)))
 	if got != "UserRole" {
 		t.Errorf("Resolve(Convert(UserRole)) = %q, want %q", got, "UserRole")
 	}
@@ -150,7 +150,7 @@ func TestAliasWithoutMetaResolvesToUnderlying(t *testing.T) {
 	obj := types.NewTypeName(0, pkg, "MyStr", nil)
 	alias := types.NewAlias(obj, types.Typ[types.String])
 
-	got := m.Convert(alias)
+	got := Print(m.Tree(alias))
 	if got != "string" {
 		t.Errorf("Convert(MyStr alias) = %q, want %q (no meta → resolve to underlying)", got, "string")
 	}
@@ -178,8 +178,8 @@ func TestCollisionRename(t *testing.T) {
 	)
 
 	m := NewMapper(nil)
-	m.Convert(authUser)
-	m.Convert(modelsUser)
+	m.Tree(authUser)
+	m.Tree(modelsUser)
 
 	defs := m.Defs()
 	if len(defs) != 2 {
@@ -212,7 +212,7 @@ func TestNoCollisionSameOutput(t *testing.T) {
 	)
 
 	m := NewMapper(nil)
-	resolved := m.Resolve(m.Convert(user))
+	resolved := Print(m.Resolve(m.Tree(user)))
 	if resolved != "User" {
 		t.Errorf("Resolve(Convert(User)) = %q, want %q (no collision → short name)", resolved, "User")
 	}
@@ -249,11 +249,11 @@ func TestCollisionInFieldRef(t *testing.T) {
 	// Resolving before the collision exists caches names that converting
 	// models.User must invalidate.
 	sliceType := types.NewSlice(authUser)
-	m.Resolve(m.Convert(sliceType))
+	Print(m.Resolve(m.Tree(sliceType)))
 
-	m.Convert(modelsUser)
+	m.Tree(modelsUser)
 
-	resolved := m.Resolve(m.Convert(sliceType))
+	resolved := Print(m.Resolve(m.Tree(sliceType)))
 	if resolved != "AuthUser[]" {
 		t.Errorf("Resolve(Convert([]auth.User)) = %q, want %q", resolved, "AuthUser[]")
 	}
@@ -283,10 +283,10 @@ func TestCollisionInGenericRef(t *testing.T) {
 	m := NewMapper(nil)
 
 	mapType := types.NewMap(types.Typ[types.String], authUser)
-	m.Convert(mapType)
-	m.Convert(modelsUser)
+	m.Tree(mapType)
+	m.Tree(modelsUser)
 
-	resolved := m.Resolve(m.Convert(mapType))
+	resolved := Print(m.Resolve(m.Tree(mapType)))
 	if resolved != "Record<string, AuthUser>" {
 		t.Errorf("Resolve(Convert(map[string]auth.User)) = %q, want %q", resolved, "Record<string, AuthUser>")
 	}
@@ -309,9 +309,9 @@ func TestCollisionThreePackages(t *testing.T) {
 	}
 
 	m := NewMapper(nil)
-	m.Convert(mkUser(pkg1, "Token"))
-	m.Convert(mkUser(pkg2, "Name"))
-	m.Convert(mkUser(pkg3, "Role"))
+	m.Tree(mkUser(pkg1, "Token"))
+	m.Tree(mkUser(pkg2, "Name"))
+	m.Tree(mkUser(pkg3, "Role"))
 
 	defs := m.Defs()
 	if len(defs) != 3 {
@@ -349,7 +349,7 @@ func TestExtendsTokenResolution(t *testing.T) {
 	user := types.NewNamed(types.NewTypeName(0, pkg, "User", nil), userStruct, nil)
 
 	m := NewMapper(nil)
-	m.Convert(user)
+	m.Tree(user)
 	defs := m.Defs()
 
 	var userDef *TypeDef
@@ -389,8 +389,8 @@ func TestCollisionRenameUsesEnoughPackagePath(t *testing.T) {
 		)
 	}
 	m := NewMapper(nil)
-	m.Convert(user(first, "Name"))
-	m.Convert(user(second, "Email"))
+	m.Tree(user(first, "Name"))
+	m.Tree(user(second, "Email"))
 	names := map[string]bool{}
 	for _, d := range m.Defs() {
 		names[d.Name] = true
@@ -408,7 +408,7 @@ func TestInlineStructEmptyWhenNoExportedFields(t *testing.T) {
 		types.NewField(0, pkg, "Skipped", types.Typ[types.String], false),
 	}, []string{"", `json:"-"`})
 
-	if got := m.inlineStruct(st); got != "Record<string, never>" {
+	if got := Print(m.Resolve(m.Tree(st))); got != "Record<string, never>" {
 		t.Errorf("inlineStruct(empty) = %q, want Record<string, never>", got)
 	}
 }

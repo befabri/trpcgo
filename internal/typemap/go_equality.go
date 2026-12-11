@@ -169,7 +169,6 @@ func DescribeTypesEquality(t types.Type) *GoEqualityType {
 			_, ok := t.Underlying().(*types.Struct)
 			return t, ok, p
 		},
-		TypeName: func(types.Type) string { return "" },
 		Lookup: func(t types.Type, name string) ([]int, bool) {
 			o, path, _ := types.LookupFieldOrMethod(t, false, nil, name)
 			f, ok := o.(*types.Var)
@@ -214,7 +213,6 @@ func DescribeReflectEquality(t reflect.Type) *GoEqualityType {
 			t, p := deref(t)
 			return t, t.Kind() == reflect.Struct, p
 		},
-		TypeName: func(reflect.Type) string { return "" },
 		Lookup: func(t reflect.Type, name string) ([]int, bool) {
 			f, ok := t.FieldByName(name)
 			return f.Index, ok && f.IsExported()

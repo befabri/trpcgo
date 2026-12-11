@@ -27,7 +27,7 @@ func TestEmbeddedFieldShadowedByOuterJSONField(t *testing.T) {
 	), nil)
 
 	m := NewMapper(nil)
-	m.Convert(input)
+	m.Tree(input)
 	for _, def := range m.Defs() {
 		if def.Name != "Input" {
 			continue
@@ -62,7 +62,7 @@ func TestJSONFieldDominance(t *testing.T) {
 				t.Fatal(err)
 			}
 			m := NewMapper(nil)
-			m.Convert(pkg.Scope().Lookup(name).Type())
+			m.Tree(pkg.Scope().Lookup(name).Type())
 			for _, def := range m.Defs() {
 				if def.Name != name {
 					continue

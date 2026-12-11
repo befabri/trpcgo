@@ -91,7 +91,7 @@ func HasCrossFieldRule(rule ValidateRule) bool {
 // ExtendsCandidate is an explicit tstype extends base and the index path of
 // the embedded Go field that supplies it.
 type ExtendsCandidate struct {
-	Type string
+	Type Extend
 	Path string
 }
 
@@ -101,7 +101,7 @@ type ExtendsCandidate struct {
 // The returned positions count the emitted fields declared before each
 // retained base's embedded Go field, so a schema that flattens inheritance can
 // keep encoding/json's byIndex order, which decides case-insensitive key matches.
-func ResolveFields(candidates []FieldCandidate, extends []ExtendsCandidate, recursive bool) ([]Field, []string, []int, []Refinement) {
+func ResolveFields(candidates []FieldCandidate, extends []ExtendsCandidate, recursive bool) ([]Field, []Extend, []int, []Refinement) {
 	hiddenByPath := make(map[string]Field)
 	visible := make([]FieldCandidate, 0, len(candidates))
 	for _, c := range candidates {
@@ -191,7 +191,7 @@ func ResolveFields(candidates []FieldCandidate, extends []ExtendsCandidate, recu
 			}
 		}
 	}
-	bases := make([]string, len(extends))
+	bases := make([]Extend, len(extends))
 	positions := make([]int, len(extends))
 	for i, ext := range extends {
 		bases[i] = ext.Type

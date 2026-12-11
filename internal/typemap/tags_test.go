@@ -7,21 +7,21 @@ import (
 )
 
 func TestApplyTSTypeTag(t *testing.T) {
-	base := Field{Type: "string", Optional: true}
+	base := Field{Tree: Prim{Name: "string"}, Optional: true}
 	applyTSTypeTag(&base, TSTypeTag{Type: "Record<string, unknown>", Readonly: true, Required: true}, true)
-	if base.Type != "Record<string, unknown>" || !base.Readonly || !base.Required || base.Optional {
+	if Print(base.Tree) != "Record<string, unknown>" || !base.Readonly || !base.Required || base.Optional {
 		t.Fatalf("applyTSTypeTag override = %#v", base)
 	}
 
-	unchanged := Field{Type: "number", Optional: true}
+	unchanged := Field{Tree: Prim{Name: "number"}, Optional: true}
 	applyTSTypeTag(&unchanged, TSTypeTag{Type: "boolean", Readonly: true, Required: true}, false)
-	if unchanged.Type != "number" || unchanged.Readonly || unchanged.Required || !unchanged.Optional {
+	if Print(unchanged.Tree) != "number" || unchanged.Readonly || unchanged.Required || !unchanged.Optional {
 		t.Fatalf("applyTSTypeTag without tag changed field: %#v", unchanged)
 	}
 
-	readonlyOnly := Field{Type: "string", Optional: true}
+	readonlyOnly := Field{Tree: Prim{Name: "string"}, Optional: true}
 	applyTSTypeTag(&readonlyOnly, TSTypeTag{Readonly: true}, true)
-	if readonlyOnly.Type != "string" || !readonlyOnly.Readonly || readonlyOnly.Required || !readonlyOnly.Optional {
+	if Print(readonlyOnly.Tree) != "string" || !readonlyOnly.Readonly || readonlyOnly.Required || !readonlyOnly.Optional {
 		t.Fatalf("applyTSTypeTag readonly-only = %#v", readonlyOnly)
 	}
 }
@@ -59,7 +59,7 @@ func TestInlineStructCoversTagsAndSkippedFields(t *testing.T) {
 	}
 	st := types.NewStruct(fields, tags)
 
-	got := m.inlineStruct(st)
+	got := Print(m.Resolve(m.Tree(st)))
 	checks := []string{
 		"id: string",
 		"count?: number",
@@ -448,7 +448,7 @@ func TestTSDocTagInCollectFields(t *testing.T) {
 	config := types.NewNamed(types.NewTypeName(0, pkg, "Config", nil), configStruct, nil)
 
 	m := NewMapper(nil)
-	m.Convert(config)
+	m.Tree(config)
 	defs := m.Defs()
 
 	if len(defs) != 1 {
@@ -491,7 +491,7 @@ func TestTSDocTagFallbackBehindSourceComment(t *testing.T) {
 		},
 	}
 	m := NewMapper(metas)
-	m.Convert(config)
+	m.Tree(config)
 	defs := m.Defs()
 
 	if len(defs) != 1 || len(defs[0].Fields) != 1 {
@@ -499,5 +499,14 @@ func TestTSDocTagFallbackBehindSourceComment(t *testing.T) {
 	}
 	if defs[0].Fields[0].Comment != "from source" {
 		t.Errorf("comment = %q, want %q (source comment should take precedence)", defs[0].Fields[0].Comment, "from source")
+	}
+}
+
+func TestResolveLeavesOverrideTextIntact(t *testing.T) {
+	pkg := graphTypes(t, "type User struct { Value string `tstype:\"'§example.com/graph.User§'\"` }")
+	m := NewMapper(nil)
+	m.Tree(pkg.Scope().Lookup("User").Type())
+	if got := m.Defs()[0].Fields[0].Type; got != "'§example.com/graph.User§'" {
+		t.Errorf("override changed to %s", got)
 	}
 }

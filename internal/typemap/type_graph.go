@@ -7,8 +7,50 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"testing"
 )
+
+// ResolveType copies t with a display name for each declaration. A tag may
+// contain arbitrary text, including a declaration ID, so only visit its actual type.
+func ResolveType(t Type, display map[string]string) Type {
+	resolve := func(t Type) Type { return ResolveType(t, display) }
+	switch n := t.(type) {
+	case Ref:
+		if name := display[n.ID]; name != "" {
+			n.Name = name
+		}
+		n.Args = slices.Clone(n.Args)
+		for i, a := range n.Args {
+			n.Args[i] = resolve(a)
+		}
+		n.Zod = resolve(n.Zod)
+		return n
+	case Array:
+		n.Elem = resolve(n.Elem)
+		return n
+	case Record:
+		n.Key, n.Value = resolve(n.Key), resolve(n.Value)
+		return n
+	case Object:
+		n.Fields = slices.Clone(n.Fields)
+		for i, f := range n.Fields {
+			n.Fields[i] = ResolveField(f, display)
+		}
+		return n
+	case Opaque:
+		n.Actual = resolve(n.Actual)
+		return n
+	case Union:
+		n.Members = slices.Clone(n.Members)
+		for i, m := range n.Members {
+			n.Members[i] = resolve(m)
+		}
+		return n
+	case Extend:
+		n.Base = resolve(n.Base)
+		return n
+	}
+	return t
+}
 
 // ResolveTypeDef returns a deep copy with all type references resolved. Keeping
 // metadata independent matters when one mapper feeds both TS and Zod writers.
@@ -23,25 +65,30 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	for i := range d.Fields {
 		d.Fields[i] = ResolveField(d.Fields[i], display)
 	}
-	d.ZodExtends = slices.Clone(d.ZodExtends)
-	for i := range d.ZodExtends {
-		d.ZodExtends[i] = ResolveTokens(d.ZodExtends[i], display)
-	}
-	d.Extends = slices.Clone(d.Extends)
-	for i := range d.Extends {
-		d.Extends[i] = ResolveTokens(d.Extends[i], display)
-	}
-	d.AliasOf = ResolveTokens(d.AliasOf, display)
-	d.InstanceOf = ResolveTokens(d.InstanceOf, display)
-	if d.Expansions != nil {
-		expansions := make(map[string]string, len(d.Expansions))
-		for instance, expansion := range d.Expansions {
-			expansions[ResolveTokens(instance, display)] = ResolveTokens(expansion, display)
+	d.Bases = slices.Clone(d.Bases)
+	if len(d.Bases) > 0 {
+		d.Extends = make([]string, len(d.Bases))
+		d.ZodExtends = make([]string, len(d.Bases))
+		for i, b := range d.Bases {
+			b.Base = ResolveType(b.Base, display)
+			d.Bases[i] = b
+			d.Extends[i] = Print(b)
+			d.ZodExtends[i] = PrintZod(b)
 		}
-		d.Expansions = expansions
+	}
+	if d.Alias != nil {
+		d.Alias = ResolveType(d.Alias, display)
+		d.AliasOf = Print(d.Alias)
+	}
+	if d.Instance != nil {
+		d.Instance = ResolveType(d.Instance, display)
+		d.InstanceOf = Print(d.Instance)
 	}
 	if d.Underlying != nil {
 		f := ResolveField(*d.Underlying, display)
+		if f.Tree != nil {
+			f.Type = PrintZod(f.Tree)
+		}
 		d.Underlying = &f
 	}
 	d.Specializations = slices.Clone(d.Specializations)
@@ -64,8 +111,11 @@ func ResolveField(f Field, display map[string]string) Field {
 	f.UnsupportedZod = cloneValidationRules(f.UnsupportedZod)
 	f.InvalidZod = cloneValidationRules(f.InvalidZod)
 	f.EnumValues = slices.Clone(f.EnumValues)
-	f.Type = ResolveTokens(f.Type, display)
-	f.ZodType = ResolveTokens(f.ZodType, display)
+	if f.Tree != nil {
+		f.Tree = ResolveType(f.Tree, display)
+		f.Type = Print(f.Tree)
+		f.ZodType = PrintZod(f.Tree)
+	}
 	if f.Inline != nil {
 		d := ResolveTypeDef(*f.Inline, display)
 		f.Inline = &d
@@ -86,7 +136,10 @@ func resolveElement(e *ElementType, display map[string]string) *ElementType {
 		resolved.ArrayLen = &length
 	}
 	resolved.EnumValues = slices.Clone(e.EnumValues)
-	resolved.Type = ResolveTokens(e.Type, display)
+	if e.Tree != nil {
+		resolved.Tree = ResolveType(e.Tree, display)
+		resolved.Type = PrintZod(resolved.Tree)
+	}
 	if e.Inline != nil {
 		d := ResolveTypeDef(*e.Inline, display)
 		resolved.Inline = &d
@@ -118,9 +171,7 @@ func JSONStringOption(tag, kind string) bool {
 
 func (m *Mapper) typeField(t types.Type) *Field {
 	d := m.describeType(t)
-	tree := m.tree(t)
-	checkTree("underlying", tree, "", d.Type)
-	return &Field{Tree: tree, Type: d.Type, Equality: d.Equality, ArrayLen: d.ArrayLen, GoKind: d.GoKind, ValidatorKind: d.ValidatorKind, GoType: d.GoType, EnumValues: d.EnumValues, IsPointer: d.IsPointer, Inline: d.Inline, Element: d.Element, Key: d.Key}
+	return &Field{Tree: d.Tree, Equality: d.Equality, ArrayLen: d.ArrayLen, GoKind: d.GoKind, ValidatorKind: d.ValidatorKind, GoType: d.GoType, EnumValues: d.EnumValues, IsPointer: d.IsPointer, Inline: d.Inline, Element: d.Element, Key: d.Key}
 }
 
 // describeType records the element chain and anonymous objects of t. A named
@@ -129,10 +180,7 @@ func (m *Mapper) typeField(t types.Type) *Field {
 // to a named struct. Every Go type cycle passes through a named type, and
 // stopping there keeps the anonymous levels above it fully described.
 func (m *Mapper) describeType(t types.Type) *ElementType {
-	d := &ElementType{Type: m.ConvertZod(t), Equality: DescribeTypesEquality(t), GoKind: goKind(t), ValidatorKind: typesValidatorKind(t), IsPointer: isPointer(types.Unalias(t))}
-	if testing.Testing() {
-		checkTree(t.String(), m.tree(t), "", d.Type)
-	}
+	d := &ElementType{Tree: m.Tree(t), Equality: DescribeTypesEquality(t), GoKind: goKind(t), ValidatorKind: typesValidatorKind(t), IsPointer: isPointer(types.Unalias(t))}
 	t = types.Unalias(t)
 	for {
 		ptr, ok := t.Underlying().(*types.Pointer)
@@ -216,30 +264,24 @@ func containsTypeParameter(t types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
-func (m *Mapper) resolveSpecialization(t *types.Named, originID, name, instanceOf string) {
+func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string) {
 	id := instanceID(t)
 	if _, exists := m.specializations[id]; exists {
 		return
 	}
 	name = SpecializationName(name, id)
 	m.specializations[id] = TypeDef{} // Register before walking a recursive body.
-	instance := Ref{ID: originID}
-	for arg := range t.TypeArgs().Types() {
-		instance.Args = append(instance.Args, m.tree(arg))
-	}
-	checkTree(name, instance, instanceOf, "")
 	defer m.definitionScope()()
-	m.typeToken(id, name)
-	d := TypeDef{ID: id, Name: name, PkgPath: pkgPath(t.Obj()), PkgName: pkgName(t.Obj()), Kind: TypeDefInterface, Instance: instance, InstanceOf: instanceOf}
-	meta := m.metas[originID]
+	m.names[id] = name
+	m.resolved = nil
+	d := TypeDef{ID: id, Name: name, PkgPath: pkgPath(t.Obj()), PkgName: pkgName(t.Obj()), Kind: TypeDefInterface, Instance: instance}
+	meta := m.metas[instance.ID]
 	d.Comment = meta.Comment
 	if st, ok := t.Underlying().(*types.Struct); ok {
-		d.Refinements = m.collectSchemaFields(st, &d.Fields, &d.Extends, &d.ZodExtends, &d.ExtendsAt, &d.Bases, meta.FieldComments)
+		d.Refinements = m.collectSchemaFields(st, &d.Fields, &d.Bases, &d.ExtendsAt, meta.FieldComments)
 	} else {
 		d.Kind = TypeDefAlias
-		d.AliasOf = m.convert(t.Underlying())
-		d.Alias = m.tree(t.Underlying())
-		checkTree(id, d.Alias, d.AliasOf, "")
+		d.Alias = m.Tree(t.Underlying())
 		m.describing.Set(t, true) // As in registerAlias.
 		d.Underlying = m.typeField(t.Underlying())
 	}
@@ -254,24 +296,6 @@ func SpecializationName(name, id string) string {
 	return fmt.Sprintf("%s_%x", name, digest[:8])
 }
 
-func (m *Mapper) convertNamedInstance(t *types.Named) string {
-	origin := t.Origin()
-	originID, name := TypeID(origin.Obj()), origin.Obj().Name()
-	m.convertNamed(origin)
-	if !m.seen[originID] {
-		return m.convert(t.Underlying())
-	}
-	var args []string
-	for arg := range t.TypeArgs().Types() {
-		args = append(args, m.convert(arg))
-	}
-	instanceOf := fmt.Sprintf("%s<%s>", m.typeToken(originID, name), strings.Join(args, ", "))
-	if !containsTypeParameter(t, make(map[types.Type]bool)) && !basicInstance(t) {
-		m.resolveSpecialization(t, originID, name, instanceOf)
-	}
-	return instanceOf
-}
-
 // instanceTree is the tree of a generic instance. Its schema type is its
 // specialization, or the bare origin for an instance over a basic type.
 func (m *Mapper) instanceTree(t *types.Named) Type {
@@ -279,18 +303,18 @@ func (m *Mapper) instanceTree(t *types.Named) Type {
 	originID, name := TypeID(origin.Obj()), origin.Obj().Name()
 	m.namedTree(origin)
 	if !m.seen[originID] {
-		return m.tree(t.Underlying())
+		return m.Tree(t.Underlying())
 	}
 	var args []Type
 	for arg := range t.TypeArgs().Types() {
-		args = append(args, m.tree(arg))
+		args = append(args, m.Tree(arg))
 	}
 	ref := m.ref(originID, name, args...)
 	switch {
 	case basicInstance(t):
 		ref.Zod = Ref{ID: originID}
 	case !containsTypeParameter(t, make(map[types.Type]bool)):
-		m.resolveSpecialization(t, originID, name, tokenPrinter.Print(ref))
+		m.resolveSpecialization(t, ref, name)
 		id := instanceID(t)
 		ref.Zod = Ref{ID: id}
 	}
@@ -303,69 +327,6 @@ func (m *Mapper) instanceTree(t *types.Named) Type {
 func basicInstance(t *types.Named) bool {
 	_, ok := t.Underlying().(*types.Basic)
 	return ok && t.TypeArgs().Len() > 0
-}
-
-// ConvertZod is Convert for Zod schemas. It names each concrete
-// instantiation's specialization, so Box[int8] and Box[int64], both
-// Box<number> in TypeScript, keep distinct schemas.
-func (m *Mapper) ConvertZod(t types.Type) string {
-	public := m.convert(t)
-	// An alias without a declaration of its own is its right-hand side, and
-	// so is an instance of a generic alias.
-	alias, declared := t.(*types.Alias)
-	if declared && (alias.TypeArgs().Len() > 0 || !m.metas[TypeID(alias.Obj())].IsAlias) {
-		return m.ConvertZod(alias.Rhs())
-	}
-	t = types.Unalias(t)
-	switch t := t.(type) {
-	case *types.Named:
-		if basicInstance(t) {
-			origin := t.Origin().Obj()
-			if id := TypeID(origin); m.seen[id] {
-				return m.typeToken(id, origin.Name())
-			}
-			return public
-		}
-		if t.TypeArgs().Len() > 0 && !containsTypeParameter(t, make(map[types.Type]bool)) {
-			id := instanceID(t)
-			if _, exists := m.specializations[id]; exists {
-				return m.typeToken(id, SpecializationName(t.Obj().Name(), id))
-			}
-		}
-	case *types.Pointer:
-		return m.ConvertZod(t.Elem())
-	case *types.Slice:
-		if goKind(t) == "[]byte" {
-			return "string"
-		}
-		return m.ConvertZod(t.Elem()) + "[]"
-	case *types.Array:
-		return m.ConvertZod(t.Elem()) + "[]"
-	case *types.Map:
-		result := "Record<" + m.ConvertZod(t.Key()) + ", " + m.ConvertZod(t.Elem()) + ">"
-		if strings.HasPrefix(public, "Partial<") {
-			result = "Partial<" + result + ">"
-		}
-		return result
-	case *types.Struct:
-		if !declared {
-			return m.inlineStructZod(t)
-		}
-	}
-	return public
-}
-
-// inlineStructZod is inlineStruct with the schema type of each field. A
-// tstype tag stays as written, as the public type has it.
-func (m *Mapper) inlineStructZod(st *types.Struct) string {
-	var fields []Field
-	m.collectFields(st, &fields, nil, nil)
-	for i := range fields {
-		if !fields[i].TypeOverride {
-			fields[i].Type = fields[i].ZodType
-		}
-	}
-	return InlineObjectType(fields)
 }
 
 func cloneValidationRules(rules []ValidateRule) []ValidateRule {
@@ -440,7 +401,7 @@ func printBounds(bounds []Type) []string {
 	prints := make([]string, len(bounds))
 	for i, b := range bounds {
 		if b != nil {
-			prints[i] = tokenPrinter.Print(b)
+			prints[i] = Print(b)
 		}
 	}
 	return prints

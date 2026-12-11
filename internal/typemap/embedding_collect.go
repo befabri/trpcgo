@@ -18,11 +18,11 @@ type EmbeddedField[T comparable] struct {
 // types.Type, so CollectJSONFields owns all visibility, embedding, and tag
 // policy.
 type FieldAdapter[T comparable] struct {
-	Fields   func(T) []EmbeddedField[T]
-	Struct   func(T) (base T, isStruct, pointer bool)
-	TypeName func(T) string
-	Map      func(owner T, index int, name string, omitted bool, tag TSTypeTag, hasTag bool) Field
-	Lookup   func(T, string) ([]int, bool)
+	Fields func(T) []EmbeddedField[T]
+	Struct func(T) (base T, isStruct, pointer bool)
+	Base   func(T) Type
+	Map    func(owner T, index int, name string, omitted bool, tag TSTypeTag, hasTag bool) Field
+	Lookup func(T, string) ([]int, bool)
 	// Describe returns the Go kind metadata of a field JSON never sets, such
 	// as an unexported field or one tagged json:"-", so a cross-field rule can
 	// compare against the zero value it always holds. Optional.
@@ -34,7 +34,7 @@ type FieldAdapter[T comparable] struct {
 // contributes its direct fields twice, making them ambiguous, but its embedded
 // children are enqueued once; duplicating whole subtrees would wrongly drop
 // deeper diamonds.
-func CollectJSONFields[T comparable](root T, a FieldAdapter[T], allowExtends bool) ([]Field, []string, []int, []Refinement) {
+func CollectJSONFields[T comparable](root T, a FieldAdapter[T], allowExtends bool) ([]Field, []Extend, []int, []Refinement) {
 	type node struct {
 		typ                 T
 		path, scope         string
@@ -88,11 +88,8 @@ func CollectJSONFields[T comparable](root T, a FieldAdapter[T], allowExtends boo
 						child.scope = path
 					}
 					if !excluded && !parent.inherited && allowExtends && tag.Extends {
-						ts := a.TypeName(base)
-						if pointer && !tag.Required {
-							ts = "Partial<" + ts + ">"
-						}
-						extends = append(extends, ExtendsCandidate{Type: ts, Path: path})
+						ext := Extend{Base: a.Base(base), Partial: pointer && !tag.Required}
+						extends = append(extends, ExtendsCandidate{Type: ext, Path: path})
 						child.inherited = true
 					}
 					nextCount[base]++

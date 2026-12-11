@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"testing"
 
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/fsutil"
@@ -120,31 +119,23 @@ func (r *Router) convertProcedures(validation *typemap.ValidationProgram) ([]cod
 	var entries []codegen.ProcEntry
 	for _, p := range procs {
 		var input typemap.Type = typemap.Prim{Name: "void"}
-		inputTS := "void"
 		if p.inputType != nil {
-			inputTS = goTypeToTS(p.inputType, defs)
 			input = defs.tree(p.inputType)
 		}
-		outputTS := reflectProcedureOutputTS(p.typ, p.outputType, defs)
 		output := reflectProcedureOutput(p.typ, p.outputType, defs)
-		checkReflectTree(input, inputTS)
-		checkReflectTree(output, outputTS)
 		entries = append(entries, codegen.ProcEntry{
 			Path: p.path, Input: input, Output: output,
 			ProcType: string(p.typ),
-			InputTS:  inputTS,
-			OutputTS: outputTS,
 		})
 	}
 
-	// Resolve type name tokens. goTypeToTS embeds §key§ tokens for
-	// named types. Resolve them to display names, disambiguating collisions
-	// by prefixing with the title-cased package name (e.g., NpcListInput).
 	display := resolveDisplayNames(defs)
 
 	for i := range entries {
-		entries[i].InputTS = typemap.ResolveTokens(entries[i].InputTS, display)
-		entries[i].OutputTS = typemap.ResolveTokens(entries[i].OutputTS, display)
+		p := &entries[i]
+		p.Input = typemap.ResolveType(p.Input, display)
+		p.Output = typemap.ResolveType(p.Output, display)
+		p.InputTS, p.OutputTS = typemap.Print(p.Input), typemap.Print(p.Output)
 	}
 
 	// Convert reflect defs to typemap.TypeDef for the shared writer.
@@ -169,9 +160,9 @@ func (r *Router) convertProcedures(validation *typemap.ValidationProgram) ([]cod
 			PkgPath: d.pkgPath,
 			Name:    resolvedName,
 			Kind:    d.kind,
-			Alias:   d.alias, Bases: d.bases, AliasOf: typemap.ResolveTokens(d.aliasOf, display),
-			Underlying:  d.underlying,
-			Extends:     d.extends,
+			Alias:   d.alias, Bases: d.bases,
+			Underlying: d.underlying,
+
 			ExtendsAt:   d.extendsAt,
 			Refinements: d.refinements,
 			Fields:      d.fields,
@@ -183,14 +174,14 @@ func (r *Router) convertProcedures(validation *typemap.ValidationProgram) ([]cod
 }
 
 type reflectDef struct {
-	kind        typemap.TypeDefKind
-	aliasOf     string
-	alias       typemap.Type
-	bases       []typemap.Extend
-	underlying  *typemap.Field
-	name        string
-	pkgPath     string
-	extends     []string
+	kind typemap.TypeDefKind
+
+	alias      typemap.Type
+	bases      []typemap.Extend
+	underlying *typemap.Field
+	name       string
+	pkgPath    string
+
 	extendsAt   []int
 	refinements []typemap.Refinement
 	fields      []typemap.Field
@@ -220,22 +211,6 @@ func (d *reflectDefs) definitionScope() (restore func()) {
 	return func() { d.converting, d.describing = converting, describing }
 }
 
-func reflectProcedureOutputTS(typ ProcedureType, output reflect.Type, defs *reflectDefs) string {
-	if typ == ProcedureSubscription {
-		t := output
-		if t.Kind() == reflect.Pointer {
-			t = t.Elem()
-		}
-		// httpSubscriptionLink wraps only the top-level stream item as { id, data }.
-		if t.PkgPath() == "github.com/befabri/trpcgo" && strings.HasPrefix(t.Name(), "TrackedEvent[") {
-			if field, ok := t.FieldByName("Data"); ok {
-				return "{ id: string; data: " + goTypeToTS(field.Type, defs) + " }"
-			}
-		}
-	}
-	return goTypeToTS(output, defs)
-}
-
 func reflectProcedureOutput(typ ProcedureType, output reflect.Type, defs *reflectDefs) typemap.Type {
 	if typ == ProcedureSubscription {
 		t := output
@@ -245,7 +220,7 @@ func reflectProcedureOutput(typ ProcedureType, output reflect.Type, defs *reflec
 		// httpSubscriptionLink wraps only the top-level stream item as { id, data }.
 		if t.PkgPath() == "github.com/befabri/trpcgo" && strings.HasPrefix(t.Name(), "TrackedEvent[") {
 			if field, ok := t.FieldByName("Data"); ok {
-				return typemap.Object{Fields: []typemap.Field{{Name: "id", Tree: typemap.Prim{Name: "string"}}, {Name: "data", Tree: defs.tree(field.Type)}}}
+				return typemap.SubscriptionEvent(defs.tree(field.Type))
 			}
 		}
 	}
@@ -284,16 +259,6 @@ var reflectKindNames = map[reflect.Kind]string{
 	reflect.Uint64:  "uint64",
 	reflect.Float32: "float32",
 	reflect.Float64: "float64",
-}
-
-func checkReflectTree(tree typemap.Type, text string) {
-	if !testing.Testing() {
-		return
-	}
-	p := typemap.Printer{Name: func(r typemap.Ref) string { return typemap.TokenDelim + r.ID + typemap.TokenDelim }}
-	if got := p.Print(tree); got != text {
-		panic(fmt.Sprintf("reflect tree prints %q, want %q", got, text))
-	}
 }
 
 // tree maps a reflected type to the type of its JSON representation.
@@ -350,59 +315,6 @@ func (d *reflectDefs) container(t reflect.Type) typemap.Type {
 	return typemap.Array{Elem: d.tree(t.Elem())}
 }
 
-// goTypeToTS converts a reflect.Type to its TypeScript representation.
-func goTypeToTS(t reflect.Type, defs *reflectDefs) string {
-	for t.Kind() == reflect.Pointer {
-		// Only a named pointer can reach itself, through the anonymous struct
-		// it points to. It has no definition to reference, so the recursive
-		// occurrence is left untyped.
-		if t.Name() != "" {
-			if defs.converting[t] {
-				return "unknown"
-			}
-			defs.converting[t] = true
-			defer delete(defs.converting, t)
-		}
-		t = t.Elem()
-	}
-
-	if ts := reflectWellKnownTS(t); ts != "" {
-		return ts
-	}
-
-	if ts := reflectKindTS[t.Kind()]; ts != "" {
-		return ts
-	}
-	if t.Name() != "" && (t.Kind() == reflect.Slice || t.Kind() == reflect.Array || t.Kind() == reflect.Map) {
-		key := t.PkgPath() + "." + t.Name()
-		if _, exists := defs.byKey[key]; !exists {
-			resolveAliasDefTS(t, key, defs)
-		}
-		return typemap.TokenDelim + key + typemap.TokenDelim
-	}
-	switch t.Kind() {
-	case reflect.Slice:
-		return reflectSliceToTS(t, defs)
-
-	case reflect.Array:
-		return goTypeToTS(t.Elem(), defs) + "[]"
-
-	case reflect.Map:
-		key := goTypeToTS(t.Key(), defs)
-		val := goTypeToTS(t.Elem(), defs)
-		return fmt.Sprintf("Record<%s, %s>", key, val)
-
-	case reflect.Struct:
-		return reflectStructToTS(t, defs)
-
-	case reflect.Interface:
-		return "unknown"
-
-	default:
-		return "unknown"
-	}
-}
-
 // Well-known reflect types are compared by identity rather than by package
 // path and name: since Go 1.27 json.RawMessage is an alias of jsontext.Value,
 // so its reflect.Type reports the jsontext package. Identity comparison is
@@ -422,30 +334,6 @@ func reflectWellKnownTS(t reflect.Type) string {
 	return ""
 }
 
-func reflectSliceToTS(t reflect.Type, defs *reflectDefs) string {
-	if t.Elem().Kind() == reflect.Uint8 {
-		return "string"
-	}
-	return goTypeToTS(t.Elem(), defs) + "[]"
-}
-
-func reflectStructToTS(t reflect.Type, defs *reflectDefs) string {
-	name := t.Name()
-	if t.PkgPath() == "time" && name == "Time" {
-		return "string"
-	}
-
-	if name == "" {
-		return inlineStructTS(t, defs)
-	}
-	key := t.PkgPath() + "." + name
-	name = reflectTypeName(t)
-	if _, ok := defs.byKey[key]; !ok {
-		resolveStructDefTS(t, name, key, defs)
-	}
-	return typemap.TokenDelim + key + typemap.TokenDelim
-}
-
 // resolveStructDefTS registers a struct type as a TypeScript interface definition.
 func resolveStructDefTS(t reflect.Type, name, key string, defs *reflectDefs) {
 	defs.byKey[key] = &reflectDef{
@@ -454,20 +342,9 @@ func resolveStructDefTS(t reflect.Type, name, key string, defs *reflectDefs) {
 	}
 	defer defs.definitionScope()()
 
-	adapter := reflectFieldAdapter(defs)
-	var bases []typemap.Extend
-	adapter.TypeName = func(t reflect.Type) string {
-		bases = append(bases, typemap.Extend{Base: defs.tree(t)})
-		return goTypeToTS(t, defs)
-	}
-	fields, extends, extendsAt, refs := typemap.CollectJSONFields(t, adapter, true)
-	for i, base := range extends {
-		bases[i].Partial = strings.HasPrefix(base, "Partial<")
-		checkReflectTree(bases[i], base)
-	}
-	defs.byKey[key].bases = bases[:len(extends)]
+	fields, extends, extendsAt, refs := collectFieldsTS(t, defs)
 	defs.byKey[key].fields = fields
-	defs.byKey[key].extends = extends
+	defs.byKey[key].bases = extends
 	defs.byKey[key].extendsAt = extendsAt
 	defs.byKey[key].refinements = refs
 }
@@ -478,10 +355,8 @@ func resolveAliasDefTS(t reflect.Type, key string, defs *reflectDefs) {
 	d := &reflectDef{name: reflectTypeName(t), pkgPath: reflectPkgPath(t), kind: typemap.TypeDefAlias}
 	defs.byKey[key] = d
 	defer defs.definitionScope()()
-	d.aliasOf = reflectContainerToTS(t, defs)
 	d.alias = defs.container(t)
-	checkReflectTree(d.alias, d.aliasOf)
-	d.underlying = reflectTypeField(t, defs, d.aliasOf)
+	d.underlying = descriptorField(reflectDescribeType(t, defs))
 	d.underlying.Tree = d.alias
 }
 
@@ -502,8 +377,8 @@ func reflectFieldAdapter(defs *reflectDefs) typemap.FieldAdapter[reflect.Type] {
 			}
 			return t, t.Kind() == reflect.Struct, pointer
 		},
-		TypeName: func(t reflect.Type) string { return goTypeToTS(t, defs) },
-		Lookup:   func(t reflect.Type, name string) ([]int, bool) { f, ok := t.FieldByName(name); return f.Index, ok },
+		Base:   defs.tree,
+		Lookup: func(t reflect.Type, name string) ([]int, bool) { f, ok := t.FieldByName(name); return f.Index, ok },
 		Describe: func(t reflect.Type, index int) typemap.Field {
 			f := t.Field(index)
 			field := typemap.Field{GoKind: reflectGoKind(f.Type), IsPointer: f.Type.Kind() == reflect.Pointer, GoType: f.Type.String()}
@@ -519,15 +394,14 @@ func reflectFieldAdapter(defs *reflectDefs) typemap.FieldAdapter[reflect.Type] {
 	}
 }
 
-func collectFieldsTS(t reflect.Type, defs *reflectDefs) ([]typemap.Field, []string, []int, []typemap.Refinement) {
+func collectFieldsTS(t reflect.Type, defs *reflectDefs) ([]typemap.Field, []typemap.Extend, []int, []typemap.Refinement) {
 	return typemap.CollectJSONFields(t, reflectFieldAdapter(defs), true)
 }
 
 func reflectMappedField(f reflect.StructField, defs *reflectDefs, jsonName string, omitempty bool, tstag typemap.TSTypeTag, hasTSTag bool) typemap.Field {
 	// The descriptor already carries the field's TypeScript type and kind.
 	descriptor := reflectDescribeType(f.Type, defs)
-	field := *descriptorField(descriptor, descriptor.Type)
-	field.Tree = defs.tree(f.Type)
+	field := *descriptorField(descriptor)
 	field.Name, field.GoName, field.Optional = jsonName, f.Name, omitempty || f.Type.Kind() == reflect.Pointer
 	field.JSONString = typemap.JSONStringOption(string(f.Tag), field.GoKind)
 	if field.JSONString {
@@ -555,14 +429,8 @@ func reflectMappedField(f reflect.StructField, defs *reflectDefs, jsonName strin
 	}
 
 	field.ZodOmit = typemap.ParseZodOmitTag(string(f.Tag))
-	checkReflectTree(field.Tree, field.Type)
 
 	return field
-}
-
-func inlineStructTS(t reflect.Type, defs *reflectDefs) string {
-	fields, _, _, _ := typemap.CollectJSONFields(t, reflectFieldAdapter(defs), false)
-	return typemap.InlineObjectType(fields)
 }
 
 // resolveDisplayNames computes a mapping from def key (pkgPath.Name) to
@@ -680,28 +548,8 @@ func reflectTypeID(pkgPath, name, mainPath string) string {
 	return id.String()
 }
 
-// reflectContainerToTS expands exactly one named container layer. Definitions
-// are registered before expansion, so recursive references remain named edges.
-func reflectContainerToTS(t reflect.Type, defs *reflectDefs) string {
-	switch t.Kind() {
-	case reflect.Slice:
-		return reflectSliceToTS(t, defs)
-	case reflect.Array:
-		return goTypeToTS(t.Elem(), defs) + "[]"
-	case reflect.Map:
-		return fmt.Sprintf("Record<%s, %s>", goTypeToTS(t.Key(), defs), goTypeToTS(t.Elem(), defs))
-	default:
-		panic("reflectContainerToTS called for a non-container type")
-	}
-}
-
-func reflectTypeField(t reflect.Type, defs *reflectDefs, ts string) *typemap.Field {
-	return descriptorField(reflectDescribeType(t, defs), ts)
-}
-
-// descriptorField starts a field from its type's descriptor, typed as ts.
-func descriptorField(d *typemap.ElementType, ts string) *typemap.Field {
-	return &typemap.Field{Type: ts, Equality: d.Equality, ArrayLen: d.ArrayLen, GoKind: d.GoKind, ValidatorKind: d.ValidatorKind, GoType: d.GoType, IsPointer: d.IsPointer, Inline: d.Inline, Element: d.Element, Key: d.Key}
+func descriptorField(d *typemap.ElementType) *typemap.Field {
+	return &typemap.Field{Tree: d.Tree, Type: typemap.Print(d.Tree), Equality: d.Equality, ArrayLen: d.ArrayLen, GoKind: d.GoKind, ValidatorKind: d.ValidatorKind, GoType: d.GoType, IsPointer: d.IsPointer, Inline: d.Inline, Element: d.Element, Key: d.Key}
 }
 
 // reflectDescribeType records the element chain and anonymous objects of t.
@@ -711,10 +559,7 @@ func descriptorField(d *typemap.ElementType, ts string) *typemap.Field {
 // named type, and stopping there keeps the anonymous levels above it fully
 // described.
 func reflectDescribeType(t reflect.Type, defs *reflectDefs) *typemap.ElementType {
-	d := &typemap.ElementType{Type: goTypeToTS(t, defs), Equality: typemap.DescribeReflectEquality(t), GoKind: reflectGoKind(t), ValidatorKind: typemap.ReflectValidatorKind(t), IsPointer: t.Kind() == reflect.Pointer}
-	if testing.Testing() {
-		checkReflectTree(defs.tree(t), d.Type)
-	}
+	d := &typemap.ElementType{Tree: defs.tree(t), Equality: typemap.DescribeReflectEquality(t), GoKind: reflectGoKind(t), ValidatorKind: typemap.ReflectValidatorKind(t), IsPointer: t.Kind() == reflect.Pointer}
 	for {
 		// Named pointers are dereferenced here, so they are tracked too.
 		if t.Name() != "" {

@@ -1226,7 +1226,7 @@ func TestZodConfigurationAppliedBeforeFieldBinding(t *testing.T) {
 			}
 			mapper := typemap.NewMapper(nil)
 			mapper.SetValidation(program)
-			input := mapper.Resolve(mapper.Convert(pkg.Scope().Lookup("Input").Type()))
+			input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type())))
 			procs := []codegen.ProcEntry{{Path: "input", ProcType: "query", InputTS: input, OutputTS: "boolean"}}
 			writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{Validation: program})
 		} else {
@@ -1453,11 +1453,12 @@ for (const test of cases) {
 				continue
 			}
 			seen[test.Type] = true
-			input := m.Convert(pkg.Scope().Lookup(test.Type).Type())
-			procs = append(procs, codegen.ProcEntry{Path: test.Type, ProcType: "query", InputTS: input, OutputTS: "string"})
+			input := m.Tree(pkg.Scope().Lookup(test.Type).Type())
+			procs = append(procs, codegen.ProcEntry{Path: test.Type, ProcType: "query", Input: input, OutputTS: "string"})
 		}
 		for i := range procs {
-			procs[i].InputTS = m.Resolve(procs[i].InputTS)
+			procs[i].Input = m.Resolve(procs[i].Input)
+			procs[i].InputTS = typemap.Print(procs[i].Input)
 		}
 		checkGeneratedZodFile(t, func(path string) error {
 			var out bytes.Buffer
@@ -1476,8 +1477,8 @@ func TestZodSchemaSpecificRecursiveTypes(t *testing.T) {
 		if static {
 			pkg := parseFixture(t, "schemaissues", "testdata/schemaissues/types.go")
 			m := typemap.NewMapper(map[string]typemap.TypeMeta{"schemaissues.Tags": {IsAlias: true}, "schemaissues.Links": {IsAlias: true}})
-			input := m.Convert(pkg.Scope().Lookup("Node").Type())
-			procs := []codegen.ProcEntry{{Path: "node", ProcType: "query", InputTS: m.Resolve(input), OutputTS: "string"}}
+			input := m.Tree(pkg.Scope().Lookup("Node").Type())
+			procs := []codegen.ProcEntry{{Path: "node", ProcType: "query", InputTS: typemap.Print(m.Resolve(input)), OutputTS: "string"}}
 			writeStaticContract(t, dir, mini, procs, m.Defs(), codegen.ZodOptions{})
 		} else {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -1582,7 +1583,7 @@ func TestZodMalformedDirectiveContract(t *testing.T) {
 					t.Fatalf("reflection diagnostic=%v; want field path and %q", err, tc.message)
 				}
 				mapper := typemap.NewMapper(nil)
-				input := mapper.Resolve(mapper.Convert(pkg.Scope().Lookup("Input").Type()))
+				input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type())))
 				var out bytes.Buffer
 				err = codegen.WriteZodSchemas(&out, []codegen.ProcEntry{{InputTS: input}}, mapper.Defs(), zodStyle(mini), codegen.ZodOptions{})
 				if err == nil || !strings.Contains(err.Error(), "Input.value") || !strings.Contains(err.Error(), tc.message) {

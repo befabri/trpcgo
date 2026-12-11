@@ -18,6 +18,7 @@ type Param struct{ Name string }
 // written with.
 type Ref struct {
 	ID   string
+	Name string // Display name assigned after collecting all declarations.
 	Args []Type
 	// Zod is the type a schema validates in place of the declaration: the
 	// specialization of a generic instance, the bare origin of an instance

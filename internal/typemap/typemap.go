@@ -2,13 +2,13 @@ package typemap
 
 import (
 	"cmp"
-	"fmt"
+
 	"go/types"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
-	"testing"
+
 	"time"
 
 	"golang.org/x/tools/go/types/typeutil"
@@ -83,8 +83,9 @@ type ElementType struct {
 	ArrayLen      *int64          // Fixed Go array length; nil for slices and legacy metadata.
 	EnumValues    []string        // Declared constant union values, formatted as TypeScript literals.
 	GoType        string          // Go type display for validator fallback comparisons.
-	Type          string          // TypeScript representation, preserving named references.
-	Inline        *TypeDef        // Anonymous struct metadata.
+	Type          string
+	Tree          Type
+	Inline        *TypeDef // Anonymous struct metadata.
 	Key           *ElementType
 	GoKind        string
 	IsPointer     bool
@@ -134,7 +135,7 @@ type Mapper struct {
 	metas           map[string]TypeMeta // AST metadata keyed by TypeID
 	resolved        map[string]string   // cached: TypeID → display name
 	specializations map[string]TypeDef  // Fully qualified instantiated type → concrete schema definition.
-	expansions      map[string]string   // Instantiated generic alias → its right-hand side, both as tokens.
+	expansions      []Ref
 
 	// Types being converted or described within the current definition.
 	// Recursion through an anonymous struct re-enters them without passing a
@@ -187,91 +188,16 @@ func TypeID(obj types.Object) string {
 	return obj.Name()
 }
 
-// TokenDelim is the delimiter used to wrap type IDs in token strings.
-// The § character cannot appear in valid Go identifiers or TS type strings.
-const TokenDelim = "§"
-
-// typeToken creates a resolvable token string for a named type.
-// Tokens preserve type identity through string composition (arrays, generics, etc.).
-func (m *Mapper) typeToken(id, shortName string) string {
-	m.names[id] = shortName
-	m.resolved = nil
-	return TokenDelim + id + TokenDelim
-}
-
-// tokenPrinter writes a reference as its token, as the mapper's strings have
-// it before Resolve.
-var tokenPrinter = Printer{Name: func(r Ref) string { return TokenDelim + r.ID + TokenDelim }}
-
-// checkTree panics under go test if tree does not print as ts, or for Zod as
-// zod, so the whole suite checks that the trees hold what the strings do. An
-// empty string is not checked.
-func checkTree(what string, tree Type, ts, zod string) {
-	if !testing.Testing() {
-		return
-	}
-	if got := tokenPrinter.Print(tree); ts != "" && got != ts {
-		panic(fmt.Sprintf("typemap: the tree of %s prints %s, want %s", what, got, ts))
-	}
-	zodPrinter := tokenPrinter
-	zodPrinter.Zod = true
-	if got := zodPrinter.Print(tree); zod != "" && got != zod {
-		panic(fmt.Sprintf("typemap: the tree of %s prints %s for Zod, want %s", what, got, zod))
-	}
-}
-
-// Tree returns the tree Convert and ConvertZod write t from.
-func (m *Mapper) Tree(t types.Type) Type {
-	tree := m.tree(t)
-	if testing.Testing() {
-		checkTree(t.String(), tree, m.convert(t), m.ConvertZod(t))
-	}
-	return tree
-}
-
-// SubscriptionOutputTree is Tree for ConvertSubscriptionOutput.
+// SubscriptionOutputTree maps the envelope httpSubscriptionLink delivers to onData.
 func (m *Mapper) SubscriptionOutputTree(t types.Type) Type {
-	var tree Type
 	if payload, ok := trackedEventPayload(t); ok {
-		tree = Object{Fields: []Field{{Name: "id", Type: "string", Tree: Prim{Name: "string"}}, {Name: "data", Tree: m.tree(payload)}}}
-	} else {
-		tree = m.tree(t)
+		return SubscriptionEvent(m.Tree(payload))
 	}
-	if testing.Testing() {
-		checkTree(t.String(), tree, m.ConvertSubscriptionOutput(t), m.ConvertSubscriptionOutputZod(t))
-	}
-	return tree
+	return m.Tree(t)
 }
 
-// ResolveTokens replaces all §id§ tokens in s with display names.
-func ResolveTokens(s string, display map[string]string) string {
-	if !strings.Contains(s, TokenDelim) {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for {
-		before, rest, ok := strings.Cut(s, TokenDelim)
-		if !ok {
-			b.WriteString(s)
-			break
-		}
-		b.WriteString(before)
-		id, after, ok := strings.Cut(rest, TokenDelim)
-		if !ok {
-			b.WriteString(TokenDelim)
-			s = rest
-			continue
-		}
-		if name, ok := display[id]; ok {
-			b.WriteString(name)
-		} else {
-			// Unknown token — keep as-is for debugging.
-			b.WriteString(id)
-		}
-		s = after
-	}
-	return b.String()
+func SubscriptionEvent(data Type) Type {
+	return Object{Fields: []Field{{Name: "id", Tree: Prim{Name: "string"}}, {Name: "data", Tree: data}}}
 }
 
 // displayNames maps each TypeID to its display name, as UniqueTypeNames
@@ -289,10 +215,8 @@ func (m *Mapper) displayNames() map[string]string {
 	return m.resolved
 }
 
-// Resolve replaces the type tokens in s with display names.
-func (m *Mapper) Resolve(s string) string {
-	return ResolveTokens(s, m.displayNames())
-}
+// Resolve assigns display names once all reachable types have been collected.
+func (m *Mapper) Resolve(tree Type) Type { return ResolveType(tree, m.displayNames()) }
 
 // NewMapper creates a Mapper. Pass nil for metas if no AST metadata is available.
 func NewMapper(metas map[string]TypeMeta) *Mapper {
@@ -305,7 +229,6 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 		names:           make(map[string]string),
 		metas:           metas,
 		specializations: make(map[string]TypeDef),
-		expansions:      make(map[string]string),
 		converting:      new(typeutil.Map),
 		describing:      new(typeutil.Map),
 	}
@@ -322,7 +245,7 @@ func (m *Mapper) definitionScope() (restore func()) {
 }
 
 // Defs returns all collected TypeScript type definitions, sorted by name.
-// All type tokens in field types and alias types are resolved to display names.
+// References use the final display names.
 func (m *Mapper) Defs() []TypeDef {
 	display := m.displayNames()
 	var result []TypeDef
@@ -330,15 +253,16 @@ func (m *Mapper) Defs() []TypeDef {
 		if name, ok := display[d.ID]; ok {
 			d.Name = name
 		}
-		for instance, expansion := range m.expansions {
-			if strings.HasPrefix(instance, TokenDelim+d.ID+TokenDelim+"<") {
+		d = ResolveTypeDef(d, display)
+		for _, raw := range m.expansions {
+			if raw.ID == d.ID {
 				if d.Expansions == nil {
-					d.Expansions = make(map[string]string)
+					d.Expansions = map[string]string{}
 				}
-				d.Expansions[instance] = expansion
+				ref := m.Resolve(raw).(Ref)
+				d.Expansions[Print(ref)] = Print(ref.Zod)
 			}
 		}
-		d = ResolveTypeDef(d, display)
 		for _, instance := range m.specializations {
 			if strings.HasPrefix(instance.ID, d.ID+"[") {
 				d.Specializations = append(d.Specializations, ResolveTypeDef(instance, display))
@@ -351,32 +275,6 @@ func (m *Mapper) Defs() []TypeDef {
 		return cmp.Compare(a.Name, b.Name)
 	})
 	return result
-}
-
-// Convert maps a Go type to its TypeScript representation.
-// Named struct types generate interface definitions as a side effect.
-func (m *Mapper) Convert(t types.Type) string {
-	return m.convert(t)
-}
-
-// ConvertSubscriptionOutput returns the TypeScript type httpSubscriptionLink
-// delivers to onData: a top-level TrackedEvent[T] becomes
-// { id: string; data: T }, and any other type converts as usual.
-func (m *Mapper) ConvertSubscriptionOutput(t types.Type) string {
-	return m.convertSubscriptionOutput(t, m.convert)
-}
-
-// ConvertSubscriptionOutputZod is ConvertSubscriptionOutput with the payload
-// converted by ConvertZod, for writers that need the decoded array shape.
-func (m *Mapper) ConvertSubscriptionOutputZod(t types.Type) string {
-	return m.convertSubscriptionOutput(t, m.ConvertZod)
-}
-
-func (m *Mapper) convertSubscriptionOutput(t types.Type, convert func(types.Type) string) string {
-	if payload, ok := trackedEventPayload(t); ok {
-		return "{ id: string; data: " + convert(payload) + " }"
-	}
-	return convert(t)
 }
 
 // trackedEventPayload returns T for a trpcgo.TrackedEvent[T] or a pointer to
@@ -395,53 +293,8 @@ func trackedEventPayload(t types.Type) (types.Type, bool) {
 	return nil, false
 }
 
-func (m *Mapper) convert(t types.Type) string {
-	switch t := t.(type) {
-	case *types.Named:
-		return m.convertNamed(t)
-
-	case *types.Alias:
-		return m.convertAlias(t)
-
-	case *types.TypeParam:
-		return typeScriptIdentifier(t.Obj().Name())
-
-	case *types.Pointer:
-		return m.convert(t.Elem())
-
-	case *types.Slice:
-		return m.convertSlice(t)
-
-	case *types.Array:
-		elem := m.convert(t.Elem())
-		return elem + "[]"
-
-	case *types.Map:
-		key := m.convert(t.Key())
-		val := m.convert(t.Elem())
-		result := fmt.Sprintf("Record<%s, %s>", key, val)
-		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[TypeID(named.Obj())].ConstValues) > 0 {
-			result = "Partial<" + result + ">"
-		}
-		return result
-
-	case *types.Basic:
-		return basicToTS(t)
-
-	case *types.Struct:
-		return m.inlineStruct(t)
-
-	case *types.Interface:
-		return "unknown"
-
-	default:
-		return "unknown"
-	}
-}
-
-// tree returns the type t generates, as convert writes it, and declares the
-// named types it reaches.
-func (m *Mapper) tree(t types.Type) Type {
+// Tree maps t to its public and schema types and collects the declarations it references.
+func (m *Mapper) Tree(t types.Type) Type {
 	switch t := t.(type) {
 	case *types.Named:
 		return m.namedTree(t)
@@ -450,16 +303,16 @@ func (m *Mapper) tree(t types.Type) Type {
 	case *types.TypeParam:
 		return Param{Name: typeScriptIdentifier(t.Obj().Name())}
 	case *types.Pointer:
-		return m.tree(t.Elem())
+		return m.Tree(t.Elem())
 	case *types.Slice:
 		if basic, ok := types.Unalias(t.Elem()).Underlying().(*types.Basic); ok && basic.Kind() == types.Byte {
 			return Prim{Name: "string"}
 		}
-		return Array{Elem: m.tree(t.Elem())}
+		return Array{Elem: m.Tree(t.Elem())}
 	case *types.Array:
-		return Array{Elem: m.tree(t.Elem())}
+		return Array{Elem: m.Tree(t.Elem())}
 	case *types.Map:
-		record := Record{Key: m.tree(t.Key()), Value: m.tree(t.Elem())}
+		record := Record{Key: m.Tree(t.Key()), Value: m.Tree(t.Elem())}
 		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[TypeID(named.Obj())].ConstValues) > 0 {
 			record.Partial = true
 		}
@@ -476,7 +329,8 @@ func (m *Mapper) tree(t types.Type) Type {
 
 // ref returns a reference to the declaration id, written name.
 func (m *Mapper) ref(id, name string, args ...Type) Ref {
-	m.typeToken(id, name)
+	m.names[id] = name
+	m.resolved = nil
 	return Ref{ID: id, Args: args}
 }
 
@@ -484,7 +338,7 @@ func (m *Mapper) namedTree(t *types.Named) Type {
 	obj := t.Obj()
 	name := obj.Name()
 	id := TypeID(obj)
-	if ts := m.convertWellKnownNamed(t, name); ts != "" {
+	if ts := wellKnownTSTypes[id]; ts != "" {
 		return Prim{Name: ts}
 	}
 	if t.TypeArgs().Len() > 0 {
@@ -510,18 +364,16 @@ func (m *Mapper) namedTree(t *types.Named) Type {
 		m.registerAlias(id, name, underlying, m.metas[id], obj)
 		return m.ref(id, name)
 	}
-	// As in convertNamed.
+	// A recursive named pointer has no declaration to refer to.
 	if m.converting.At(t) != nil {
 		return Prim{Name: "unknown"}
 	}
 	m.converting.Set(t, true)
 	defer m.converting.Delete(t)
-	return m.tree(underlying)
+	return m.Tree(underlying)
 }
 
-// aliasTree is the tree of an alias. One the metadata declares is
-// referenced, with what it stands for as its schema type where ConvertZod
-// writes that out.
+// A generic alias has no concrete schema of its own. Validate its right-hand side.
 func (m *Mapper) aliasTree(t *types.Alias) Type {
 	obj := t.Obj()
 	name := obj.Name()
@@ -531,137 +383,31 @@ func (m *Mapper) aliasTree(t *types.Alias) Type {
 	}
 	meta, ok := m.metas[id]
 	if !ok || !meta.IsAlias {
-		return m.tree(t.Rhs())
+		return m.Tree(t.Rhs())
 	}
 	if t.TypeArgs().Len() > 0 {
 		m.aliasTree(t.Origin())
 		var args []Type
 		for arg := range t.TypeArgs().Types() {
-			args = append(args, m.tree(arg))
+			args = append(args, m.Tree(arg))
 		}
 		ref := m.ref(id, name, args...)
-		ref.Zod = m.tree(t.Rhs())
-		if testing.Testing() {
-			if rhs := m.expansions[tokenPrinter.Print(ref)]; rhs != "" {
-				checkTree(name, ref.Zod, rhs, "")
-			}
-		}
+		ref.Zod = m.Tree(t.Rhs())
+		m.expansions = append(m.expansions, ref)
 		return ref
 	}
 	m.registerAlias(id, name, t.Rhs(), meta, obj)
 	ref := m.ref(id, name)
 	switch rhs := types.Unalias(t).(type) {
 	case *types.Pointer, *types.Slice, *types.Array, *types.Map:
-		ref.Zod = m.tree(rhs)
+		ref.Zod = m.Tree(rhs)
 	case *types.Named:
 		// An instance with a schema of its own.
-		if instance, ok := m.tree(rhs).(Ref); ok && instance.Zod != nil {
+		if instance, ok := m.Tree(rhs).(Ref); ok && instance.Zod != nil {
 			ref.Zod = instance
 		}
 	}
 	return ref
-}
-
-func (m *Mapper) convertNamed(t *types.Named) string {
-	obj := t.Obj()
-	name := obj.Name()
-	id := TypeID(obj)
-	if ts := m.convertWellKnownNamed(t, name); ts != "" {
-		return ts
-	}
-	if t.TypeArgs().Len() > 0 {
-		return m.convertNamedInstance(t)
-	}
-	underlying := t.Underlying()
-	if _, ok := underlying.(*types.Struct); ok {
-		return m.convertNamedStruct(t, id, name)
-	}
-	if token := m.convertNamedMeta(t, id, name, underlying); token != "" {
-		return token
-	}
-	switch underlying.(type) {
-	case *types.Map, *types.Slice, *types.Array:
-		m.registerAlias(id, name, underlying, m.metas[id], obj)
-		return m.typeToken(id, name)
-	}
-	// Only a named pointer can reach itself here, through the anonymous struct
-	// it points to. It has no definition to reference, so the recursive
-	// occurrence is left untyped.
-	if m.converting.At(t) != nil {
-		return "unknown"
-	}
-	m.converting.Set(t, true)
-	defer m.converting.Delete(t)
-	return m.convert(underlying)
-}
-
-func (m *Mapper) convertWellKnownNamed(t *types.Named, name string) string {
-	obj := t.Obj()
-	if obj.Pkg() == nil {
-		return ""
-	}
-	fullPath := obj.Pkg().Path() + "." + name
-	if ts := wellKnownTSTypes[fullPath]; ts != "" {
-		return ts
-	}
-	return ""
-}
-
-func (m *Mapper) convertNamedStruct(t *types.Named, id, name string) string {
-
-	m.resolveStructDef(id, name, t)
-	return m.typeToken(id, name)
-}
-
-func (m *Mapper) convertNamedMeta(t *types.Named, id, name string, underlying types.Type) string {
-	meta, ok := m.metas[id]
-	if !ok {
-		return ""
-	}
-	if len(meta.ConstValues) > 0 {
-		m.registerUnion(id, name, meta, t.Obj())
-		return m.typeToken(id, name)
-	}
-	if meta.IsAlias {
-		m.registerAlias(id, name, underlying, meta, t.Obj())
-		return m.typeToken(id, name)
-	}
-	return ""
-}
-
-func (m *Mapper) convertAlias(t *types.Alias) string {
-	obj := t.Obj()
-	name := obj.Name()
-	id := TypeID(obj)
-	if ts := wellKnownTSTypes[id]; ts != "" {
-		return ts
-	}
-	if meta, ok := m.metas[id]; ok && meta.IsAlias {
-		if t.TypeArgs().Len() > 0 {
-			m.convertAlias(t.Origin())
-			var args []string
-			for arg := range t.TypeArgs().Types() {
-				args = append(args, m.convert(arg))
-			}
-			instance := m.typeToken(id, name) + "<" + strings.Join(args, ", ") + ">"
-			if _, ok := m.expansions[instance]; !ok {
-				m.expansions[instance] = "" // Registered before a recursive right-hand side returns here.
-				m.expansions[instance] = m.convert(t.Rhs())
-			}
-			return instance
-		}
-		m.registerAlias(id, name, t.Rhs(), meta, obj)
-		return m.typeToken(id, name)
-	}
-	return m.convert(t.Rhs())
-}
-
-func (m *Mapper) convertSlice(t *types.Slice) string {
-	// []byte marshals as base64 string in JSON.
-	if basic, ok := types.Unalias(t.Elem()).Underlying().(*types.Basic); ok && basic.Kind() == types.Byte {
-		return "string"
-	}
-	return m.convert(t.Elem()) + "[]"
 }
 
 func basicToTS(t *types.Basic) string {
@@ -705,7 +451,7 @@ func (m *Mapper) resolveStructDef(id, name string, named *types.Named) {
 		Comment:    meta.Comment,
 		TypeParams: params,
 	}
-	def.Refinements = m.collectSchemaFields(st, &def.Fields, &def.Extends, &def.ZodExtends, &def.ExtendsAt, &def.Bases, meta.FieldComments)
+	def.Refinements = m.collectSchemaFields(st, &def.Fields, &def.Bases, &def.ExtendsAt, meta.FieldComments)
 	def.Bounds = typeParamBounds(named.TypeParams(), st)
 	def.TypeParamBounds = printBounds(def.Bounds)
 	m.defs[id] = def
@@ -743,11 +489,10 @@ func (m *Mapper) registerAlias(id, name string, underlying types.Type, meta Type
 	// recursive occurrence stops at its name, as it does in reflection.
 	m.describing.Set(obj.Type(), true)
 	params, bounds := declarationTypeParams(obj, underlying)
-	aliasOf, alias := m.convert(underlying), m.tree(underlying)
-	checkTree(id, alias, aliasOf, "")
+	alias := m.Tree(underlying)
 	m.defs[id] = TypeDef{ID: id, PkgPath: pkgPath(obj), PkgName: pkgName(obj), Name: name, Kind: TypeDefAlias, Alias: alias,
-		Comment:         meta.Comment,
-		AliasOf:         aliasOf,
+		Comment: meta.Comment,
+
 		Underlying:      m.typeField(underlying),
 		TypeParams:      params,
 		TypeParamBounds: printBounds(bounds), Bounds: bounds,
@@ -787,12 +532,11 @@ func pkgName(obj types.Object) string {
 	return ""
 }
 
-func (m *Mapper) collectFields(st *types.Struct, fields *[]Field, extends *[]string, fieldComments map[int]string) []Refinement {
-	return m.collectSchemaFields(st, fields, extends, nil, nil, nil, fieldComments)
+func (m *Mapper) collectFields(st *types.Struct, fields *[]Field, extends *[]Extend, comments map[int]string) []Refinement {
+	return m.collectSchemaFields(st, fields, extends, nil, comments)
 }
 
-func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends, zodExtends *[]string, extendsAt *[]int, trees *[]Extend, fieldComments map[int]string) []Refinement {
-	var schemaBases []string
+func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends *[]Extend, extendsAt *[]int, fieldComments map[int]string) []Refinement {
 	adapter := FieldAdapter[types.Type]{
 		Fields: func(t types.Type) []EmbeddedField[types.Type] {
 			st := t.Underlying().(*types.Struct)
@@ -812,13 +556,7 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends,
 			_, ok := t.Underlying().(*types.Struct)
 			return t, ok, pointer
 		},
-		TypeName: func(t types.Type) string {
-			if zodExtends != nil {
-				schemaBases = append(schemaBases, m.ConvertZod(t))
-				*trees = append(*trees, Extend{Base: m.tree(t)})
-			}
-			return m.convert(t)
-		},
+		Base: m.Tree,
 		Lookup: func(t types.Type, name string) ([]int, bool) {
 			obj, indexes, _ := types.LookupFieldOrMethod(t, false, structPackage(t), name)
 			f, ok := obj.(*types.Var)
@@ -838,24 +576,11 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends,
 	}
 	mapped, bases, positions, refs := CollectJSONFields(types.Type(st), adapter, extends != nil)
 	*fields = mapped
-	if trees != nil {
-		*trees = (*trees)[:len(bases)]
-	}
 	if extends != nil {
 		*extends = bases
 	}
 	if extendsAt != nil {
 		*extendsAt = positions
-	}
-	if zodExtends != nil && len(bases) > 0 {
-		*zodExtends = schemaBases
-		for i, base := range bases {
-			if strings.HasPrefix(base, "Partial<") {
-				(*zodExtends)[i] = "Partial<" + (*zodExtends)[i] + ">"
-				(*trees)[i].Partial = true
-			}
-			checkTree("base", (*trees)[i], base, (*zodExtends)[i])
-		}
 	}
 	return refs
 }
@@ -863,10 +588,9 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends,
 func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty bool, tstag TSTypeTag, hasTSTag bool, fieldComments map[int]string, index int) Field {
 	descriptor := m.describeType(field.Type())
 	f := Field{
-		GoName: field.Name(),
-		Name:   jsonName,
-		Type:   m.convert(field.Type()), Tree: m.tree(field.Type()),
-		ZodType:       descriptor.Type,
+		GoName:        field.Name(),
+		Name:          jsonName,
+		Tree:          descriptor.Tree,
 		GoKind:        descriptor.GoKind,
 		ValidatorKind: descriptor.ValidatorKind,
 		IsPointer:     isPointer(field.Type()),
@@ -879,15 +603,15 @@ func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty 
 	f.EnumValues = descriptor.EnumValues
 	f.JSONString = JSONStringOption(tag, f.GoKind)
 	if f.JSONString {
-		f.Type, f.ZodType = "string", "string"
+
 		f.Tree = Prim{Name: "string"}
 	}
 	ApplyValidation(&f, tag, m.validation)
 	applyTSTypeTag(&f, tstag, hasTSTag)
 	f.Comment = fieldComment(tag, fieldComments, index)
 	f.ZodOmit = ParseZodOmitTag(tag)
-	checkTree(jsonName, f.Tree, f.Type, "")
-	checkTree(jsonName, Validated(f.Tree), "", f.ZodType)
+	f.Type = Print(f.Tree)
+	f.ZodType = PrintZod(f.Tree)
 	return f
 }
 
@@ -897,11 +621,8 @@ func applyTSTypeTag(f *Field, tstag TSTypeTag, ok bool) {
 	}
 	if tstag.Type != "" {
 		f.TypeOverride = true
-		if f.ZodType == "" {
-			f.ZodType = f.Type
-		}
 		f.Tree = Opaque{Source: tstag.Type, Actual: f.Tree}
-		f.Type = tstag.Type
+
 	}
 	f.Readonly = tstag.Readonly
 	if tstag.Required {
@@ -936,14 +657,6 @@ func QuotePropName(name string) string {
 		}
 	}
 	return name
-}
-
-func (m *Mapper) inlineStruct(st *types.Struct) string {
-	var fields []Field
-	// An inline object type has no extends clause, so inherited fields are
-	// flattened.
-	m.collectFields(st, &fields, nil, nil)
-	return InlineObjectType(fields)
 }
 
 // ParseJSONTag returns the key encoding/json uses for a field with the struct

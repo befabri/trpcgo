@@ -60,52 +60,34 @@ func Prepare(result *analysis.Result, metas map[string]typemap.TypeMeta, validat
 	for _, p := range result.Procedures {
 		var input, output typemap.Type
 		input = typemap.Prim{Name: "void"}
-		inputTS, inputZod := "void", "void"
 		if p.InputType != nil {
 			input = mapper.Tree(p.InputType)
-			inputTS = mapper.Convert(p.InputType)
-			inputZod = mapper.ConvertZod(p.InputType)
 		}
-		var outputTS, outputZod string
 		if p.Type == "subscription" {
 			output = mapper.SubscriptionOutputTree(p.OutputType)
-			outputTS = mapper.ConvertSubscriptionOutput(p.OutputType)
-			outputZod = mapper.ConvertSubscriptionOutputZod(p.OutputType)
 		} else {
 			output = mapper.Tree(p.OutputType)
-			outputTS = mapper.Convert(p.OutputType)
-			outputZod = mapper.ConvertZod(p.OutputType)
 		}
-		if outputZod == outputTS {
-			outputZod = ""
-		}
-
-		procs = append(procs, ProcEntry{
-			Path:     p.Path,
-			ProcType: p.Type,
-			Input:    input, Output: output, InputTS: inputTS,
-			InputZod:  inputZod,
-			OutputTS:  outputTS,
-			OutputZod: outputZod,
-		})
+		procs = append(procs, ProcEntry{Path: p.Path, ProcType: p.Type, Input: input, Output: output})
 	}
 
 	// Exported types convert after the procedures, so the definitions a
 	// procedure reaches keep their order and names.
-	exported := make([]string, len(result.ExportedTypes))
+	exported := make([]typemap.Type, len(result.ExportedTypes))
 	for i, root := range result.ExportedTypes {
-		exported[i] = mapper.Convert(root.Type)
+		exported[i] = mapper.Tree(root.Type)
 	}
 
-	// Display names depend on every converted name, so Resolve runs after the
-	// last Convert.
+	// Name collisions are known only after visiting all exported types.
 	for i := range procs {
-		procs[i].InputTS = mapper.Resolve(procs[i].InputTS)
-		procs[i].InputZod = mapper.Resolve(procs[i].InputZod)
-		procs[i].OutputTS = mapper.Resolve(procs[i].OutputTS)
-		procs[i].OutputZod = mapper.Resolve(procs[i].OutputZod)
+		p := &procs[i]
+		p.Input, p.Output = mapper.Resolve(p.Input), mapper.Resolve(p.Output)
+		p.InputTS, p.InputZod = typemap.Print(p.Input), typemap.PrintZod(p.Input)
+		p.OutputTS, p.OutputZod = typemap.Print(p.Output), typemap.PrintZod(p.Output)
+		if p.OutputZod == p.OutputTS {
+			p.OutputZod = ""
+		}
 	}
-
 	gen := &GenerateResult{Procs: procs, Defs: mapper.Defs()}
 	declared := make(map[string]typemap.TypeDef, len(gen.Defs))
 	for _, def := range gen.Defs {
@@ -114,7 +96,7 @@ func Prepare(result *analysis.Result, metas map[string]typemap.TypeMeta, validat
 	// Roots are kept by declaration: two packages may export the same name,
 	// and each gets the name the TypeScript output disambiguated it to.
 	for i, root := range result.ExportedTypes {
-		def, ok := declared[mapper.Resolve(exported[i])]
+		def, ok := declared[typemap.Print(mapper.Resolve(exported[i]))]
 		switch {
 		case !ok:
 			gen.Skipped = append(gen.Skipped, SkippedType{Name: root.Name, Reason: "no TypeScript declaration"})

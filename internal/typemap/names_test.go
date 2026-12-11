@@ -98,7 +98,7 @@ func TestMapperRenamesReservedTypeNames(t *testing.T) {
 		types.NewField(token.NoPos, pkg, "Err", errType, false),
 	}, []string{`json:"err"`}))
 	m := NewMapper(nil)
-	if got := m.Resolve(m.Convert(envelope)); got != "Envelope" {
+	if got := Print(m.Resolve(m.Tree(envelope))); got != "Envelope" {
 		t.Fatalf("Envelope converted to %q", got)
 	}
 	var names []string

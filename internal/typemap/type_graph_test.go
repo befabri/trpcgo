@@ -29,7 +29,7 @@ func TestRecursiveNamedContainersRetainIdentity(t *testing.T) {
 	pkg := graphTypes(t, "type Tree map[string]Tree\ntype List []List\ntype Nodes map[string]Edges\ntype Edges []Nodes")
 	mapper := NewMapper(nil)
 	for _, name := range []string{"Tree", "List", "Nodes", "Edges"} {
-		if got := mapper.Resolve(mapper.Convert(pkg.Scope().Lookup(name).Type())); got != name {
+		if got := Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup(name).Type()))); got != name {
 			t.Fatalf("%s mapped to %s", name, got)
 		}
 	}
@@ -48,7 +48,7 @@ func TestRecursiveNamedContainersRetainIdentity(t *testing.T) {
 func TestConcreteGenericMetadataPreservesKindsAndDeclarations(t *testing.T) {
 	pkg := graphTypes(t, "type Box[T any] struct { Value T; Next *Box[T] }; type Values[T any] []T; type Input struct { Text Box[string]; Number Box[int8]; Values Values[int8] }")
 	mapper := NewMapper(nil)
-	mapper.Convert(pkg.Scope().Lookup("Input").Type())
+	mapper.Tree(pkg.Scope().Lookup("Input").Type())
 	defs := mapper.Defs()
 	var boxes, values int
 	for _, def := range defs {
@@ -85,7 +85,7 @@ func TestConcreteGenericMetadataPreservesKindsAndDeclarations(t *testing.T) {
 func TestAnonymousFieldMetadataAndTokenResolution(t *testing.T) {
 	pkg := graphTypes(t, "type Node struct { Inline struct { Count int8 `json:\"count\" validate:\"min=1\"`; Secret string `json:\"secret\" zod_omit:\"true\"`; Next *Node }; Items []struct { Count int8 `validate:\"min=1\"` } }")
 	mapper := NewMapper(nil)
-	mapper.Convert(pkg.Scope().Lookup("Node").Type())
+	mapper.Tree(pkg.Scope().Lookup("Node").Type())
 	first := mapper.Defs()[0]
 	inline := first.Fields[0].Inline
 	if inline == nil || inline.Fields[0].GoKind != "int8" || len(inline.Fields[0].Validate) != 1 || !inline.Fields[1].ZodOmit || inline.Fields[2].Type != "Node" {
@@ -103,7 +103,7 @@ func TestAnonymousFieldMetadataAndTokenResolution(t *testing.T) {
 func TestEnumMapKeysAreSparse(t *testing.T) {
 	pkg := graphTypes(t, "type State string; type Input struct { State State; States map[State]int8 }")
 	mapper := NewMapper(map[string]TypeMeta{"example.com/graph.State": {ConstValues: []string{`"ready"`, `"done"`}}})
-	mapper.Convert(pkg.Scope().Lookup("Input").Type())
+	mapper.Tree(pkg.Scope().Lookup("Input").Type())
 	for _, def := range mapper.Defs() {
 		if def.Name != "Input" {
 			continue
@@ -117,7 +117,7 @@ func TestEnumMapKeysAreSparse(t *testing.T) {
 func TestPointerAliasesAndNamedBytesPreserveWireKinds(t *testing.T) {
 	pkg := graphTypes(t, "type P = *int8; type Byte uint8; type Phantom[T any] int8; type Input struct { Pointer P; Bytes []Byte; Number Phantom[string] }")
 	mapper := NewMapper(nil)
-	mapper.Convert(pkg.Scope().Lookup("Input").Type())
+	mapper.Tree(pkg.Scope().Lookup("Input").Type())
 	var input TypeDef
 	for _, def := range mapper.Defs() {
 		if def.Name == "Input" {
@@ -141,7 +141,7 @@ func TestPointerAliasesAndNamedBytesPreserveWireKinds(t *testing.T) {
 func TestGenericAliasUsesConcreteSchemaType(t *testing.T) {
 	pkg := graphTypes(t, "type Numeric[T any] = int8; type Input struct { Number Numeric[string] }")
 	mapper := NewMapper(map[string]TypeMeta{"example.com/graph.Numeric": {IsAlias: true}})
-	mapper.Convert(pkg.Scope().Lookup("Input").Type())
+	mapper.Tree(pkg.Scope().Lookup("Input").Type())
 	for _, def := range mapper.Defs() {
 		switch def.Name {
 		case "Input":
@@ -172,7 +172,7 @@ func TestRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mapper := NewMapper(nil)
-			mapper.Convert(graphTypes(t, tc.source).Scope().Lookup(tc.root).Type())
+			mapper.Tree(graphTypes(t, tc.source).Scope().Lookup(tc.root).Type())
 			var def TypeDef
 			for _, candidate := range mapper.Defs() {
 				if candidate.Name != tc.def {
@@ -199,7 +199,7 @@ func TestRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 func TestRecursiveNamedPointerIsUntyped(t *testing.T) {
 	pkg := graphTypes(t, "type Link *struct { Next Link `json:\"next\"` }; type Input struct { Link Link `json:\"link\"` }")
 	mapper := NewMapper(nil)
-	mapper.Convert(pkg.Scope().Lookup("Input").Type())
+	mapper.Tree(pkg.Scope().Lookup("Input").Type())
 	defs := mapper.Defs()
 	if len(defs) != 1 || len(defs[0].Fields) != 1 || defs[0].Fields[0].Type != "{ next?: unknown }" {
 		t.Fatalf("recursive named pointer = %#v", defs)
@@ -281,7 +281,7 @@ type Input struct {
 }
 `)
 	mapper := NewMapper(nil)
-	mapper.Convert(pkg.Scope().Lookup("Input").Type())
+	mapper.Tree(pkg.Scope().Lookup("Input").Type())
 	want := map[string][]string{"Dict": {"string", ""}, "Box": {"string | number"}}
 	for _, def := range mapper.Defs() {
 		if len(def.TypeParams) == 0 {
@@ -333,7 +333,7 @@ type Input struct {
 		{"ID<Queued>", "ID"},
 	} {
 		field := input.Field(i).Type()
-		if ts, zod := mapper.Resolve(mapper.Convert(field)), mapper.Resolve(mapper.ConvertZod(field)); ts != want.ts || zod != want.zod {
+		if ts, zod := Print(mapper.Resolve(mapper.Tree(field))), PrintZod(mapper.Resolve(mapper.Tree(field))); ts != want.ts || zod != want.zod {
 			t.Errorf("%s converts to %q and %q for Zod, want %q and %q", input.Field(i).Name(), ts, zod, want.ts, want.zod)
 		}
 	}

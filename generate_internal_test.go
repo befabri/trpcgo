@@ -44,7 +44,7 @@ func TestReflectGoKindAndTypeScriptMapping(t *testing.T) {
 			if got := reflectGoKind(tt.typ); got != tt.kind {
 				t.Errorf("reflectGoKind(%v) = %q, want %q", tt.typ, got, tt.kind)
 			}
-			if got := goTypeToTS(tt.typ, newReflectDefs(nil)); got != tt.ts {
+			if got := typemap.Print(newReflectDefs(nil).tree(tt.typ)); got != tt.ts {
 				t.Errorf("goTypeToTS(%v) = %q, want %q", tt.typ, got, tt.ts)
 			}
 		})
@@ -69,7 +69,7 @@ func TestReflectedJSONFieldDominance(t *testing.T) {
 			}
 			for _, field := range fields {
 				v, ok := encoded[field.Name]
-				if !ok || goTypeToTS(reflect.TypeOf(v), newReflectDefs(nil)) != field.Type {
+				if !ok || typemap.Print(newReflectDefs(nil).tree(reflect.TypeOf(v))) != field.Type {
 					t.Errorf("field=%+v disagrees with JSON=%s", field, data)
 				}
 			}
@@ -115,7 +115,7 @@ func TestReflectRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defs := newReflectDefs(nil)
-			goTypeToTS(tc.typ, defs)
+			defs.tree(tc.typ)
 			key := tc.typ.PkgPath() + "." + tc.typ.Name()
 			def := defs.byKey[key]
 			if def == nil || def.underlying == nil {
@@ -123,7 +123,7 @@ func TestReflectRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 			}
 			display := resolveDisplayNames(defs)
 			alias := strings.Replace(tc.alias, "%s", display[key], 1)
-			if got := typemap.ResolveTokens(def.aliasOf, display); got != alias {
+			if got := typemap.Print(typemap.ResolveType(def.alias, display)); got != alias {
 				t.Fatalf("alias = %q, want %q", got, alias)
 			}
 			if field := reflectInlineField(t, def.underlying.Element, tc.field); field.Element != nil || field.Inline != nil {
@@ -132,7 +132,7 @@ func TestReflectRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 		})
 	}
 	t.Run("named pointer", func(t *testing.T) {
-		if got := goTypeToTS(reflect.TypeFor[recursiveLink](), newReflectDefs(nil)); !strings.Contains(got, "next") || !strings.HasSuffix(got, ": unknown }") {
+		if got := typemap.Print(newReflectDefs(nil).tree(reflect.TypeFor[recursiveLink]())); !strings.Contains(got, "next") || !strings.HasSuffix(got, ": unknown }") {
 			t.Fatalf("recursive named pointer = %q, want its recursive field untyped", got)
 		}
 	})
@@ -300,7 +300,7 @@ func testValidatorKindGeneration(t *testing.T, rt reflect.Type, st types.Type, t
 		m := typemap.NewMapper(nil)
 		m.SetValidation(program)
 		input := types.NewNamed(types.NewTypeName(token.NoPos, types.NewPackage("fixture", "fixture"), "Input", nil), types.NewStruct([]*types.Var{types.NewField(token.NoPos, nil, "Value", st, false)}, []string{structTag}), nil)
-		m.Convert(input)
+		m.Tree(input)
 		for _, defs := range [][]typemap.TypeDef{reflected, m.Defs()} {
 			for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
 				var out bytes.Buffer
