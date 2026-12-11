@@ -63,18 +63,17 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, sty
 	if opts.Validation != nil {
 		config = opts.Validation.Config
 	}
-	var err error
-	procs, defs, err = specializeZodDefinitions(procs, defs, opts.Roots)
-	if err != nil {
-		return err
-	}
+	defs = schemaDefinitions(defs)
 	if err := uniqueDefinitionNames(defs); err != nil {
 		return err
 	}
 	roots := make(map[string]bool)
 	for _, p := range procs {
-		if p.InputTS != "void" {
-			roots[stripGenericArgs(p.InputTS)] = true
+		if ref, ok := typemap.Schema(p.Input).(typemap.Ref); ok {
+			if len(ref.Args) > 0 {
+				return fmt.Errorf("zod validation procedure %q input: generic type %s requires concrete Go type metadata", p.Path, typemap.Print(ref))
+			}
+			roots[ref.DisplayName()] = true
 		}
 	}
 	for _, name := range opts.Roots {
@@ -399,7 +398,7 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 		zodType := e.fieldToZod(f)
 		// Dependency discovery reads the same concrete metadata; an anonymous
 		// generic body can reference a specialization absent from the public TS type.
-		for _, ref := range extractTypeRefs(zodShapeFieldType(f)) {
+		for _, ref := range schemaRefs(f.Tree) {
 			if cycles[def.Name][ref] {
 				// z.lazy needs an explicit type annotation or TypeScript cannot
 				// infer a schema that refers to itself.

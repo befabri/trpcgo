@@ -9,7 +9,8 @@ import (
 type Printer struct {
 	// Name returns the name a reference is written with. A nil Name writes
 	// the reference's ID.
-	Name func(Ref) string
+	Name     func(Ref) string
+	Override func(string) string // Rename free references in a tstype tag.
 	// Zod writes a reference as the type its schema validates. A tstype tag
 	// is still written as it stands.
 	Zod bool
@@ -67,6 +68,9 @@ func (p Printer) Print(t Type) string {
 	case Union:
 		return p.list(t.Members, " | ")
 	case Opaque:
+		if p.Override != nil {
+			return p.Override(t.Source)
+		}
 		return t.Source
 	case Extend:
 		base := p.Print(t.Base)

@@ -12,172 +12,17 @@ import (
 	"github.com/befabri/trpcgo/zodconfig"
 )
 
-// specializeZodDefinitions adds the concrete definition of each generic
-// instantiation to defs, from the mapper's Go type metadata, and points procs
-// and defs at it. The generic declarations WriteAppRouter uses are left
-// unchanged. roots names the definitions that get a schema without being a
-// procedure input.
-func specializeZodDefinitions(procs []ProcEntry, defs []typemap.TypeDef, roots []string) ([]ProcEntry, []typemap.TypeDef, error) {
-	instances := make(map[string]string)
-	ambiguous := make(map[string]bool)
-	expanded := slices.Clone(defs)
-	for _, d := range defs {
-		for _, instance := range d.Specializations {
-			// Different Go types can erase to the same TypeScript expression.
-			// Only a unique expression is safe for callers lacking concrete metadata.
-			if prior, exists := instances[instance.InstanceOf]; exists && prior != instance.Name {
-				delete(instances, instance.InstanceOf)
-				ambiguous[instance.InstanceOf] = true
-			} else if !ambiguous[instance.InstanceOf] {
-				instances[instance.InstanceOf] = instance.Name
-			}
-			// A tstype tag is copied from the generic declaration and may
-			// still name its type parameters.
-			instance.TypeParams = d.TypeParams
-			expanded = append(expanded, instance)
-		}
-	}
-	if len(expanded) == len(defs) {
-		procs = slices.Clone(procs)
-		for i := range procs {
-			if procs[i].InputZod != "" {
-				procs[i].InputTS = procs[i].InputZod
-			}
-		}
-		return procs, defs, nil
-	}
-	rewrite := func(ts string) string { return mapTypeExpressions(ts, instances) }
-	var element func(*typemap.ElementType) *typemap.ElementType
-	var field func(typemap.Field) typemap.Field
-	var definition func(typemap.TypeDef) typemap.TypeDef
-	element = func(e *typemap.ElementType) *typemap.ElementType {
-		if e == nil {
-			return nil
-		}
-		d := *e
-		if d.Inline != nil {
-			inner := definition(*d.Inline)
-			d.Inline = &inner
-		}
-		d.Key, d.Element = element(d.Key), element(d.Element)
-		d.Type = rewrite(zodShapeType(d.Type, d.Inline, d.Element, d.Key))
-		return &d
-	}
-	field = func(f typemap.Field) typemap.Field {
-		if f.Inline != nil {
-			d := definition(*f.Inline)
-			f.Inline = &d
-		}
-		f.Key, f.Element = element(f.Key), element(f.Element)
-		// An anonymous object's public type may contain Box<number> even
-		// though its fields retain the distinct Box[int8] and Box[int16] IDs.
-		// Rebuild from those children before applying the compatibility fallback.
-		f.ZodType = rewrite(zodShapeFieldType(f))
-		return f
-	}
-	definition = func(d typemap.TypeDef) typemap.TypeDef {
-		d.Fields = slices.Clone(d.Fields)
-		for i := range d.Fields {
-			d.Fields[i] = field(d.Fields[i])
-		}
-		if len(d.ZodExtends) > 0 {
-			d.Extends = d.ZodExtends
-		}
-		d.Extends = slices.Clone(d.Extends)
-		for i := range d.Extends {
-			d.Extends[i] = rewrite(d.Extends[i])
-		}
-		d.AliasOf = rewrite(d.AliasOf)
-		if d.Underlying != nil {
-			f := field(*d.Underlying)
-			d.Underlying = &f
-		}
-		return d
-	}
-	for i := range expanded {
-		expanded[i] = definition(expanded[i])
-	}
-	procs = slices.Clone(procs)
-	for i := range procs {
-		if procs[i].InputZod != "" {
-			procs[i].InputTS = procs[i].InputZod
-		} else {
-			procs[i].InputTS = rewrite(procs[i].InputTS)
-		}
-	}
-	if err := validateZodSpecializationIdentity(procs, expanded, roots, ambiguous); err != nil {
-		return nil, nil, err
-	}
-	return procs, expanded, nil
-}
-
-// validateZodSpecializationIdentity rejects an ambiguous generic expression
-// that an input or root schema reaches; one only an output reaches does not
-// block generation.
-func validateZodSpecializationIdentity(procs []ProcEntry, defs []typemap.TypeDef, rootNames []string, ambiguous map[string]bool) error {
-	if len(ambiguous) == 0 {
-		return nil
-	}
-	check := func(ts, path string) error {
-		var conflict string
-		rewriteTypeExpressions(ts, func(expression string) (string, bool) {
-			if ambiguous[expression] {
-				if conflict == "" {
-					conflict = expression
-				}
-				return expression, true
-			}
-			return "", false
-		})
-		if conflict != "" {
-			return fmt.Errorf("zod validation %s: generic type %s matches multiple Go instantiations; concrete Go type metadata is required", path, conflict)
-		}
-		return nil
-	}
-	roots := make(map[string]bool)
-	for _, proc := range procs {
-		if err := check(proc.InputTS, fmt.Sprintf("procedure %q input", proc.Path)); err != nil {
-			return err
-		}
-		if proc.InputTS != "void" {
-			roots[stripGenericArgs(proc.InputTS)] = true
-		}
-	}
-	for _, name := range rootNames {
-		roots[name] = true
-	}
-	defsByName := make(map[string]typemap.TypeDef, len(defs))
+// Concrete references already identify their schemas. Keep the parameters
+// of the originating declaration in scope for references in tstype tags.
+func schemaDefinitions(defs []typemap.TypeDef) []typemap.TypeDef {
+	out := slices.Clone(defs)
 	for _, def := range defs {
-		defsByName[def.Name] = def
-	}
-	reachable := transitiveReachable(roots, defsByName)
-	for _, def := range defs {
-		if !reachable[def.Name] {
-			continue
-		}
-		for _, field := range def.Fields {
-			if !field.ZodOmit {
-				if err := check(zodShapeFieldType(field), def.Name+"."+field.Name); err != nil {
-					return err
-				}
-			}
-		}
-		if def.Kind == typemap.TypeDefAlias {
-			ts := def.AliasOf
-			if def.Underlying != nil {
-				ts = zodShapeFieldType(*def.Underlying)
-			}
-			if err := check(ts, def.Name); err != nil {
-				return err
-			}
-		}
-		for _, base := range def.Extends {
-			if err := check(base, def.Name+" base"); err != nil {
-				return err
-			}
+		for _, instance := range def.Specializations {
+			instance.TypeParams = def.TypeParams
+			out = append(out, instance)
 		}
 	}
-	return nil
+	return out
 }
 
 // expandZodInheritance flattens each definition's Extends into its own fields
@@ -206,20 +51,17 @@ func expandZodInheritance(defs map[string]typemap.TypeDef, reachable map[string]
 		}
 		var bases []inherited
 		var refs []typemap.Refinement
-		for i, ext := range def.Extends {
-			baseName, partial := strings.CutPrefix(ext, "Partial<")
-			if partial {
-				baseName = strings.TrimSuffix(baseName, ">")
-			}
-			if base, ok := defs[stripGenericArgs(baseName)]; !ok || base.Kind != typemap.TypeDefInterface {
+		for i, ext := range def.Bases {
+			baseName, partial := schemaName(ext.Base), ext.Partial
+			if base, ok := defs[baseName]; !ok || base.Kind != typemap.TypeDefInterface {
 				// A base mapped to a scalar such as time.Time has no object
 				// shape, so the type degrades to unknown.
-				def.Kind, def.AliasOf = typemap.TypeDefAlias, "unknown"
-				def.Fields, def.Refinements, def.Extends = nil, nil, nil
+				def.Kind, def.AliasOf, def.Alias = typemap.TypeDefAlias, "unknown", typemap.Prim{Name: "unknown"}
+				def.Fields, def.Refinements, def.Bases = nil, nil, nil
 				expanded[name] = def
 				return def, nil
 			}
-			base, err := expand(stripGenericArgs(baseName))
+			base, err := expand(baseName)
 			if err != nil {
 				return typemap.TypeDef{}, err
 			}
@@ -266,7 +108,7 @@ func expandZodInheritance(defs map[string]typemap.TypeDef, reachable map[string]
 		}
 		def.Fields = append(fields, def.Fields[next:]...)
 		def.Refinements = append(refs, def.Refinements...)
-		def.Extends = nil
+		def.Bases = nil
 		expanded[name] = def
 		return def, nil
 	}

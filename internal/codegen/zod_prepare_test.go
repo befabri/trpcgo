@@ -23,33 +23,12 @@ func numericGenericDefinitions() []typemap.TypeDef {
 	}}
 }
 
-func TestZodAmbiguousGenericIdentityRequiresMetadata(t *testing.T) {
-	cases := []struct {
-		name, input, path string
-		definition        typemap.TypeDef
-	}{
-		{name: "procedure", input: "Box<number>", path: `procedure "create" input`},
-		{name: "field", input: "Input", path: "Input.box", definition: typemap.TypeDef{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "box", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}, Type: "Box<number>"}}}},
-		{name: "alias", input: "Input", path: "Input", definition: typemap.TypeDef{Name: "Input", Kind: typemap.TypeDefAlias, Alias: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}, AliasOf: "Box<number>"}},
-		{name: "inheritance", input: "Input", path: "Input base", definition: typemap.TypeDef{Name: "Input", Kind: typemap.TypeDefInterface, Bases: []typemap.Extend{{Base: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}}}, Extends: []string{"Box<number>"}}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
-				defs := numericGenericDefinitions()
-				if tc.definition.Name != "" {
-					defs = append(defs, tc.definition)
-				}
-				var output bytes.Buffer
-				err := WriteZodSchemas(&output, []ProcEntry{{Path: "create", InputTS: tc.input}}, defs, style, ZodOptions{})
-				if err == nil || !strings.Contains(err.Error(), tc.path) || !strings.Contains(err.Error(), "Box<number> matches multiple Go instantiations") {
-					t.Fatalf("expected a field-specific ambiguity error, got %v", err)
-				}
-				if output.Len() != 0 {
-					t.Fatalf("ambiguous generation wrote a partial module: %s", output.String())
-				}
-			}
-		})
+func TestZodRejectsUnresolvedProcedure(t *testing.T) {
+	var out bytes.Buffer
+	input := typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}
+	err := WriteZodSchemas(&out, []ProcEntry{{Path: "create", Input: input}}, numericGenericDefinitions(), typemap.ZodStandard, ZodOptions{})
+	if err == nil || !strings.Contains(err.Error(), `procedure "create" input`) || out.Len() != 0 {
+		t.Fatalf("missing concrete type: %v, %s", err, out.String())
 	}
 }
 
@@ -59,12 +38,13 @@ func TestZodSpecializationUsesConcreteNestedMetadata(t *testing.T) {
 		Fields: []typemap.Field{{Name: "details", Tree: typemap.Object{Fields: []typemap.Field{{Name: "narrow", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}}, {Name: "wide", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}}}}, Type: "{ narrow: Box<number>; wide: Box<number> }", Inline: &typemap.TypeDef{
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "narrow", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}, Type: "Box<number>", ZodType: "BoxInt8"},
-				{Name: "wide", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}, Type: "Box<number>", ZodType: "BoxInt16"},
+				{Name: "narrow", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}, Zod: typemap.Ref{ID: "BoxInt8"}}, Type: "Box<number>", ZodType: "BoxInt8"},
+				{Name: "wide", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}, Zod: typemap.Ref{ID: "BoxInt16"}}, Type: "Box<number>", ZodType: "BoxInt16"},
 			},
 		}}},
 	})
-	procs := []ProcEntry{{Path: "input", Input: typemap.Ref{ID: "Input"}, InputTS: "Input"}, {Path: "narrow", Input: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}, InputTS: "Box<number>", InputZod: "BoxInt8"}, {Path: "wide", Input: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}, InputTS: "Box<number>", InputZod: "BoxInt16"}}
+	defs[1].Fields[0].Tree = typemap.Object{Fields: defs[1].Fields[0].Inline.Fields}
+	procs := []ProcEntry{{Path: "input", Input: typemap.Ref{ID: "Input"}, InputTS: "Input"}, {Path: "narrow", Input: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}, Zod: typemap.Ref{ID: "BoxInt8"}}, InputTS: "Box<number>", InputZod: "BoxInt8"}, {Path: "wide", Input: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}, Zod: typemap.Ref{ID: "BoxInt16"}}, InputTS: "Box<number>", InputZod: "BoxInt16"}}
 	for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
 		var output bytes.Buffer
 		if err := WriteZodSchemas(&output, procs, defs, style, ZodOptions{}); err != nil {
@@ -92,18 +72,6 @@ func TestZodAmbiguousOutputTypesDoNotBlockInputs(t *testing.T) {
 	}
 	if strings.Contains(output.String(), "BoxInt8Schema") || strings.Contains(output.String(), "BoxInt16Schema") || !strings.Contains(output.String(), "InputSchema") {
 		t.Fatalf("unexpected schema reachability: %s", output.String())
-	}
-}
-
-func TestZodUniqueGenericIdentityCompatibilityFallback(t *testing.T) {
-	defs := numericGenericDefinitions()
-	defs[0].Specializations = defs[0].Specializations[:1]
-	var output bytes.Buffer
-	if err := WriteZodSchemas(&output, []ProcEntry{{Path: "create", Input: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}, InputTS: "Box<number>"}}, defs, typemap.ZodStandard, ZodOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(output.String(), "export const BoxInt8Schema") || strings.Contains(output.String(), "export const BoxSchema") {
-		t.Fatalf("unique legacy expression did not resolve: %s", output.String())
 	}
 }
 
