@@ -308,10 +308,20 @@ func (m *Mapper) namedTree(t *types.Named) Type {
 	if ts := wellKnownTSTypes[id]; ts != "" {
 		return Prim{Name: ts}
 	}
+	underlying := t.Underlying()
+	if ptr, ok := underlying.(*types.Pointer); ok {
+		// A defined pointer has no declaration to reference. Expand the
+		// instantiated target once, stopping at a recursive occurrence.
+		if m.converting.At(t) != nil {
+			return Prim{Name: "unknown"}
+		}
+		m.converting.Set(t, true)
+		defer m.converting.Delete(t)
+		return m.shape(ptr.Elem())
+	}
 	if t.TypeArgs().Len() > 0 {
 		return m.instanceTree(t)
 	}
-	underlying := t.Underlying()
 	if _, ok := underlying.(*types.Struct); ok {
 		m.resolveStructDef(id, name, t)
 		return m.ref(id, name)
@@ -331,12 +341,6 @@ func (m *Mapper) namedTree(t *types.Named) Type {
 		m.registerAlias(id, name, underlying, m.metas[id], obj)
 		return m.ref(id, name)
 	}
-	// A recursive named pointer has no declaration to refer to.
-	if m.converting.At(t) != nil {
-		return Prim{Name: "unknown"}
-	}
-	m.converting.Set(t, true)
-	defer m.converting.Delete(t)
 	return m.shape(underlying)
 }
 

@@ -206,6 +206,20 @@ func TestRecursiveNamedPointerIsUntyped(t *testing.T) {
 	}
 }
 
+func TestRecursiveGenericPointerIsUntyped(t *testing.T) {
+	pkg := graphTypes(t, "type Link[T any] *struct { Value T; Next Link[T] }; type Input struct { Link Link[int8] }")
+	mapper := NewMapper(nil)
+	mapper.Tree(pkg.Scope().Lookup("Input").Type())
+	defs := mapper.Defs()
+	if len(defs) != 1 || len(defs[0].Fields) != 1 || Print(defs[0].Fields[0].Tree) != "{ Value: number; Next?: unknown }" {
+		t.Fatalf("recursive generic pointer = %#v", defs)
+	}
+	link := defs[0].Fields[0].Go()
+	if !link.IsPointer || link.Inline == nil || link.Inline.Fields[0].Go().GoKind != "int8" || link.Inline.Fields[1].Go().Inline != nil {
+		t.Fatalf("pointer lost concrete metadata or expanded its recursive reference: %+v", link)
+	}
+}
+
 func inlineField(t *testing.T, element Type, name string) Field {
 	t.Helper()
 	if element == nil || Info(element).Inline == nil {
