@@ -114,10 +114,17 @@ func ZodEnumKindBase(f Field) string {
 		return ""
 	}
 	selected, _ := zodProgramChecks(kind, f, zodOmission{})
-	if strings.HasPrefix(selected, "z.enum(") || strings.HasPrefix(selected, "z.literal(") {
+	if ZodEnumerates(selected) {
 		return kind
 	}
 	return ""
+}
+
+// ZodEnumerates reports whether schema, as the rules of a scalar select it,
+// lists the values it accepts. Zod requires a record keyed by such a schema to
+// hold every one of those values.
+func ZodEnumerates(schema string) bool {
+	return strings.HasPrefix(schema, "z.enum(") || strings.HasPrefix(schema, "z.literal(")
 }
 
 // zodOmission is what earlier omissions let skip the remaining rules: skip

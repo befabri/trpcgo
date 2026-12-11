@@ -732,8 +732,9 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			childEmitter.unvalidated = e.unvalidated || childEmitter.skipValidation && !e.arrayContext
 			valueZod := childEmitter.scopedFieldToZod(child, childScope)
 			constructor := "z.record"
-			// Zod enum-key records are exhaustive; Go maps are always sparse.
-			if key != "string" && key != "number" {
+			// Zod requires a record to hold every key its key schema
+			// enumerates, and Go maps are always sparse.
+			if key != "string" && key != "number" || typemap.ZodEnumerates(keyZod) {
 				constructor = "z.partialRecord"
 			}
 			base = constructor + "(" + keyZod + ", " + valueZod + ")"

@@ -27,6 +27,16 @@ type ContainerIntegerKeys struct {
 	Values map[int8]int `json:"values" validate:"dive,keys,min=-2,max=2,endkeys,gt=0"`
 }
 
+type ContainerKey string
+
+// oneof on the keys names the keys a map may hold. It never has to hold them
+// all, or any.
+type ContainerChosenKeys struct {
+	Values map[string]int       `json:"values" validate:"dive,keys,oneof=low high,endkeys,gt=0"`
+	Single map[string]int       `json:"single" validate:"dive,keys,oneof=only,endkeys"`
+	Named  map[ContainerKey]int `json:"named" validate:"dive,keys,oneof=low high,endkeys"`
+}
+
 // encoding/json replaces an unpaired surrogate escape with U+FFFD in keys as
 // well as values, so such keys name one map entry.
 type MapSurrogateKeys struct {
