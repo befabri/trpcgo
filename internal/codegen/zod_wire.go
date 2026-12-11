@@ -85,7 +85,7 @@ function $goWireArray(value: unknown, path: readonly PropertyKey[], length: numb
 		case typemap.TypeDefInterface:
 			check = "value == null ? undefined : " + zodWireObjectCheck(def.Fields, "value", "path", style, checks)
 		case typemap.TypeDefAlias:
-			field := typemap.Field{Type: def.AliasOf}
+			field := typemap.Field{Tree: def.Alias, Type: def.AliasOf}
 			if def.Underlying != nil {
 				field = *def.Underlying
 			}
@@ -116,32 +116,31 @@ func zodWireCheck(f typemap.Field, value, path string, style typemap.ZodStyle, c
 		}
 	case f.GoKind == "[]byte":
 		// A JSON array of bytes also decodes into a []byte.
-		check = "Array.isArray(" + value + ") ? $goWireArray(" + value + ", " + path + ", undefined, " + zodWireElement(typemap.Field{Type: "number", GoKind: "uint8"}, style, checks) + ") : " + zodWireValue(typemap.ZodType(f, style), value, path, checks)
+		check = "Array.isArray(" + value + ") ? $goWireArray(" + value + ", " + path + ", undefined, " + zodWireElement(typemap.Field{Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "uint8"}, style, checks) + ") : " + zodWireValue(typemap.ZodType(f, style), value, path, checks)
 	default:
-		if element, ok := strings.CutSuffix(f.Type, "[]"); ok {
+		switch n := typemap.Schema(f.Tree).(type) {
+		case typemap.Array:
 			length := "undefined"
 			if f.ArrayLen != nil {
 				length = strconv.FormatInt(*f.ArrayLen, 10)
 			}
-			check = "$goWireArray(" + value + ", " + path + ", " + length + ", " + zodWireElement(zodElementField(unwrapZodParentheses(element), f.Element), style, checks) + ")"
-		} else if key, element, ok := zodRecordTypes(f.Type); ok {
-			keyField := zodElementField(key, f.Key)
-			if keyField.Type == "number" && keyField.GoKind == "" {
-				keyField.GoKind = "int"
-			}
+			check = "$goWireArray(" + value + ", " + path + ", " + length + ", " + zodWireElement(zodChild(n.Elem, f.Element), style, checks) + ")"
+		case typemap.Record:
+			keyField := zodChild(n.Key, f.Key)
 			keyCheck := "undefined"
 			if zodIntegerKind(keyField.GoKind) {
+				keyField.Tree = typemap.Prim{Name: "string"}
 				keyField.Type, keyField.JSONString, keyField.MapKey = "string", true, true
 				keyField.EnumValues = nil
 				keyCheck = checks.check(typemap.ZodType(keyField, style))
 			}
-			check = "$goWireMap(" + value + ", " + path + ", " + keyCheck + ", " + zodWireElement(zodElementField(element, f.Element), style, checks) + ")"
-		} else if base := typemap.ZodBaseForTSType(f.Type, f.GoKind); base != "" {
-			check = zodWireValue(base, value, path, checks)
-		} else if fields, ok := inlineTypeFields(f.Type); ok {
-			check = zodWireObjectCheck(fields, value, path, style, checks)
-		} else {
-			check = zodWirePrefix + f.Type + "(" + value + ", " + path + ")"
+			check = "$goWireMap(" + value + ", " + path + ", " + keyCheck + ", " + zodWireElement(zodChild(n.Value, f.Element), style, checks) + ")"
+		case typemap.Prim:
+			check = zodWireValue(typemap.ZodBaseForTSType(n.Name, f.GoKind), value, path, checks)
+		case typemap.Object:
+			check = zodWireObjectCheck(n.Fields, value, path, style, checks)
+		case typemap.Ref:
+			check = zodWirePrefix + n.DisplayName() + "(" + value + ", " + path + ")"
 		}
 	}
 	return "(" + value + " == null ? undefined : " + check + ")"
@@ -209,7 +208,7 @@ function $goMergeArray(raw: unknown, decode: (value: unknown) => unknown): unkno
 		case typemap.TypeDefInterface:
 			expression = zodMergeObjectExpression(def, "value", "previous")
 		case typemap.TypeDefAlias:
-			field := typemap.Field{Type: def.AliasOf}
+			field := typemap.Field{Tree: def.Alias, Type: def.AliasOf}
 			if def.Underlying != nil {
 				field = *def.Underlying
 			}
@@ -234,7 +233,7 @@ func zodMergeObjectExpression(def typemap.TypeDef, value, previous string) strin
 }
 
 func zodMergePredicate(field typemap.Field, value, previous string) string {
-	ts := zodFieldType(field)
+	t := typemap.Schema(field.Tree)
 	var expression string
 	switch {
 	case field.Inline != nil:
@@ -242,8 +241,9 @@ func zodMergePredicate(field typemap.Field, value, previous string) string {
 	case field.JSONString || field.GoKind == "[]byte":
 		expression = value
 	default:
-		if element, ok := strings.CutSuffix(ts, "[]"); ok {
-			child := zodElementField(unwrapZodParentheses(element), field.Element)
+		switch n := t.(type) {
+		case typemap.Array:
+			child := zodChild(n.Elem, field.Element)
 			if field.ArrayLen != nil {
 				merge := zodMergePredicate(child, "item", "prior")
 				decode := typemap.ZodParameters([]string{"item", "prior"}, merge) + " => " + merge
@@ -253,16 +253,16 @@ func zodMergePredicate(field typemap.Field, value, previous string) string {
 				merge := zodMergePredicate(child, "item", "undefined")
 				expression = "$goMergeArray(" + value + ", " + typemap.ZodParameters([]string{"item"}, merge) + " => " + merge + ")"
 			}
-		} else if _, _, record := zodRecordTypes(ts); record {
+		case typemap.Record:
 			// Go decodes each map entry into a fresh value, so an object's
 			// entries are already what Go holds, and null resets the map.
 			return value
-		} else if typemap.ZodBaseForTSType(ts, "") != "" || ts == "never" {
+		case typemap.Object:
+			expression = zodMergeObjectExpression(typemap.TypeDef{Fields: n.Fields}, value, previous)
+		case typemap.Ref:
+			expression = zodMergePrefix + n.DisplayName() + "(" + value + ", " + previous + ")"
+		default:
 			expression = value
-		} else if fields, ok := inlineTypeFields(ts); ok {
-			expression = zodMergeObjectExpression(typemap.TypeDef{Fields: fields}, value, previous)
-		} else {
-			expression = zodMergePrefix + ts + "(" + value + ", " + previous + ")"
 		}
 	}
 	// Without a previous value, null has nothing to retain or reset.
@@ -271,7 +271,7 @@ func zodMergePredicate(field typemap.Field, value, previous string) string {
 	}
 	// JSON null, quoted null included, resets pointers, maps, slices and
 	// interfaces but leaves an existing scalar or struct unchanged.
-	reset := field.IsPointer || field.GoKind == "map" || field.GoKind == "slice" || field.GoKind == "[]byte" || field.GoKind == "unknown" || field.GoKind == "json.RawMessage" || ts == "unknown"
+	reset := field.IsPointer || field.GoKind == "map" || field.GoKind == "slice" || field.GoKind == "[]byte" || field.GoKind == "unknown" || field.GoKind == "json.RawMessage" || scalarName(t) == "unknown"
 	null := value + " === null"
 	if field.JSONString && typemap.ZodQuotedNull(field.GoKind) {
 		null = "(" + null + " || " + value + " === \"null\")"

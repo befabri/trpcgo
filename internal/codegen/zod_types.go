@@ -12,6 +12,14 @@ import (
 
 func zodFieldType(f typemap.Field) string { return cmp.Or(f.ZodType, f.Type) }
 
+// scalarName returns a primitive or a declaration name for the zero-value helpers.
+func scalarName(t typemap.Type) string {
+	if p, ok := typemap.Schema(t).(typemap.Prim); ok {
+		return p.Name
+	}
+	return schemaName(t)
+}
+
 func schemaName(t typemap.Type) string {
 	if ref, ok := typemap.Schema(t).(typemap.Ref); ok {
 		return ref.DisplayName()
@@ -161,35 +169,23 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 		for _, mode := range modes {
 			context, wireOnly := mode.context, mode.wireOnly
 			var shape string
+			printer := typeNames.printer()
 			switch def.Kind {
 			case typemap.TypeDefInterface:
-				var fields []typemap.Field
-				for _, field := range def.Fields {
-					if field.ZodOmit {
-						field.Type, field.Optional = zodPassthroughType(field, typeNames), true
-					} else {
-						field.Type = zodArrayShapeFieldType(field, context, wireOnly, variants, typeNames)
-						if wireOnly {
-							field.ValidateOmitempty = false
-						}
-						field.Optional = typemap.ZodFieldOptional(field)
-					}
-					fields = append(fields, field)
-				}
-				shape = typemap.InlineObjectType(fields)
-			case typemap.TypeDefAlias:
-				ts := typeNames.generated(def.AliasOf)
+				shape = printer.Print(shapeFields(def.Fields, context, wireOnly, variants))
+			case typemap.TypeDefAlias, typemap.TypeDefUnion:
+				t := def.Alias
 				if def.Underlying != nil {
-					ts = zodArrayShapeFieldType(*def.Underlying, context, wireOnly, variants, typeNames)
+					scope, _ := typemap.FieldValidationScope(*def.Underlying)
 					if variants.collections[name] && !context && !wireOnly {
-						ts = zodArrayScopedShape(*def.Underlying, zodRootScope(def.Underlying.Element), false, false, variants, typeNames)
+						scope = zodRootScope(def.Underlying.Element)
 					}
+					t = zodArrayScopedShape(*def.Underlying, scope, context, wireOnly, variants)
 				}
-				shape = directRecordType(ts)
-			case typemap.TypeDefUnion:
-				shape = strings.Join(def.UnionMembers, " | ")
-				if def.Underlying != nil {
-					shape = zodArrayShapeFieldType(*def.Underlying, context, wireOnly, variants, typeNames)
+				if t == nil {
+					shape = strings.Join(def.UnionMembers, " | ")
+				} else {
+					shape = printer.Alias(t)
 				}
 			}
 			m.add(fmt.Sprintf("type $%s = %s;", mode.prefix+name, shape))
@@ -204,17 +200,6 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 type zodTypeNames struct {
 	declared   func(name string) (string, bool)
 	typeParams []string
-}
-
-// generated names the types in ts, a type trpcgo rendered. Whatever the
-// module does not declare is a type parameter and becomes unknown.
-func (n zodTypeNames) generated(ts string) string {
-	return mapTypeNames(ts, func(name string) string {
-		if declared, ok := n.declared(name); ok {
-			return declared
-		}
-		return "unknown"
-	})
 }
 
 // override names the types in ts, the type a tstype tag supplies. It can be
