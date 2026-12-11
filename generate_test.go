@@ -5,11 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/befabri/trpcgo/internal/typetest"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +23,7 @@ import (
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/typemap"
+	"github.com/befabri/trpcgo/internal/typetest"
 	"github.com/befabri/trpcgo/testdata/fieldcomposition"
 	amodels "github.com/befabri/trpcgo/testdata/namecollision/a/models"
 	bmodels "github.com/befabri/trpcgo/testdata/namecollision/b/models"
@@ -431,6 +432,37 @@ func TestTypeTreesHoldTheTypesReflectionRenders(t *testing.T) {
 		}
 	}
 	corpus.Finish(t)
+}
+
+// The two generators expose the same concrete schema names even though
+// only the static mapper can also emit generic TypeScript declarations.
+func TestGenericSchemaNamesMatchReflection(t *testing.T) {
+	names := typegraph.Names()
+	pkg := typeGraphPackage(t)
+	mapper := typemap.NewMapper(nil)
+	for _, name := range names {
+		mapper.Tree(pkg.Scope().Lookup(name).Type())
+	}
+	static := make(map[string]string)
+	for _, def := range mapper.Defs() {
+		for _, instance := range def.Specializations {
+			static[instance.ID] = instance.Name
+		}
+	}
+
+	r := trpcgo.NewRouter()
+	t.Cleanup(func() { _ = r.Close() })
+	typegraph.Register(r, names...)
+	_, defs := r.GeneratedTypes()
+	reflected := make(map[string]string)
+	for _, def := range defs {
+		if strings.Contains(def.ID, "[") {
+			reflected[def.ID] = def.Name
+		}
+	}
+	if len(static) == 0 || !maps.Equal(static, reflected) {
+		t.Errorf("generic declarations differ:\nstatic %v\nreflection %v", static, reflected)
+	}
 }
 
 // TestGeneratedClientContracts checks actual tRPC calls and Zod inference with

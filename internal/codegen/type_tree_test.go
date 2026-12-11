@@ -1,12 +1,12 @@
 package codegen_test
 
 import (
-	"github.com/befabri/trpcgo/internal/typetest"
 	"path/filepath"
 	"testing"
 
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
+	"github.com/befabri/trpcgo/internal/typetest"
 )
 
 func TestTypeTreesHoldTheTypesOfEveryFixture(t *testing.T) {
