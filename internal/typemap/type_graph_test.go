@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -200,7 +201,7 @@ func TestRecursiveNamedPointerIsUntyped(t *testing.T) {
 	mapper := NewMapper(nil)
 	mapper.Convert(pkg.Scope().Lookup("Input").Type())
 	defs := mapper.Defs()
-	if len(defs) != 1 || len(defs[0].Fields) != 1 || defs[0].Fields[0].Type != "{ next: unknown }" {
+	if len(defs) != 1 || len(defs[0].Fields) != 1 || defs[0].Fields[0].Type != "{ next?: unknown }" {
 		t.Fatalf("recursive named pointer = %#v", defs)
 	}
 }
@@ -346,5 +347,57 @@ type Input struct {
 				t.Errorf("%s has specializations %v; its instantiations share its schema", def.Name, def.Specializations)
 			}
 		}
+	}
+}
+
+type graphBox[T any] struct{ Value T }
+
+func TestInstanceIDsMatchReflection(t *testing.T) {
+	pkg := graphTypes(t, `
+        type graphBox[T any] struct{Value T}
+        type Alias = []byte
+        type Input struct{
+            A graphBox[any]
+            B graphBox[interface{}]
+            C graphBox[Alias]
+            D graphBox[[]uint8]
+            E graphBox[int8]
+            F graphBox[int16]
+            G graphBox[map[string]*[2]rune]
+            H graphBox[struct{X bool; Y []byte}]
+            I graphBox[func(a int, b ...string) (bool, error)]
+            J graphBox[interface{ F(a ...int) bool }]
+        }
+    `)
+	want := []reflect.Type{
+		reflect.TypeFor[graphBox[any]](), reflect.TypeFor[graphBox[[]byte]](),
+		reflect.TypeFor[graphBox[int8]](), reflect.TypeFor[graphBox[int16]](),
+		reflect.TypeFor[graphBox[map[string]*[2]rune]](), reflect.TypeFor[graphBox[struct {
+			X bool
+			Y []byte
+		}]](),
+		reflect.TypeFor[graphBox[func(int, ...string) (bool, error)]](),
+		reflect.TypeFor[graphBox[interface{ F(...int) bool }]](),
+	}
+	m := NewMapper(nil)
+	m.Tree(pkg.Scope().Lookup("Input").Type())
+	if len(m.specializations) != len(want) {
+		t.Errorf("got %d distinct specializations, want %d", len(m.specializations), len(want))
+	}
+	for _, typ := range want {
+		id := pkg.Path() + "." + typ.Name()
+		if d, ok := m.specializations[id]; !ok || d.Name != SpecializationName("graphBox", id) {
+			t.Errorf("missing specialization for %s", id)
+		}
+	}
+}
+
+func TestNamedPointerField(t *testing.T) {
+	pkg := graphTypes(t, "type Leaf struct { Name string }; type PT *Leaf; type Input struct { Value PT }")
+	m := NewMapper(nil)
+	m.Tree(pkg.Scope().Lookup("Input").Type())
+	f := m.Defs()[0].Fields[0]
+	if !f.IsPointer || !f.Optional || f.GoKind != "struct" || f.Type != "Leaf" {
+		t.Errorf("named pointer lost its target: %+v", f)
 	}
 }

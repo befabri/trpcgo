@@ -135,9 +135,18 @@ func (m *Mapper) describeType(t types.Type) *ElementType {
 	}
 	t = types.Unalias(t)
 	for {
-		ptr, ok := t.(*types.Pointer)
+		ptr, ok := t.Underlying().(*types.Pointer)
 		if !ok {
 			break
+		}
+		if named, ok := t.(*types.Named); ok {
+			if m.describing.At(named) != nil || m.converting.At(named) != nil {
+				return d
+			}
+			m.describing.Set(named, true)
+			m.converting.Set(named, true)
+			defer m.describing.Delete(named)
+			defer m.converting.Delete(named)
 		}
 		t = types.Unalias(ptr.Elem())
 	}
@@ -208,7 +217,7 @@ func containsTypeParameter(t types.Type, seen map[types.Type]bool) bool {
 }
 
 func (m *Mapper) resolveSpecialization(t *types.Named, originID, name, instanceOf string) {
-	id := types.TypeString(t, func(p *types.Package) string { return p.Path() })
+	id := instanceID(t)
 	if _, exists := m.specializations[id]; exists {
 		return
 	}
@@ -282,7 +291,7 @@ func (m *Mapper) instanceTree(t *types.Named) Type {
 		ref.Zod = Ref{ID: originID}
 	case !containsTypeParameter(t, make(map[types.Type]bool)):
 		m.resolveSpecialization(t, originID, name, tokenPrinter.Print(ref))
-		id := types.TypeString(t, func(p *types.Package) string { return p.Path() })
+		id := instanceID(t)
 		ref.Zod = Ref{ID: id}
 	}
 	return ref
@@ -318,7 +327,7 @@ func (m *Mapper) ConvertZod(t types.Type) string {
 			return public
 		}
 		if t.TypeArgs().Len() > 0 && !containsTypeParameter(t, make(map[types.Type]bool)) {
-			id := types.TypeString(t, func(p *types.Package) string { return p.Path() })
+			id := instanceID(t)
 			if _, exists := m.specializations[id]; exists {
 				return m.typeToken(id, SpecializationName(t.Obj().Name(), id))
 			}

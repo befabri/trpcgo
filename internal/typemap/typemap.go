@@ -966,7 +966,7 @@ func ParseJSONTag(rawTag string) (name string, omitempty bool, skip bool) {
 }
 
 func isPointer(t types.Type) bool {
-	_, ok := types.Unalias(t).(*types.Pointer)
+	_, ok := t.Underlying().(*types.Pointer)
 	return ok
 }
 
@@ -974,6 +974,7 @@ func isPointer(t types.Type) bool {
 // pointers: a well-known type such as time.Time, a basic kind, or a composite
 // kind such as "slice".
 func goKind(t types.Type) string {
+	seen := make(map[types.Type]bool)
 	// Resolve aliases at every pointer level; aliases of pointers have the
 	// same validator semantics as the pointer they name.
 	for {
@@ -983,10 +984,14 @@ func goKind(t types.Type) string {
 			}
 			t = types.Unalias(t)
 		}
-		ptr, ok := t.(*types.Pointer)
+		ptr, ok := t.Underlying().(*types.Pointer)
 		if !ok {
 			break
 		}
+		if seen[t] {
+			return "unknown"
+		}
+		seen[t] = true
 		t = ptr.Elem()
 	}
 
