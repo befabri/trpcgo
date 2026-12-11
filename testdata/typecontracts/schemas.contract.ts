@@ -89,6 +89,8 @@ type ExpectedOverrides = {
     readonly 'content-version': string;
     checked: 'a;b' | 'c:d';
   };
+  modes: { mode: 'a' | 'b' }[];
+  spans: { 'a|b': string }[];
 };
 type ExpectedOmitted = Pick<
   ExpectedOverrides,
@@ -104,6 +106,8 @@ type OmittedMiniOutput = Assert<Equal<Omitted<output<typeof OverridesMini>>, Exp
 type NestedWhen = Assert<Equal<output<typeof OverridesSchema>['details']['when'], Date | undefined>>;
 type NestedNotify = Assert<Equal<output<typeof OverridesMini>['details']['notify'], ((at: Date) => string[]) | undefined>>;
 type BasicInstance = Assert<Equal<output<typeof OverridesSchema>['kind'], string>>;
+type ModesOutput = Assert<Equal<RouterOutputs['overrides']['modes'], ExpectedOverrides['modes']>>;
+type SpansOutput = Assert<Equal<RouterOutputs['overrides']['spans'], ExpectedOverrides['spans']>>;
 const overrides = {
   tags: ['a'],
   at: new Date(0),
@@ -111,6 +115,8 @@ const overrides = {
   reviewer: { author: 'Ada' },
   kind: 'note',
   details: { when: new Date(0), notify: () => [], 'content-version': '1', checked: 'a;b' },
+  modes: [{ mode: 'a' }],
+  spans: [{ 'a|b': 'x' }],
 } satisfies input<typeof OverridesSchema>;
 // @ts-expect-error an overridden field keeps its element type
 const mistypedTags = { ...overrides, tags: [1] } satisfies input<typeof OverridesSchema>;

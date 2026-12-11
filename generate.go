@@ -338,11 +338,7 @@ func reflectSliceToTS(t reflect.Type, defs *reflectDefs) string {
 	if t.Elem().Kind() == reflect.Uint8 {
 		return "string"
 	}
-	elem := goTypeToTS(t.Elem(), defs)
-	if strings.Contains(elem, "|") {
-		return "(" + elem + ")[]"
-	}
-	return elem + "[]"
+	return goTypeToTS(t.Elem(), defs) + "[]"
 }
 
 func reflectStructToTS(t reflect.Type, defs *reflectDefs) string {

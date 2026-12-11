@@ -492,6 +492,17 @@ func TestGeneratedClientContracts(t *testing.T) {
 					}
 				}
 			}
+			// A procedure writes a slice of anonymous structs as a field
+			// does, whatever bars the element's text holds.
+			router, err := os.ReadFile(filepath.Join(dir, "trpc.ts"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"modes: { mode: 'a' | 'b' }[];", "modes: $Query<void, { mode: 'a' | 'b' }[]>;"} {
+				if !strings.Contains(string(router), want) {
+					t.Errorf("trpc.ts lacks %s", want)
+				}
+			}
 			assertTypeScriptCompiles(t, dir, "client.ts", "schemas.contract.ts")
 		})
 	}

@@ -288,11 +288,7 @@ func (m *Mapper) ConvertZod(t types.Type) string {
 		if goKind(t) == "[]byte" {
 			return "string"
 		}
-		elem := m.ConvertZod(t.Elem())
-		if strings.Contains(elem, "|") {
-			elem = "(" + elem + ")"
-		}
-		return elem + "[]"
+		return m.ConvertZod(t.Elem()) + "[]"
 	case *types.Array:
 		return m.ConvertZod(t.Elem()) + "[]"
 	case *types.Map:

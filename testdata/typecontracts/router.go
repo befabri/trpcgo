@@ -81,6 +81,15 @@ type Overrides struct {
 		Version string `json:"content-version" tstype:",readonly"`
 		Checked string `json:"checked" tstype:"'a;b' | 'c:d'"`
 	} `json:"details"`
+	Modes []struct {
+		Mode string `json:"mode" tstype:"'a' | 'b'"`
+	} `json:"modes"`
+	Spans Spans `json:"spans"`
+}
+
+// Spans is a slice of anonymous structs whose key holds a bar.
+type Spans []struct {
+	Span string `json:"a|b"`
 }
 
 type Item struct {
@@ -119,6 +128,14 @@ func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 	})
 	trpcgo.MustMutation(r, "overrides.save", func(context.Context, Overrides) (string, error) {
 		return "", nil
+	})
+	trpcgo.MustVoidQuery(r, "overrides.modes", func(context.Context) ([]struct {
+		Mode string `json:"mode" tstype:"'a' | 'b'"`
+	}, error) {
+		return nil, nil
+	})
+	trpcgo.MustVoidQuery(r, "overrides.spans", func(context.Context) (Spans, error) {
+		return nil, nil
 	})
 	trpcgo.MustMutation(r, "lookup.save", func(context.Context, LookupInput) (string, error) {
 		return "", nil

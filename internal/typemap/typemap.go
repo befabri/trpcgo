@@ -479,11 +479,7 @@ func (m *Mapper) convertSlice(t *types.Slice) string {
 	if basic, ok := types.Unalias(t.Elem()).Underlying().(*types.Basic); ok && basic.Kind() == types.Byte {
 		return "string"
 	}
-	elem := m.convert(t.Elem())
-	if strings.Contains(elem, "|") {
-		return fmt.Sprintf("(%s)[]", elem)
-	}
-	return elem + "[]"
+	return m.convert(t.Elem()) + "[]"
 }
 
 func basicToTS(t *types.Basic) string {
