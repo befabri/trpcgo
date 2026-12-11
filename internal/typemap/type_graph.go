@@ -32,6 +32,13 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	}
 	d.AliasOf = ResolveTokens(d.AliasOf, display)
 	d.InstanceOf = ResolveTokens(d.InstanceOf, display)
+	if d.Expansions != nil {
+		expansions := make(map[string]string, len(d.Expansions))
+		for instance, expansion := range d.Expansions {
+			expansions[ResolveTokens(instance, display)] = ResolveTokens(expansion, display)
+		}
+		d.Expansions = expansions
+	}
 	if d.Underlying != nil {
 		f := ResolveField(*d.Underlying, display)
 		d.Underlying = &f

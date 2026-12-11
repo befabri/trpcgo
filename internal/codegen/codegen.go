@@ -520,6 +520,12 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 			concrete[name] = zodNeedsFixedArrays(byName, transitiveReachable(map[string]bool{name: true}, byName))
 		}
 	}
+	// An instantiated generic alias hides its right-hand side from the walk
+	// below, so it is written out wherever that side needs a variant.
+	expansions := make(map[string]string)
+	for _, def := range defs {
+		maps.Copy(expansions, def.Expansions)
+	}
 	variants := make(map[string]typemap.TypeDef)
 	var fieldType func(typemap.Field, bool) string
 	var definition func(typemap.TypeDef, bool) typemap.TypeDef
@@ -591,6 +597,15 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 				ts = "Partial<" + ts + ">"
 			}
 		} else {
+			if expansion, ok := expansions[ts]; ok {
+				expanded := field
+				expanded.Type = expansion
+				// The alias is kept unless writing it out changes more than
+				// the trailing null, which is added below either way.
+				if written := fieldType(expanded, context); strings.TrimSuffix(written, " | null") != expansion {
+					return written
+				}
+			}
 			metadata := zodFieldType(field)
 			name := metadata
 			if _, ok := byName[name]; !ok {
@@ -623,6 +638,12 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 	procedureType = func(public, metadata string) string {
 		if concrete[metadata] {
 			return variant(metadata, false)
+		}
+		if expansion, ok := expansions[public]; ok {
+			if written := procedureType(expansion, metadata); written != expansion {
+				return written
+			}
+			return public
 		}
 		if publicElement, ok := strings.CutSuffix(public, "[]"); ok {
 			if metadataElement, ok := strings.CutSuffix(metadata, "[]"); ok {

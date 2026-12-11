@@ -1,9 +1,10 @@
 import type { input, output } from 'zod';
 import type { Assert, Equal } from './assertions';
-import type { CreateUserInput, Overrides, RouterInputs, Team } from './trpc';
-import { CreateUserInputSchema as standard, OverridesSchema, TeamSchema } from './schemas';
+import type { CreateUserInput, LookupInput, Overrides, RouterInputs, RouterOutputs, Team } from './trpc';
+import { CreateUserInputSchema as standard, LookupInputSchema, OverridesSchema, TeamSchema } from './schemas';
 import {
   CreateUserInputSchema as mini,
+  LookupInputSchema as LookupInputMini,
   OverridesSchema as OverridesMini,
   TeamSchema as TeamMini,
 } from './schemas-mini';
@@ -116,3 +117,16 @@ const mistypedTags = { ...overrides, tags: [1] } satisfies input<typeof Override
 const misshapenReviewer = { ...overrides, reviewer: { author: 5 } } satisfies input<typeof OverridesMini>;
 // @ts-expect-error a function type survives with its other properties
 const missingName = { ...overrides, callback: { cb: () => {} } } satisfies input<typeof OverridesSchema>;
+
+// A generic alias is its right-hand side, so both spellings admit the null a
+// fixed array's zero elements decode to.
+type ExpectedPairs = { [key: string]: { values: { tags: string[] | null }[] } };
+type LookupContract = Assert<Equal<LookupInput, { aliased: ExpectedPairs; direct: ExpectedPairs }>>;
+type LookupRouter = Assert<Equal<RouterInputs['lookup']['save'], LookupInput>>;
+type LookupOutputs = Assert<Equal<RouterOutputs['lookup']['aliased'], RouterOutputs['lookup']['direct']>>;
+type LookupOutput = Assert<Equal<RouterOutputs['lookup']['aliased'], ExpectedPairs>>;
+const pairs = { first: { values: [{ tags: ['a'] }] } };
+const forwardedLookup: LookupInput = LookupInputSchema.parse({ aliased: pairs, direct: pairs });
+const forwardedLookupMini: LookupInput = LookupInputMini.parse({ aliased: pairs, direct: pairs });
+void forwardedLookup;
+void forwardedLookupMini;

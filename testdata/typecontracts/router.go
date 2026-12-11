@@ -82,6 +82,23 @@ type Overrides struct {
 	} `json:"details"`
 }
 
+type Item struct {
+	Tags []string `json:"tags"`
+}
+
+type Pair[T any] struct {
+	Values [2]T `json:"values"`
+}
+
+// Lookup is a generic alias, so Lookup[Pair[Item]] and map[string]Pair[Item]
+// are one Go type and must be one TypeScript type.
+type Lookup[T any] = map[string]T
+
+type LookupInput struct {
+	Aliased Lookup[Pair[Item]]    `json:"aliased"`
+	Direct  map[string]Pair[Item] `json:"direct"`
+}
+
 func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 	r := trpcgo.NewRouter(opts...)
 	trpcgo.MustMutation(r, "user.create", func(context.Context, CreateUserInput) (User, error) {
@@ -101,6 +118,15 @@ func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 	})
 	trpcgo.MustMutation(r, "overrides.save", func(context.Context, Overrides) (string, error) {
 		return "", nil
+	})
+	trpcgo.MustMutation(r, "lookup.save", func(context.Context, LookupInput) (string, error) {
+		return "", nil
+	})
+	trpcgo.MustVoidQuery(r, "lookup.aliased", func(context.Context) (Lookup[Pair[Item]], error) {
+		return nil, nil
+	})
+	trpcgo.MustVoidQuery(r, "lookup.direct", func(context.Context) (map[string]Pair[Item], error) {
+		return nil, nil
 	})
 	return r
 }

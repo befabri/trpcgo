@@ -44,6 +44,9 @@ type TypeDef struct {
 	Underlying      *Field    // Go metadata of a union's or alias's underlying type.
 	Specializations []TypeDef // Concrete generic schemas; TypeScript keeps the generic declaration.
 	InstanceOf      string    // Fully instantiated generic TypeScript type for a specialization.
+	// Expansions maps each instantiation of a generic alias to the TypeScript
+	// type of its right-hand side, which is the same Go type.
+	Expansions map[string]string
 }
 
 // IsStringUnion reports whether this is a non-empty string-literal union.
@@ -124,6 +127,7 @@ type Mapper struct {
 	metas           map[string]TypeMeta // AST metadata keyed by TypeID
 	resolved        map[string]string   // cached: TypeID → display name
 	specializations map[string]TypeDef  // Fully qualified instantiated type → concrete schema definition.
+	expansions      map[string]string   // Instantiated generic alias → its right-hand side, both as tokens.
 
 	// Types being converted or described within the current definition.
 	// Recursion through an anonymous struct re-enters them without passing a
@@ -250,6 +254,7 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 		names:           make(map[string]string),
 		metas:           metas,
 		specializations: make(map[string]TypeDef),
+		expansions:      make(map[string]string),
 		converting:      new(typeutil.Map),
 		describing:      new(typeutil.Map),
 	}
@@ -273,6 +278,14 @@ func (m *Mapper) Defs() []TypeDef {
 	for _, d := range m.defs {
 		if name, ok := display[d.ID]; ok {
 			d.Name = name
+		}
+		for instance, expansion := range m.expansions {
+			if strings.HasPrefix(instance, TokenDelim+d.ID+TokenDelim+"<") {
+				if d.Expansions == nil {
+					d.Expansions = make(map[string]string)
+				}
+				d.Expansions[instance] = expansion
+			}
 		}
 		d = ResolveTypeDef(d, display)
 		for _, instance := range m.specializations {
@@ -447,7 +460,12 @@ func (m *Mapper) convertAlias(t *types.Alias) string {
 			for arg := range t.TypeArgs().Types() {
 				args = append(args, m.convert(arg))
 			}
-			return m.typeToken(id, name) + "<" + strings.Join(args, ", ") + ">"
+			instance := m.typeToken(id, name) + "<" + strings.Join(args, ", ") + ">"
+			if _, ok := m.expansions[instance]; !ok {
+				m.expansions[instance] = "" // Registered before a recursive right-hand side returns here.
+				m.expansions[instance] = m.convert(t.Rhs())
+			}
+			return instance
 		}
 		m.registerAlias(id, name, t.Rhs(), meta, obj)
 		return m.typeToken(id, name)
