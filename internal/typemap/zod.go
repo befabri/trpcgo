@@ -61,7 +61,7 @@ const (
 
 // ZodType converts a field to a schema while preserving its JSON wire value.
 func ZodType(f Field, style ZodStyle) string {
-	base := ZodBaseForTSType(f.Type, f.GoKind)
+	base := ZodBaseForTSType(f.Primitive(), f.GoKind)
 	if base == "" {
 		return ""
 	}
@@ -704,7 +704,7 @@ func isUnsignedIntegerKind(goKind string) bool {
 }
 
 func isNumericField(f Field) bool {
-	return isNumericKind(f.GoKind) || (f.GoKind == "" && f.Type == "number")
+	return isNumericKind(f.GoKind) || (f.GoKind == "" && f.Primitive() == "number")
 }
 
 // isNumericKind reports whether a Go kind string represents a numeric type.

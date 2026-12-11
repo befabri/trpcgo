@@ -577,17 +577,17 @@ func enumUnderlyingField(def typemap.TypeDef) typemap.Field {
 		return *def.Underlying
 	}
 	if def.IsStringUnion() {
-		return typemap.Field{Type: "string", GoKind: "string"}
+		return typemap.Field{Tree: typemap.Prim{Name: "string"}, GoKind: "string"}
 	}
 	if len(def.UnionMembers) > 0 && (def.UnionMembers[0] == "true" || def.UnionMembers[0] == "false") {
-		return typemap.Field{Type: "boolean", GoKind: "bool"}
+		return typemap.Field{Tree: typemap.Prim{Name: "boolean"}, GoKind: "bool"}
 	}
-	return typemap.Field{Type: "number"}
+	return typemap.Field{Tree: typemap.Prim{Name: "number"}}
 }
 
 func (e zodSchemaEmitter) writeAlias(ew *errWriter, def typemap.TypeDef, cycles map[string]map[string]bool) {
 	style := e.style
-	underlying := typemap.Field{Tree: def.Alias, Type: def.AliasOf}
+	underlying := typemap.Field{Tree: def.Alias}
 	if def.Underlying != nil {
 		underlying = *def.Underlying
 	}
@@ -631,7 +631,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 	}
 	style := e.style
 	f.Tree = typemap.Schema(f.Tree)
-	f.Type = zodFieldType(f)
+
 	f.Validate = scope.Rules
 	f.ElementValidate = nil
 	optional, omitEmpty := f.Optional, f.ValidateOmitempty
@@ -674,7 +674,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 	case f.JSONString:
 		return wrap(typemap.ZodType(f, style))
 	case f.GoKind == "[]byte" && scope.Element != nil:
-		child := typemap.Field{Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "uint8"}
+		child := typemap.Field{Tree: typemap.Prim{Name: "number"}, GoKind: "uint8"}
 		bytes := "z.array(" + e.scopedFieldToZod(child, *scope.Element) + ")"
 		base = typemap.ZodBaseForTSType("string", "[]byte") + ".check(z.refine((value) => { try { return " + e.checks.call(bytes, "Array.from(atob(value), (byte) => byte.charCodeAt(0))") + "; } catch { return false; } }))"
 	default:
@@ -705,7 +705,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			// quoted integer it spells, and key rules see its value.
 			if zodIntegerKind(keyField.GoKind) {
 				keyField.Tree = typemap.Prim{Name: "string"}
-				keyField.Type, keyField.JSONString, keyField.MapKey = "string", true, true
+				keyField.JSONString, keyField.MapKey = true, true
 			}
 			keyZod := e.scopedFieldToZod(keyField, keyScope)
 			child := zodChild(n.Value, f.Element)
@@ -795,23 +795,17 @@ func schemaContainer(f typemap.Field, scope typemap.ValidationScope) typemap.Typ
 }
 
 func zodChild(t typemap.Type, element *typemap.ElementType) typemap.Field {
-	f := zodElementField("", element)
+	f := zodElementField(element)
 	if f.Tree == nil {
 		f.Tree = t
-	}
-	if f.Tree != nil {
-		f.Type = typemap.PrintZod(f.Tree)
 	}
 	return f
 }
 
-func zodElementField(ts string, element *typemap.ElementType) typemap.Field {
-	field := typemap.Field{Type: ts}
+func zodElementField(element *typemap.ElementType) typemap.Field {
+	field := typemap.Field{}
 	if element != nil {
 		field.Tree = element.Tree
-		if element.Type != "" {
-			field.Type = element.Type
-		}
 		field.GoKind = element.GoKind
 		field.ValidatorKind = element.ValidatorKind
 		field.ArrayLen = element.ArrayLen

@@ -85,7 +85,7 @@ function $goWireArray(value: unknown, path: readonly PropertyKey[], length: numb
 		case typemap.TypeDefInterface:
 			check = "value == null ? undefined : " + zodWireObjectCheck(def.Fields, "value", "path", style, checks)
 		case typemap.TypeDefAlias:
-			field := typemap.Field{Tree: def.Alias, Type: def.AliasOf}
+			field := typemap.Field{Tree: def.Alias}
 			if def.Underlying != nil {
 				field = *def.Underlying
 			}
@@ -102,7 +102,7 @@ function $goWireArray(value: unknown, path: readonly PropertyKey[], length: numb
 // zodWireCheck returns an expression that checks value at path the way
 // encoding/json decodes it into f, evaluating to a $GoWireFailure or undefined.
 func zodWireCheck(f typemap.Field, value, path string, style typemap.ZodStyle, checks *zodSchemaChecks) string {
-	f.Type = zodFieldType(f)
+
 	f.Validate, f.ElementValidate, f.EnumValues = nil, nil, nil
 	f.Required, f.Optional, f.ValidateOmitempty = false, false, false
 	var check string
@@ -116,7 +116,7 @@ func zodWireCheck(f typemap.Field, value, path string, style typemap.ZodStyle, c
 		}
 	case f.GoKind == "[]byte":
 		// A JSON array of bytes also decodes into a []byte.
-		check = "Array.isArray(" + value + ") ? $goWireArray(" + value + ", " + path + ", undefined, " + zodWireElement(typemap.Field{Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "uint8"}, style, checks) + ") : " + zodWireValue(typemap.ZodType(f, style), value, path, checks)
+		check = "Array.isArray(" + value + ") ? $goWireArray(" + value + ", " + path + ", undefined, " + zodWireElement(typemap.Field{Tree: typemap.Prim{Name: "number"}, GoKind: "uint8"}, style, checks) + ") : " + zodWireValue(typemap.ZodType(f, style), value, path, checks)
 	default:
 		switch n := typemap.Schema(f.Tree).(type) {
 		case typemap.Array:
@@ -130,7 +130,7 @@ func zodWireCheck(f typemap.Field, value, path string, style typemap.ZodStyle, c
 			keyCheck := "undefined"
 			if zodIntegerKind(keyField.GoKind) {
 				keyField.Tree = typemap.Prim{Name: "string"}
-				keyField.Type, keyField.JSONString, keyField.MapKey = "string", true, true
+				keyField.JSONString, keyField.MapKey = true, true
 				keyField.EnumValues = nil
 				keyCheck = checks.check(typemap.ZodType(keyField, style))
 			}
@@ -208,7 +208,7 @@ function $goMergeArray(raw: unknown, decode: (value: unknown) => unknown): unkno
 		case typemap.TypeDefInterface:
 			expression = zodMergeObjectExpression(def, "value", "previous")
 		case typemap.TypeDefAlias:
-			field := typemap.Field{Tree: def.Alias, Type: def.AliasOf}
+			field := typemap.Field{Tree: def.Alias}
 			if def.Underlying != nil {
 				field = *def.Underlying
 			}

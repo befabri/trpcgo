@@ -56,7 +56,7 @@ func expandZodInheritance(defs map[string]typemap.TypeDef, reachable map[string]
 			if base, ok := defs[baseName]; !ok || base.Kind != typemap.TypeDefInterface {
 				// A base mapped to a scalar such as time.Time has no object
 				// shape, so the type degrades to unknown.
-				def.Kind, def.AliasOf, def.Alias = typemap.TypeDefAlias, "unknown", typemap.Prim{Name: "unknown"}
+				def.Kind, def.Alias = typemap.TypeDefAlias, typemap.Prim{Name: "unknown"}
 				def.Fields, def.Refinements, def.Bases = nil, nil, nil
 				expanded[name] = def
 				return def, nil
@@ -156,7 +156,7 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 			return checkField(*def.Underlying, scope, path)
 		}
 		if def.Kind == typemap.TypeDefAlias {
-			return checkField(typemap.Field{Tree: def.Alias, Type: def.AliasOf}, typemap.ValidationScope{}, path)
+			return checkField(typemap.Field{Tree: def.Alias}, typemap.ValidationScope{}, path)
 		}
 		return nil
 	}

@@ -104,8 +104,8 @@ func TestMapperRenamesReservedTypeNames(t *testing.T) {
 	var names []string
 	for _, def := range m.Defs() {
 		names = append(names, def.Name)
-		if def.Name == "Envelope" && def.Fields[0].Type != "WireError" {
-			t.Errorf("Envelope.err references %q, want WireError", def.Fields[0].Type)
+		if def.Name == "Envelope" && Print(def.Fields[0].Tree) != "WireError" {
+			t.Errorf("Envelope.err references %q, want WireError", Print(def.Fields[0].Tree))
 		}
 	}
 	if want := []string{"Envelope", "WireError"}; !slices.Equal(names, want) {

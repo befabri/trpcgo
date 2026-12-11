@@ -1,7 +1,6 @@
 package codegen
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -9,8 +8,6 @@ import (
 
 	"github.com/befabri/trpcgo/internal/typemap"
 )
-
-func zodFieldType(f typemap.Field) string { return cmp.Or(f.ZodType, f.Type) }
 
 // scalarName returns a primitive or a declaration name for the zero-value helpers.
 func scalarName(t typemap.Type) string {
@@ -294,12 +291,12 @@ func zodRootCollections(defs map[string]typemap.TypeDef, reachable map[string]bo
 			visiting[ts] = true
 			field = *def.Underlying
 		}
-		return field.Element != nil && reachesStruct(zodElementField("", field.Element), visiting)
+		return field.Element != nil && reachesStruct(zodElementField(field.Element), visiting)
 	}
 	for name := range reachable {
 		def := defs[name]
 		if def.Kind == typemap.TypeDefAlias && def.Underlying != nil && def.Underlying.Element != nil &&
-			reachesStruct(zodElementField("", def.Underlying.Element), map[string]bool{name: true}) {
+			reachesStruct(zodElementField(def.Underlying.Element), map[string]bool{name: true}) {
 			collections[name] = true
 		}
 	}
@@ -354,7 +351,7 @@ func zodUnvalidatedTypes(defs map[string]typemap.TypeDef, reachable, collections
 				if scope.Element != nil {
 					child = *scope.Element
 				}
-				visitField(zodElementField("", field.Element), child, skip || scope.Element == nil && field.ArrayLen == nil)
+				visitField(zodElementField(field.Element), child, skip || scope.Element == nil && field.ArrayLen == nil)
 			}
 		}
 		if !skip && (!collections[ts] || scope.Element != nil) {

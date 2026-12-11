@@ -147,7 +147,7 @@ func TestValidationScopeReportsMalformedTokens(t *testing.T) {
 			if _, err := ParseValidationScope(ParseValidateTag(raw)); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("ParseValidationScope error = %v, want %q", err, tc.want)
 			}
-			f := Field{Name: "name", Type: "string", GoKind: "string"}
+			f := Field{Name: "name", Tree: Prim{Name: "string"}, GoKind: "string"}
 			ApplyValidateRules(&f, raw)
 			if !strings.Contains(f.ValidationError, tc.want) {
 				t.Fatalf("ValidationError = %q, want %q", f.ValidationError, tc.want)
@@ -155,7 +155,7 @@ func TestValidationScopeReportsMalformedTokens(t *testing.T) {
 		})
 	}
 	// Whitespace inside a parameter is validator's own syntax.
-	f := Field{Name: "name", Type: "string", GoKind: "string"}
+	f := Field{Name: "name", Tree: Prim{Name: "string"}, GoKind: "string"}
 	ApplyValidateRules(&f, `validate:"oneof=a b,startswith= ,endswith= x "`)
 	if f.ValidationError != "" {
 		t.Fatalf("parameter whitespace reported: %s", f.ValidationError)

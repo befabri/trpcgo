@@ -52,7 +52,7 @@ func TestPresenceFollowsOmissionOrder(t *testing.T) {
 // which line breaks alone leave at zero and a malformed payload cannot have.
 func TestByteSliceOmissionUsesDecodedSlice(t *testing.T) {
 	bytes := func(tag string) Field {
-		f := Field{Name: "data", Type: "string", GoKind: "[]byte"}
+		f := Field{Name: "data", Tree: Prim{Name: "string"}, GoKind: "[]byte"}
 		ApplyValidateRules(&f, "validate:"+strconv.Quote(tag))
 		return f
 	}
@@ -91,7 +91,7 @@ func TestRulesAreTypeChecked(t *testing.T) {
 		if len(InvalidZodRules(rules, kind)) != 0 {
 			t.Errorf("numeric on %s diagnosed as invalid", kind)
 		}
-		f := Field{Type: "number", GoKind: kind, Validate: rules}
+		f := Field{Tree: Prim{Name: "number"}, GoKind: kind, Validate: rules}
 		if strings.Contains(ZodType(f, ZodStandard), "regex") {
 			t.Errorf("numeric on %s emitted a regex", kind)
 		}

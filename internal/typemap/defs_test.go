@@ -18,7 +18,7 @@ func TestIsStringUnion(t *testing.T) {
 		{"negative numeric union", TypeDef{Kind: TypeDefUnion, UnionMembers: []string{"-1", "0"}}, false},
 		{"empty union", TypeDef{Kind: TypeDefUnion, UnionMembers: nil}, false},
 		{"interface", TypeDef{Kind: TypeDefInterface}, false},
-		{"alias", TypeDef{Kind: TypeDefAlias, AliasOf: "string"}, false},
+		{"alias", TypeDef{Kind: TypeDefAlias, Alias: Prim{Name: "string"}}, false},
 		{"non-union with stray members", TypeDef{Kind: TypeDefInterface, UnionMembers: []string{`"a"`}}, false},
 	}
 	for _, tc := range cases {
@@ -59,7 +59,7 @@ func TestCollectFieldsEmbeddedExtendsAndFlattening(t *testing.T) {
 	if len(fields) != 2 {
 		t.Fatalf("collectFields produced %d fields, want 2: %#v", len(fields), fields)
 	}
-	if fields[0].Name != "baseId" || fields[0].Type != "string" {
+	if fields[0].Name != "baseId" || Print(fields[0].Tree) != "string" {
 		t.Errorf("flattened embedded field = %#v, want baseId string", fields[0])
 	}
 	name := fields[1]
@@ -138,8 +138,8 @@ func TestAliasType(t *testing.T) {
 	if defs[0].Kind != TypeDefAlias {
 		t.Errorf("Kind = %v, want TypeDefAlias", defs[0].Kind)
 	}
-	if defs[0].AliasOf != "string" {
-		t.Errorf("AliasOf = %q, want %q", defs[0].AliasOf, "string")
+	if Print(defs[0].Alias) != "string" {
+		t.Errorf("AliasOf = %q, want %q", Print(defs[0].Alias), "string")
 	}
 }
 
@@ -363,11 +363,11 @@ func TestExtendsTokenResolution(t *testing.T) {
 		t.Fatal("User def not found")
 	}
 
-	if len(userDef.Extends) != 1 {
-		t.Fatalf("User.Extends = %v, want 1 entry", userDef.Extends)
+	if len(userDef.Bases) != 1 {
+		t.Fatalf("User.Extends = %v, want 1 entry", userDef.Bases)
 	}
-	if userDef.Extends[0] != "Base" {
-		t.Errorf("User.Extends[0] = %q, want %q", userDef.Extends[0], "Base")
+	if Print(userDef.Bases[0]) != "Base" {
+		t.Errorf("User.Extends[0] = %q, want %q", Print(userDef.Bases[0]), "Base")
 	}
 
 	for _, f := range userDef.Fields {

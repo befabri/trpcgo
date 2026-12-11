@@ -32,7 +32,7 @@ func TestEmbeddedFieldShadowedByOuterJSONField(t *testing.T) {
 		if def.Name != "Input" {
 			continue
 		}
-		if len(def.Fields) != 1 || def.Fields[0].Name != "value" || def.Fields[0].Type != "number" {
+		if len(def.Fields) != 1 || def.Fields[0].Name != "value" || Print(def.Fields[0].Tree) != "number" {
 			t.Fatalf("fields = %+v; encoding/json selects only the outer numeric value", def.Fields)
 		}
 		return
@@ -67,8 +67,8 @@ func TestJSONFieldDominance(t *testing.T) {
 				if def.Name != name {
 					continue
 				}
-				if len(def.Extends) != 0 || len(def.Fields) != len(encoded) {
-					t.Fatalf("fields=%+v extends=%v; JSON=%s", def.Fields, def.Extends, data)
+				if len(def.Bases) != 0 || len(def.Fields) != len(encoded) {
+					t.Fatalf("fields=%+v extends=%v; JSON=%s", def.Fields, def.Bases, data)
 				}
 				for _, field := range def.Fields {
 					v, ok := encoded[field.Name]
@@ -76,7 +76,7 @@ func TestJSONFieldDominance(t *testing.T) {
 						t.Fatalf("field %q is absent from JSON=%s", field.Name, data)
 					}
 					want := map[reflect.Kind]string{reflect.String: "string", reflect.Bool: "boolean", reflect.Float64: "number"}[reflect.TypeOf(v).Kind()]
-					if !ok || field.Type != want {
+					if !ok || Print(field.Tree) != want {
 						t.Errorf("field=%+v disagrees with JSON=%s", field, data)
 					}
 				}

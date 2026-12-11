@@ -138,7 +138,7 @@ func zodRefinementMessage(ref typemap.Refinement) string {
 func zodComparisonKind(field typemap.Field) string {
 	kind := field.GoKind
 	if kind == "" {
-		kind = field.Type
+		kind = field.Primitive()
 	}
 	switch kind {
 	case "[]byte", "json.RawMessage":
@@ -368,7 +368,7 @@ func zodArrayElementZero(value string, element *typemap.ElementType) string {
 	if element.GoKind == "time.Time" {
 		return "$goTimeCompare(" + value + ", \"0001-01-01T00:00:00Z\") === 0"
 	}
-	if zero := zodGoZero(typemap.Field{GoKind: element.GoKind, Type: element.Type}); zero != "" {
+	if zero := zodGoZero(typemap.Field{GoKind: element.GoKind, Tree: element.Tree}); zero != "" {
 		return value + " === " + zero
 	}
 	return ""
@@ -393,7 +393,7 @@ func zodGoZero(field typemap.Field) string {
 	}
 	kind := field.GoKind
 	if kind == "" {
-		kind = field.Type
+		kind = field.Primitive()
 	}
 	switch kind {
 	case "number", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "float32", "float64":

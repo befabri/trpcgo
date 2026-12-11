@@ -342,11 +342,10 @@ func writeStaticValidationContract(t *testing.T, pkg *types.Package, cases []val
 		if obj == nil {
 			t.Fatalf("missing static fixture type %q", tc.Type)
 		}
-		procs = append(procs, codegen.ProcEntry{Path: tc.Type, ProcType: "query", Input: m.Tree(obj.Type()), Output: typemap.Prim{Name: "string"}, OutputTS: "string"})
+		procs = append(procs, codegen.ProcEntry{Path: tc.Type, ProcType: "query", Input: m.Tree(obj.Type()), Output: typemap.Prim{Name: "string"}})
 	}
 	for i := range procs {
 		procs[i].Input = m.Resolve(procs[i].Input)
-		procs[i].InputTS = typemap.Print(procs[i].Input)
 	}
 	var out bytes.Buffer
 	if err := codegen.WriteZodSchemas(&out, procs, m.Defs(), zodStyle(mini), codegen.ZodOptions{Validation: program}); err != nil {
@@ -406,12 +405,10 @@ func generateTypeGraphContract(t *testing.T, mini, static bool, names []string, 
 		var procs []codegen.ProcEntry
 		for _, name := range names {
 			typ := pkg.Scope().Lookup(name).Type()
-			procs = append(procs, codegen.ProcEntry{Path: name, ProcType: "query", Input: mapper.Tree(typ), Output: typemap.Prim{Name: "string"}, OutputTS: "string"})
+			procs = append(procs, codegen.ProcEntry{Path: name, ProcType: "query", Input: mapper.Tree(typ), Output: typemap.Prim{Name: "string"}})
 		}
 		for i := range procs {
 			procs[i].Input = mapper.Resolve(procs[i].Input)
-			procs[i].InputTS = typemap.Print(procs[i].Input)
-			procs[i].InputZod = typemap.PrintZod(procs[i].Input)
 		}
 		writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{})
 	} else {

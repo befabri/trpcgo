@@ -27,33 +27,25 @@ const (
 
 // TypeDef represents a top-level TypeScript type declaration.
 type TypeDef struct {
-	ID              string // fully-qualified: "github.com/foo/models.User"
-	PkgPath         string
-	PkgName         string
-	Name            string
-	Kind            TypeDefKind
-	Comment         string // Go doc comment → JSDoc
-	TypeParams      []string
-	TypeParamBounds []string // TypeScript constraint per TypeParams entry; "" leaves it unconstrained.
-	ZodExtends      []string // Concrete schema identities for generic inheritance bases.
-	Extends         []string
-	ExtendsAt       []int // Own fields declared before each Extends base; nil places every base first.
-	Refinements     []Refinement
-	Fields          []Field   // Kind == TypeDefInterface
-	UnionMembers    []string  // Kind == TypeDefUnion (TS-formatted values)
-	AliasOf         string    // Kind == TypeDefAlias (e.g., "string")
-	Underlying      *Field    // Go metadata of a union's or alias's underlying type.
-	Specializations []TypeDef // Concrete generic schemas; TypeScript keeps the generic declaration.
-	InstanceOf      string    // Fully instantiated generic TypeScript type for a specialization.
-	// Expansions maps each instantiation of a generic alias to the TypeScript
-	// type of its right-hand side, which is the same Go type.
-	Expansions map[string]string
+	ID           string // fully-qualified: "github.com/foo/models.User"
+	PkgPath      string
+	PkgName      string
+	Name         string
+	Kind         TypeDefKind
+	Comment      string // Go doc comment → JSDoc
+	TypeParams   []string
+	ExtendsAt    []int // Own fields declared before each Extends base; nil places every base first.
+	Refinements  []Refinement
+	Fields       []Field  // Kind == TypeDefInterface
+	UnionMembers []string // Kind == TypeDefUnion (TS-formatted values)
 
-	Alias     Type            // AliasOf as a tree.
-	Bases     []Extend        // Extends as trees, which print as ZodExtends for Zod.
-	Arguments map[string]Type // Type parameters in tstype tags of this specialization.
-	Instance  Type            // InstanceOf as a tree.
-	Bounds    []Type          // TypeParamBounds as trees; nil leaves a parameter unconstrained.
+	Underlying      *Field          // Go metadata of a union's or alias's underlying type.
+	Specializations []TypeDef       // Concrete generic schemas; TypeScript keeps the generic declaration.
+	Alias           Type            // Right-hand side of a type alias.
+	Bases           []Extend        // Embedded types that the interface extends.
+	Arguments       map[string]Type // Type parameters in tstype tags of this specialization.
+	Instance        Type            // Fully applied generic type of a concrete schema.
+	Bounds          []Type          // Constraints by parameter, nil where unconstrained.
 }
 
 // IsStringUnion reports whether this is a non-empty string-literal union.
@@ -84,34 +76,34 @@ type ElementType struct {
 	ArrayLen      *int64          // Fixed Go array length; nil for slices and legacy metadata.
 	EnumValues    []string        // Declared constant union values, formatted as TypeScript literals.
 	GoType        string          // Go type display for validator fallback comparisons.
-	Type          string
-	Tree          Type
-	Inline        *TypeDef // Anonymous struct metadata.
-	Key           *ElementType
-	GoKind        string
-	IsPointer     bool
-	Element       *ElementType
+
+	Tree      Type
+	Inline    *TypeDef // Anonymous struct metadata.
+	Key       *ElementType
+	GoKind    string
+	IsPointer bool
+	Element   *ElementType
 }
 
 // Field represents a field in a TypeScript interface.
 type Field struct {
-	ValidatorKind     string // Dereferenced validator kind, independent of JSON/Zod mapping.
-	Equality          *GoEqualityType
-	GoName            string   // Original Go field name, before JSON renaming/promotion.
-	TypeOverride      bool     // Explicit tstype; public writers must preserve the supplied type.
-	ValidationError   string   // Configuration/tag errors reported before schema output.
-	ArrayLen          *int64   // Fixed Go array length, including zero-length arrays.
-	WhenAnyPresent    []string // JSON siblings that instantiate the same embedded pointer.
-	EnumValues        []string // Declared constant union values, retained across JSON string encoding.
-	GoType            string   // Go type display for validator fallback comparisons.
-	Inline            *TypeDef // Anonymous struct metadata.
-	Key               *ElementType
-	MapKey            bool // Value is a JSON object key.
-	JSONString        bool // encoding/json string option for supported scalar kinds.
-	Name              string
-	Type              string
-	Tree              Type   // Type as a tree; nil where only Type is known.
-	ZodType           string // Schema type, preserving Go generic identity and ignoring tstype overrides.
+	ValidatorKind string // Dereferenced validator kind, independent of JSON/Zod mapping.
+	Equality      *GoEqualityType
+	GoName        string // Original Go field name, before JSON renaming/promotion.
+
+	ValidationError string   // Configuration/tag errors reported before schema output.
+	ArrayLen        *int64   // Fixed Go array length, including zero-length arrays.
+	WhenAnyPresent  []string // JSON siblings that instantiate the same embedded pointer.
+	EnumValues      []string // Declared constant union values, retained across JSON string encoding.
+	GoType          string   // Go type display for validator fallback comparisons.
+	Inline          *TypeDef // Anonymous struct metadata.
+	Key             *ElementType
+	MapKey          bool // Value is a JSON object key.
+	JSONString      bool // encoding/json string option for supported scalar kinds.
+	Name            string
+
+	Tree Type // Public type, including its schema substitutions.
+
 	GoKind            string // Go kind for Zod: "string", "int", "int32", "float64", etc.
 	IsPointer         bool   // original Go field was a pointer; affects validate:"required" semantics
 	Optional          bool
@@ -127,7 +119,7 @@ type Field struct {
 	ZodOmit           bool           // zod_omit:"true" — exclude from Zod schema
 }
 
-// Mapper converts Go types to TypeScript type strings and collects interface definitions.
+// Mapper maps Go types to TypeScript types and collects interface definitions.
 type Mapper struct {
 	validation      *ValidationProgram
 	defs            map[string]TypeDef  // key = TypeID (fully-qualified)
@@ -449,7 +441,6 @@ func (m *Mapper) resolveStructDef(id, name string, named *types.Named) {
 	}
 	def.Refinements = m.collectSchemaFields(st, &def.Fields, &def.Bases, &def.ExtendsAt, meta.FieldComments)
 	def.Bounds = typeParamBounds(named.TypeParams(), st)
-	def.TypeParamBounds = printBounds(def.Bounds)
 	m.defs[id] = def
 }
 
@@ -462,16 +453,16 @@ func (m *Mapper) registerUnion(id, name string, meta TypeMeta, obj types.Object)
 	underlying := obj.Type().Underlying()
 	params, bounds := declarationTypeParams(obj, underlying)
 	m.defs[id] = TypeDef{
-		ID:              id,
-		PkgPath:         pkgPath(obj),
-		PkgName:         pkgName(obj),
-		Name:            name,
-		Kind:            TypeDefUnion,
-		Comment:         meta.Comment,
-		UnionMembers:    meta.ConstValues,
-		Underlying:      m.typeField(underlying),
-		TypeParams:      params,
-		TypeParamBounds: printBounds(bounds), Bounds: bounds,
+		ID:           id,
+		PkgPath:      pkgPath(obj),
+		PkgName:      pkgName(obj),
+		Name:         name,
+		Kind:         TypeDefUnion,
+		Comment:      meta.Comment,
+		UnionMembers: meta.ConstValues,
+		Underlying:   m.typeField(underlying),
+		TypeParams:   params,
+		Bounds:       bounds,
 	}
 }
 
@@ -489,9 +480,9 @@ func (m *Mapper) registerAlias(id, name string, underlying types.Type, meta Type
 	m.defs[id] = TypeDef{ID: id, PkgPath: pkgPath(obj), PkgName: pkgName(obj), Name: name, Kind: TypeDefAlias, Alias: alias,
 		Comment: meta.Comment,
 
-		Underlying:      m.typeField(underlying),
-		TypeParams:      params,
-		TypeParamBounds: printBounds(bounds), Bounds: bounds,
+		Underlying: m.typeField(underlying),
+		TypeParams: params,
+		Bounds:     bounds,
 	}
 }
 
@@ -606,8 +597,6 @@ func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty 
 	applyTSTypeTag(&f, tstag, hasTSTag)
 	f.Comment = fieldComment(tag, fieldComments, index)
 	f.ZodOmit = ParseZodOmitTag(tag)
-	f.Type = Print(f.Tree)
-	f.ZodType = PrintZod(f.Tree)
 	return f
 }
 
@@ -616,7 +605,6 @@ func applyTSTypeTag(f *Field, tstag TSTypeTag, ok bool) {
 		return
 	}
 	if tstag.Type != "" {
-		f.TypeOverride = true
 		f.Tree = Opaque{Source: tstag.Type, Actual: f.Tree}
 
 	}

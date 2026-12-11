@@ -36,7 +36,7 @@ func TestRecursiveNamedContainersRetainIdentity(t *testing.T) {
 	defs := mapper.Defs()
 	expected := map[string]string{"Tree": "Record<string, Tree>", "List": "List[]", "Nodes": "Record<string, Edges>", "Edges": "Nodes[]"}
 	for _, def := range defs {
-		if def.Kind != TypeDefAlias || def.AliasOf != expected[def.Name] || def.Underlying == nil || def.Underlying.Element == nil {
+		if def.Kind != TypeDefAlias || Print(def.Alias) != expected[def.Name] || def.Underlying == nil || def.Underlying.Element == nil {
 			t.Errorf("recursive definition lost metadata: %#v", def)
 		}
 	}
@@ -53,12 +53,12 @@ func TestConcreteGenericMetadataPreservesKindsAndDeclarations(t *testing.T) {
 	var boxes, values int
 	for _, def := range defs {
 		if def.Name == "Input" {
-			if def.Fields[0].Type != "Box<string>" || def.Fields[1].Type != "Box<number>" || def.Fields[2].Type != "Values<number>" {
+			if Print(def.Fields[0].Tree) != "Box<string>" || Print(def.Fields[1].Tree) != "Box<number>" || Print(def.Fields[2].Tree) != "Values<number>" {
 				t.Fatalf("generic TS contract changed: %#v", def.Fields)
 			}
 		}
 		if def.Name == "Box" {
-			if len(def.TypeParams) != 1 || def.TypeParams[0] != "T" || def.Fields[0].Type != "T" {
+			if len(def.TypeParams) != 1 || def.TypeParams[0] != "T" || Print(def.Fields[0].Tree) != "T" {
 				t.Fatalf("generic declaration was specialized: %#v", def)
 			}
 			for _, instance := range def.Specializations {
@@ -82,20 +82,20 @@ func TestConcreteGenericMetadataPreservesKindsAndDeclarations(t *testing.T) {
 	}
 }
 
-func TestAnonymousFieldMetadataAndTokenResolution(t *testing.T) {
+func TestAnonymousFieldMetadataAndNameResolution(t *testing.T) {
 	pkg := graphTypes(t, "type Node struct { Inline struct { Count int8 `json:\"count\" validate:\"min=1\"`; Secret string `json:\"secret\" zod_omit:\"true\"`; Next *Node }; Items []struct { Count int8 `validate:\"min=1\"` } }")
 	mapper := NewMapper(nil)
 	mapper.Tree(pkg.Scope().Lookup("Node").Type())
 	first := mapper.Defs()[0]
 	inline := first.Fields[0].Inline
-	if inline == nil || inline.Fields[0].GoKind != "int8" || len(inline.Fields[0].Validate) != 1 || !inline.Fields[1].ZodOmit || inline.Fields[2].Type != "Node" {
+	if inline == nil || inline.Fields[0].GoKind != "int8" || len(inline.Fields[0].Validate) != 1 || !inline.Fields[1].ZodOmit || Print(inline.Fields[2].Tree) != "Node" {
 		t.Fatalf("anonymous metadata lost: %#v", inline)
 	}
 	if first.Fields[1].Element.Inline == nil || len(first.Fields[1].Element.Inline.Fields[0].Validate) != 1 {
 		t.Fatalf("element metadata lost: %#v", first.Fields[1])
 	}
-	first.Fields[0].Inline.Fields[0].Type = "corrupted"
-	if got := mapper.Defs()[0].Fields[0].Inline.Fields[0].Type; got != "number" {
+	first.Fields[0].Inline.Fields[0].Tree = Prim{Name: "corrupted"}
+	if got := Print(mapper.Defs()[0].Fields[0].Inline.Fields[0].Tree); got != "number" {
 		t.Fatalf("Defs mutated mapper metadata: %s", got)
 	}
 }
@@ -108,7 +108,7 @@ func TestEnumMapKeysAreSparse(t *testing.T) {
 		if def.Name != "Input" {
 			continue
 		}
-		if def.Fields[0].Type != "State" || def.Fields[1].Type != "Partial<Record<State, number>>" || def.Fields[1].Key.Type != "State" {
+		if Print(def.Fields[0].Tree) != "State" || Print(def.Fields[1].Tree) != "Partial<Record<State, number>>" || Print(def.Fields[1].Key.Tree) != "State" {
 			t.Fatalf("enum references or sparse map type lost: %#v", def.Fields)
 		}
 	}
@@ -130,10 +130,10 @@ func TestPointerAliasesAndNamedBytesPreserveWireKinds(t *testing.T) {
 	if f := input.Fields[0]; f.GoKind != "int8" || !f.IsPointer || !f.Optional {
 		t.Fatalf("pointer alias metadata lost: %#v", f)
 	}
-	if f := input.Fields[1]; f.GoKind != "[]byte" || f.Type != "string" {
+	if f := input.Fields[1]; f.GoKind != "[]byte" || Print(f.Tree) != "string" {
 		t.Fatalf("named byte slice should use base64 wire representation: %#v", f)
 	}
-	if f := input.Fields[2]; f.Type != "number" || f.ZodType != "number" || f.GoKind != "int8" {
+	if f := input.Fields[2]; Print(f.Tree) != "number" || PrintZod(f.Tree) != "number" || f.GoKind != "int8" {
 		t.Fatalf("phantom generic scalar should retain its underlying kind: %#v", f)
 	}
 }
@@ -146,11 +146,11 @@ func TestGenericAliasUsesConcreteSchemaType(t *testing.T) {
 		switch def.Name {
 		case "Input":
 			f := def.Fields[0]
-			if f.Type != "Numeric<string>" || f.ZodType != "number" || f.GoKind != "int8" {
+			if Print(f.Tree) != "Numeric<string>" || PrintZod(f.Tree) != "number" || f.GoKind != "int8" {
 				t.Fatalf("generic alias lost scalar schema: %#v", f)
 			}
 		case "Numeric":
-			if len(def.TypeParams) != 1 || def.TypeParams[0] != "T" || def.AliasOf != "number" {
+			if len(def.TypeParams) != 1 || def.TypeParams[0] != "T" || Print(def.Alias) != "number" {
 				t.Fatalf("generic alias declaration lost parameters: %#v", def)
 			}
 		}
@@ -183,11 +183,11 @@ func TestRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 					def = candidate.Specializations[0]
 				}
 			}
-			if def.AliasOf != tc.alias || def.Underlying == nil {
+			if Print(def.Alias) != tc.alias || def.Underlying == nil {
 				t.Fatalf("recursive definition = %#v, want alias %s", def, tc.alias)
 			}
 			field := inlineField(t, def.Underlying.Element, tc.field)
-			if !strings.HasPrefix(field.Type, tc.def) || field.Element != nil || field.Inline != nil {
+			if !strings.HasPrefix(Print(field.Tree), tc.def) || field.Element != nil || field.Inline != nil {
 				t.Fatalf("recursive field was expanded past its named reference: %#v", field)
 			}
 		})
@@ -201,7 +201,7 @@ func TestRecursiveNamedPointerIsUntyped(t *testing.T) {
 	mapper := NewMapper(nil)
 	mapper.Tree(pkg.Scope().Lookup("Input").Type())
 	defs := mapper.Defs()
-	if len(defs) != 1 || len(defs[0].Fields) != 1 || defs[0].Fields[0].Type != "{ next?: unknown }" {
+	if len(defs) != 1 || len(defs[0].Fields) != 1 || Print(defs[0].Fields[0].Tree) != "{ next?: unknown }" {
 		t.Fatalf("recursive named pointer = %#v", defs)
 	}
 }
@@ -285,15 +285,15 @@ type Input struct {
 	want := map[string][]string{"Dict": {"string", ""}, "Box": {"string | number"}}
 	for _, def := range mapper.Defs() {
 		if len(def.TypeParams) == 0 {
-			if def.TypeParamBounds != nil {
-				t.Errorf("%s: instantiation carries bounds %q", def.Name, def.TypeParamBounds)
+			if printBounds(def.Bounds) != nil {
+				t.Errorf("%s: instantiation carries bounds %q", def.Name, printBounds(def.Bounds))
 			}
 			continue
 		}
 		if bounds, ok := want[def.Name]; !ok {
 			t.Errorf("unexpected generic declaration %s", def.Name)
-		} else if !slices.Equal(def.TypeParamBounds, bounds) {
-			t.Errorf("%s bounds = %q, want %q", def.Name, def.TypeParamBounds, bounds)
+		} else if !slices.Equal(printBounds(def.Bounds), bounds) {
+			t.Errorf("%s bounds = %q, want %q", def.Name, printBounds(def.Bounds), bounds)
 		}
 		delete(want, def.Name)
 	}
@@ -397,7 +397,19 @@ func TestNamedPointerField(t *testing.T) {
 	m := NewMapper(nil)
 	m.Tree(pkg.Scope().Lookup("Input").Type())
 	f := m.Defs()[0].Fields[0]
-	if !f.IsPointer || !f.Optional || f.GoKind != "struct" || f.Type != "Leaf" {
+	if !f.IsPointer || !f.Optional || f.GoKind != "struct" || Print(f.Tree) != "Leaf" {
 		t.Errorf("named pointer lost its target: %+v", f)
 	}
+}
+func printBounds(bounds []Type) []string {
+	if len(bounds) == 0 {
+		return nil
+	}
+	prints := make([]string, len(bounds))
+	for i, b := range bounds {
+		if b != nil {
+			prints[i] = Print(b)
+		}
+	}
+	return prints
 }

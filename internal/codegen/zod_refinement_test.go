@@ -126,9 +126,9 @@ func TestRefinementOmitzeroDereferencesPointers(t *testing.T) {
 		want  string
 	}{
 		{"quoted integer compares as bigint", typemap.Field{GoKind: "int64", JSONString: true, IsPointer: true}, `data.b == null || data.b === "null" || BigInt((data.b === "null" ? "0" : data.b)) === 0n`},
-		{"fixed array tests every element", typemap.Field{GoKind: "array", Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}}, Type: "number[]", ArrayLen: &two, IsPointer: true}, "data.b == null || ((value: unknown) => { try { return "},
-		{"slice tests its length", typemap.Field{GoKind: "slice", Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}}, Type: "number[]", IsPointer: true}, "data.b == null || (data.b?.length ?? 0) === 0"},
-		{"map tests its size", typemap.Field{GoKind: "map", Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Prim{Name: "number"}}, Type: "Record<string, number>", IsPointer: true}, "data.b == null || Object.keys(data.b ?? {}).length === 0"},
+		{"fixed array tests every element", typemap.Field{GoKind: "array", Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}}, ArrayLen: &two, IsPointer: true}, "data.b == null || ((value: unknown) => { try { return "},
+		{"slice tests its length", typemap.Field{GoKind: "slice", Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}}, IsPointer: true}, "data.b == null || (data.b?.length ?? 0) === 0"},
+		{"map tests its size", typemap.Field{GoKind: "map", Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Prim{Name: "number"}}, IsPointer: true}, "data.b == null || Object.keys(data.b ?? {}).length === 0"},
 		{"time tests Go's zero spelling", typemap.Field{GoKind: "time.Time", IsPointer: true}, `text.endsWith("Z")`},
 		{"string compares with its zero", typemap.Field{GoKind: "string", IsPointer: true}, `data.b == null || data.b === ""`},
 	} {

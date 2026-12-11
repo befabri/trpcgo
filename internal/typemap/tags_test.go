@@ -506,7 +506,7 @@ func TestResolveLeavesOverrideTextIntact(t *testing.T) {
 	pkg := graphTypes(t, "type User struct { Value string `tstype:\"'§example.com/graph.User§'\"` }")
 	m := NewMapper(nil)
 	m.Tree(pkg.Scope().Lookup("User").Type())
-	if got := m.Defs()[0].Fields[0].Type; got != "'§example.com/graph.User§'" {
+	if got := Print(m.Defs()[0].Fields[0].Tree); got != "'§example.com/graph.User§'" {
 		t.Errorf("override changed to %s", got)
 	}
 }

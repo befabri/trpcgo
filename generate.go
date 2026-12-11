@@ -135,7 +135,6 @@ func (r *Router) convertProcedures(validation *typemap.ValidationProgram) ([]cod
 		p := &entries[i]
 		p.Input = typemap.ResolveType(p.Input, display)
 		p.Output = typemap.ResolveType(p.Output, display)
-		p.InputTS, p.OutputTS = typemap.Print(p.Input), typemap.Print(p.Output)
 	}
 
 	// Convert reflect defs to typemap.TypeDef for the shared writer.
@@ -405,16 +404,12 @@ func reflectMappedField(f reflect.StructField, defs *reflectDefs, jsonName strin
 	field.Name, field.GoName, field.Optional = jsonName, f.Name, omitempty || f.Type.Kind() == reflect.Pointer
 	field.JSONString = typemap.JSONStringOption(string(f.Tag), field.GoKind)
 	if field.JSONString {
-		field.Type = "string"
 		field.Tree = typemap.Prim{Name: "string"}
 	}
 	typemap.ApplyValidation(&field, string(f.Tag), defs.validation)
 
 	if hasTSTag {
 		if tstag.Type != "" {
-			field.TypeOverride = true
-			field.ZodType = field.Type
-			field.Type = tstag.Type
 			field.Tree = typemap.Opaque{Source: tstag.Type, Actual: field.Tree}
 		}
 		field.Readonly = tstag.Readonly
@@ -549,7 +544,7 @@ func reflectTypeID(pkgPath, name, mainPath string) string {
 }
 
 func descriptorField(d *typemap.ElementType) *typemap.Field {
-	return &typemap.Field{Tree: d.Tree, Type: typemap.Print(d.Tree), Equality: d.Equality, ArrayLen: d.ArrayLen, GoKind: d.GoKind, ValidatorKind: d.ValidatorKind, GoType: d.GoType, IsPointer: d.IsPointer, Inline: d.Inline, Element: d.Element, Key: d.Key}
+	return &typemap.Field{Tree: d.Tree, Equality: d.Equality, ArrayLen: d.ArrayLen, GoKind: d.GoKind, ValidatorKind: d.ValidatorKind, GoType: d.GoType, IsPointer: d.IsPointer, Inline: d.Inline, Element: d.Element, Key: d.Key}
 }
 
 // reflectDescribeType records the element chain and anonymous objects of t.

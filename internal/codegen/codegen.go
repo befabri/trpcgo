@@ -13,19 +13,11 @@ import (
 	"github.com/befabri/trpcgo/internal/typemap"
 )
 
-// ProcEntry is a procedure with pre-converted TypeScript type strings.
+// ProcEntry is a procedure with its input and output types.
 type ProcEntry struct {
 	Path          string
 	ProcType      string
 	Input, Output typemap.Type
-	InputTS       string
-	// InputZod names the input's concrete schema, which differs from InputTS
-	// when distinct Go types map to the same TypeScript type.
-	InputZod string
-	OutputTS string
-	// OutputZod names the output's concrete Go type where generic arguments
-	// erase information from OutputTS.
-	OutputZod string
 }
 
 // GenerateResult holds the converted procedures and type definitions of a
@@ -49,7 +41,7 @@ type SkippedType struct {
 }
 
 // Prepare converts static analysis results into codegen entries: procedures
-// with TypeScript type strings and the type definitions they and the exported
+// with TypeScript types and the type definitions they and the exported
 // types reference. It performs no I/O; pass the result to [WriteAppRouter],
 // [WriteTypes], [WriteZodSchemas], or [WriteEnums]. validation is the compiled
 // Zod configuration, or nil.
@@ -83,11 +75,7 @@ func Prepare(result *analysis.Result, metas map[string]typemap.TypeMeta, validat
 	for i := range procs {
 		p := &procs[i]
 		p.Input, p.Output = mapper.Resolve(p.Input), mapper.Resolve(p.Output)
-		p.InputTS, p.InputZod = typemap.Print(p.Input), typemap.PrintZod(p.Input)
-		p.OutputTS, p.OutputZod = typemap.Print(p.Output), typemap.PrintZod(p.Output)
-		if p.OutputZod == p.OutputTS {
-			p.OutputZod = ""
-		}
+
 	}
 	gen := &GenerateResult{Procs: procs, Defs: mapper.Defs()}
 	declared := make(map[string]typemap.TypeDef, len(gen.Defs))
@@ -306,7 +294,7 @@ func declarationBody(def typemap.TypeDef) string {
 	case typemap.TypeDefUnion:
 		// The open member keeps the constants as autocomplete suggestions while
 		// admitting every value Go allows; validate:"oneof=..." closes the set.
-		underlying := enumUnderlyingField(def).Type
+		underlying := enumUnderlyingField(def).Primitive()
 		open := underlying
 		// A number intersection cannot serve as a numeric Record index
 		// signature, so only string is intersected with {}.
@@ -571,10 +559,10 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 			}
 			result = n
 		case typemap.Array:
-			n.Elem = fieldType(n.Elem, zodElementField("", field.Element), context || field.ArrayLen != nil)
+			n.Elem = fieldType(n.Elem, zodElementField(field.Element), context || field.ArrayLen != nil)
 			result = n
 		case typemap.Record:
-			n.Value = fieldType(n.Value, zodElementField("", field.Element), context)
+			n.Value = fieldType(n.Value, zodElementField(field.Element), context)
 			result = n
 		case typemap.Ref:
 			if n.Alias {

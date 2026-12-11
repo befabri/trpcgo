@@ -8,7 +8,7 @@ import (
 )
 
 func TestZodTypedChecksRenderBothStyles(t *testing.T) {
-	f := Field{Type: "string", GoKind: "string", Validate: []ValidateRule{{Tag: "min", Param: "2"}, {Tag: "max", Param: "8"}, {Tag: "contains", Param: "a)b"}}}
+	f := Field{Tree: Prim{Name: "string"}, GoKind: "string", Validate: []ValidateRule{{Tag: "min", Param: "2"}, {Tag: "max", Param: "8"}, {Tag: "contains", Param: "a)b"}}}
 	for _, style := range []ZodStyle{ZodStandard, ZodMini} {
 		got := ZodType(f, style)
 		if !strings.Contains(got, `"a)b"`) {
@@ -25,14 +25,14 @@ func TestZodNumericParamsRejectUnsafeLiterals(t *testing.T) {
 	}{
 		{
 			name: "numeric constraint injection",
-			field: Field{Type: "number", GoKind: "int", Validate: []ValidateRule{
+			field: Field{Tree: Prim{Name: "number"}, GoKind: "int", Validate: []ValidateRule{
 				{Tag: "min", Param: `1); evil()`},
 			}},
 			want: "z.int()",
 		},
 		{
 			name: "numeric oneof injection",
-			field: Field{Type: "number", GoKind: "int", Validate: []ValidateRule{
+			field: Field{Tree: Prim{Name: "number"}, GoKind: "int", Validate: []ValidateRule{
 				{Tag: "oneof", Param: `1 2); evil()`},
 			}},
 			want: "z.int()",
@@ -53,7 +53,7 @@ func TestZodNumericParamsRejectUnsafeLiterals(t *testing.T) {
 }
 
 func TestZodNumericLenMiniEmitsEqualityRange(t *testing.T) {
-	f := Field{Type: "number", GoKind: "int", Validate: []ValidateRule{
+	f := Field{Tree: Prim{Name: "number"}, GoKind: "int", Validate: []ValidateRule{
 		{Tag: "len", Param: "5"},
 	}}
 
@@ -109,7 +109,7 @@ func TestZodNumberAndLengthLiteralsNormalizeSafeForms(t *testing.T) {
 }
 
 func TestZodMiniStringConstraintsWithClosingParen(t *testing.T) {
-	f := Field{Type: "string", GoKind: "string", Validate: []ValidateRule{
+	f := Field{Tree: Prim{Name: "string"}, GoKind: "string", Validate: []ValidateRule{
 		{Tag: "startswith", Param: ")"},
 		{Tag: "contains", Param: "a)b"},
 	}}
@@ -335,7 +335,7 @@ func TestParseZodOmitTag(t *testing.T) {
 // An unparseable length parameter on a string comparison tag must be dropped
 // (and flagged via InvalidZod), never emitted as code.
 func TestZodStringLengthComparisonRejectsInvalidParam(t *testing.T) {
-	f := Field{Name: "code", Type: "string", GoKind: "string",
+	f := Field{Name: "code", Tree: Prim{Name: "string"}, GoKind: "string",
 		Validate: []ValidateRule{{Tag: "gt", Param: "1); evil()"}}}
 
 	if got := ZodType(f, ZodStandard); got != "z.string()" {

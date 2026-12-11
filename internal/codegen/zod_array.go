@@ -16,7 +16,7 @@ func zodNeedsFixedArrays(defs map[string]typemap.TypeDef, reachable map[string]b
 		if f.ZodOmit {
 			return false
 		}
-		return f.ArrayLen != nil || f.Inline != nil && definition(*f.Inline) || f.Element != nil && field(zodElementField("", f.Element))
+		return f.ArrayLen != nil || f.Inline != nil && definition(*f.Inline) || f.Element != nil && field(zodElementField(f.Element))
 	}
 	definition = func(d typemap.TypeDef) bool {
 		for _, f := range d.Fields {
@@ -146,7 +146,7 @@ func zodZeroValue(field typemap.Field) string {
 		return typemap.ZodStringLiteral(zero)
 	}
 	if field.ArrayLen != nil {
-		return "Array.from({length: " + strconv.FormatInt(*field.ArrayLen, 10) + "}, () => " + zodZeroValue(zodElementField("", field.Element)) + ")"
+		return "Array.from({length: " + strconv.FormatInt(*field.ArrayLen, 10) + "}, () => " + zodZeroValue(zodElementField(field.Element)) + ")"
 	}
 	if field.Inline != nil {
 		return zodZeroObject(*field.Inline)
@@ -213,9 +213,9 @@ func zodArrayContexts(defs map[string]typemap.TypeDef, reachable map[string]bool
 		ts := schemaName(field.Tree)
 		if field.Element != nil {
 			if _, array := typemap.Schema(field.Tree).(typemap.Array); field.ArrayLen != nil || array {
-				visitField(zodElementField("", field.Element), context || field.ArrayLen != nil)
+				visitField(zodElementField(field.Element), context || field.ArrayLen != nil)
 			} else if _, ok := typemap.Schema(field.Tree).(typemap.Record); ok {
-				visitField(zodElementField("", field.Element), context)
+				visitField(zodElementField(field.Element), context)
 			}
 		}
 		if context {

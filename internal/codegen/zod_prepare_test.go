@@ -15,10 +15,10 @@ import (
 func numericGenericDefinitions() []typemap.TypeDef {
 	return []typemap.TypeDef{{
 		Name: "Box", Kind: typemap.TypeDefInterface, TypeParams: []string{"T"},
-		Fields: []typemap.Field{{Name: "value", Tree: typemap.Param{Name: "T"}, Type: "T"}},
+		Fields: []typemap.Field{{Name: "value", Tree: typemap.Param{Name: "T"}}},
 		Specializations: []typemap.TypeDef{
-			{Name: "BoxInt8", Kind: typemap.TypeDefInterface, Instance: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}, InstanceOf: "Box<number>", Fields: []typemap.Field{{Name: "value", Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "int8"}}},
-			{Name: "BoxInt16", Kind: typemap.TypeDefInterface, Instance: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}, InstanceOf: "Box<number>", Fields: []typemap.Field{{Name: "value", Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "int16"}}},
+			{Name: "BoxInt8", Kind: typemap.TypeDefInterface, Instance: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}, Fields: []typemap.Field{{Name: "value", Tree: typemap.Prim{Name: "number"}, GoKind: "int8"}}},
+			{Name: "BoxInt16", Kind: typemap.TypeDefInterface, Instance: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}, Fields: []typemap.Field{{Name: "value", Tree: typemap.Prim{Name: "number"}, GoKind: "int16"}}},
 		},
 	}}
 }
@@ -35,16 +35,16 @@ func TestZodRejectsUnresolvedProcedure(t *testing.T) {
 func TestZodSpecializationUsesConcreteNestedMetadata(t *testing.T) {
 	defs := append(numericGenericDefinitions(), typemap.TypeDef{
 		Name: "Input", Kind: typemap.TypeDefInterface,
-		Fields: []typemap.Field{{Name: "details", Tree: typemap.Object{Fields: []typemap.Field{{Name: "narrow", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}}, {Name: "wide", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}}}}, Type: "{ narrow: Box<number>; wide: Box<number> }", Inline: &typemap.TypeDef{
+		Fields: []typemap.Field{{Name: "details", Tree: typemap.Object{Fields: []typemap.Field{{Name: "narrow", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}}, {Name: "wide", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}}}}, Inline: &typemap.TypeDef{
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "narrow", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}, Zod: typemap.Ref{ID: "BoxInt8"}}, Type: "Box<number>", ZodType: "BoxInt8"},
-				{Name: "wide", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}, Zod: typemap.Ref{ID: "BoxInt16"}}, Type: "Box<number>", ZodType: "BoxInt16"},
+				{Name: "narrow", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}, Zod: typemap.Ref{ID: "BoxInt8"}}},
+				{Name: "wide", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}, Zod: typemap.Ref{ID: "BoxInt16"}}},
 			},
 		}}},
 	})
 	defs[1].Fields[0].Tree = typemap.Object{Fields: defs[1].Fields[0].Inline.Fields}
-	procs := []ProcEntry{{Path: "input", Input: typemap.Ref{ID: "Input"}, InputTS: "Input"}, {Path: "narrow", Input: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}, Zod: typemap.Ref{ID: "BoxInt8"}}, InputTS: "Box<number>", InputZod: "BoxInt8"}, {Path: "wide", Input: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}, Zod: typemap.Ref{ID: "BoxInt16"}}, InputTS: "Box<number>", InputZod: "BoxInt16"}}
+	procs := []ProcEntry{{Path: "input", Input: typemap.Ref{ID: "Input"}}, {Path: "narrow", Input: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}, Zod: typemap.Ref{ID: "BoxInt8"}}}, {Path: "wide", Input: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}, Zod: typemap.Ref{ID: "BoxInt16"}}}}
 	for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
 		var output bytes.Buffer
 		if err := WriteZodSchemas(&output, procs, defs, style, ZodOptions{}); err != nil {
@@ -56,18 +56,18 @@ func TestZodSpecializationUsesConcreteNestedMetadata(t *testing.T) {
 			}
 		}
 	}
-	if procs[1].InputTS != "Box<number>" || defs[1].Fields[0].Inline.Fields[0].Type != "Box<number>" {
+	if typemap.Print(procs[1].Input) != "Box<number>" || typemap.Print(defs[1].Fields[0].Inline.Fields[0].Tree) != "Box<number>" {
 		t.Fatal("schema specialization mutated the public TypeScript definitions")
 	}
 }
 
 func TestZodAmbiguousOutputTypesDoNotBlockInputs(t *testing.T) {
 	defs := append(numericGenericDefinitions(),
-		typemap.TypeDef{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "value", Tree: typemap.Prim{Name: "string"}, Type: "string"}}},
-		typemap.TypeDef{Name: "Output", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "box", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}, Type: "Box<number>"}}},
+		typemap.TypeDef{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "value", Tree: typemap.Prim{Name: "string"}}}},
+		typemap.TypeDef{Name: "Output", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "box", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "number"}}}}}},
 	)
 	var output bytes.Buffer
-	if err := WriteZodSchemas(&output, []ProcEntry{{Path: "create", Input: typemap.Ref{ID: "Input"}, InputTS: "Input", Output: typemap.Ref{ID: "Output"}, OutputTS: "Output"}}, defs, typemap.ZodStandard, ZodOptions{}); err != nil {
+	if err := WriteZodSchemas(&output, []ProcEntry{{Path: "create", Input: typemap.Ref{ID: "Input"}, Output: typemap.Ref{ID: "Output"}}}, defs, typemap.ZodStandard, ZodOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(output.String(), "BoxInt8Schema") || strings.Contains(output.String(), "BoxInt16Schema") || !strings.Contains(output.String(), "InputSchema") {
@@ -79,8 +79,8 @@ func TestZodAmbiguousOutputTypesDoNotBlockInputs(t *testing.T) {
 // generated case-insensitive key matcher picks the first field in that order,
 // as encoding/json does.
 func TestExpandZodInheritanceKeepsGoFieldOrder(t *testing.T) {
-	base := typemap.TypeDef{Name: "Emb", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "ab", Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "int"}}}
-	own := []typemap.Field{{Name: "aB", Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "int"}, {Name: "arr", Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}}, Type: "number[]", GoKind: "array"}}
+	base := typemap.TypeDef{Name: "Emb", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "ab", Tree: typemap.Prim{Name: "number"}, GoKind: "int"}}}
+	own := []typemap.Field{{Name: "aB", Tree: typemap.Prim{Name: "number"}, GoKind: "int"}, {Name: "arr", Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}}, GoKind: "array"}}
 	for _, tc := range []struct {
 		name      string
 		extendsAt []int
@@ -93,7 +93,7 @@ func TestExpandZodInheritanceKeepsGoFieldOrder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			defs := map[string]typemap.TypeDef{
 				"Emb":   base,
-				"Outer": {Name: "Outer", Kind: typemap.TypeDefInterface, Fields: slices.Clone(own), Bases: []typemap.Extend{{Base: typemap.Ref{ID: "Emb"}}}, Extends: []string{"Emb"}, ExtendsAt: tc.extendsAt},
+				"Outer": {Name: "Outer", Kind: typemap.TypeDefInterface, Fields: slices.Clone(own), Bases: []typemap.Extend{{Base: typemap.Ref{ID: "Emb"}}}, ExtendsAt: tc.extendsAt},
 			}
 			expanded, err := expandZodInheritance(defs, map[string]bool{"Outer": true, "Emb": true})
 			if err != nil {
@@ -112,7 +112,7 @@ func TestExpandZodInheritanceKeepsGoFieldOrder(t *testing.T) {
 
 func TestZodScopeErrorsBeforeOutput(t *testing.T) {
 	field := func(tree typemap.Type, kind, tag string) typemap.Field {
-		return typemap.Field{Name: "value", Tree: tree, Type: typemap.Print(tree), GoKind: kind, Validate: typemap.ParseValidateTag("validate:" + strconv.Quote(tag))}
+		return typemap.Field{Name: "value", Tree: tree, GoKind: kind, Validate: typemap.ParseValidateTag("validate:" + strconv.Quote(tag))}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -129,24 +129,24 @@ func TestZodScopeErrorsBeforeOutput(t *testing.T) {
 		{"nested path in OR", field(typemap.Prim{Name: "string"}, "string", "email|eqfield=Parent.Name"), "Input.value", "nested field references"},
 		{"empty rule", field(typemap.Prim{Name: "string"}, "string", "min=1,,max=3"), "Input.value", "empty validation rule"},
 		{"empty OR branch", field(typemap.Prim{Name: "string"}, "string", "email|"), "Input.value", "empty validation rule"},
-		{"implicit anonymous element", typemap.Field{Name: "value", Tree: typemap.Array{Elem: typemap.Opaque{Source: "({ bad: string })"}}, Type: "({ bad: string })[]", GoKind: "slice", Element: &typemap.ElementType{
-			Tree: typemap.Object{Fields: []typemap.Field{{Name: "bad", Tree: typemap.Prim{Name: "string"}}}}, Type: "{ bad: string }", GoKind: "struct", Inline: &typemap.TypeDef{Kind: typemap.TypeDefInterface, Fields: []typemap.Field{
-				{Name: "bad", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string", Validate: []typemap.ValidateRule{{Tag: "dive"}}},
+		{"implicit anonymous element", typemap.Field{Name: "value", Tree: typemap.Array{Elem: typemap.Opaque{Source: "({ bad: string })"}}, GoKind: "slice", Element: &typemap.ElementType{
+			Tree: typemap.Object{Fields: []typemap.Field{{Name: "bad", Tree: typemap.Prim{Name: "string"}}}}, GoKind: "struct", Inline: &typemap.TypeDef{Kind: typemap.TypeDefInterface, Fields: []typemap.Field{
+				{Name: "bad", Tree: typemap.Prim{Name: "string"}, GoKind: "string", Validate: []typemap.ValidateRule{{Tag: "dive"}}},
 			}},
 		}}, "Input.value[].bad", "dive requires"},
-		{"composite uniqueness", typemap.Field{Name: "value", Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Ref{ID: "Item"}}, Type: "Record<string, Item>", GoKind: "map", Validate: []typemap.ValidateRule{{Tag: "unique"}}, Element: &typemap.ElementType{Tree: typemap.Ref{ID: "Item"}, Type: "Item", GoKind: "struct"}}, "Input.value", "unique"},
-		{"__proto__ key", typemap.Field{Name: "__proto__", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"}, "Input.__proto__", "Zod skips"},
-		{"omitted __proto__ key", typemap.Field{Name: "__proto__", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string", ZodOmit: true}, "Input.__proto__", "Zod skips"},
-		{"unsupported float map key", typemap.Field{Name: "value", Tree: typemap.Record{Key: typemap.Prim{Name: "number"}, Value: typemap.Prim{Name: "string"}}, Type: "Record<number, string>", GoKind: "map", Key: &typemap.ElementType{Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "float64"}}, "Input.value{key}", "only string and integer keys are supported"},
-		{"unsupported pointer map key", typemap.Field{Name: "value", Tree: typemap.Record{Key: typemap.Prim{Name: "number"}, Value: typemap.Prim{Name: "string"}}, Type: "Record<number, string>", GoKind: "map", Key: &typemap.ElementType{Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "int", IsPointer: true}}, "Input.value{key}", "only string and integer keys are supported"},
-		{"unsupported nested float map key", typemap.Field{Name: "value", Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Record{Key: typemap.Prim{Name: "number"}, Value: typemap.Prim{Name: "string"}}}, Type: "Record<string, Record<number, string>>", GoKind: "map", Key: &typemap.ElementType{Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"}, Element: &typemap.ElementType{
-			Tree: typemap.Record{Key: typemap.Prim{Name: "number"}, Value: typemap.Prim{Name: "string"}}, Type: "Record<number, string>", GoKind: "map", Key: &typemap.ElementType{Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "float32"}, Element: &typemap.ElementType{Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"},
+		{"composite uniqueness", typemap.Field{Name: "value", Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Ref{ID: "Item"}}, GoKind: "map", Validate: []typemap.ValidateRule{{Tag: "unique"}}, Element: &typemap.ElementType{Tree: typemap.Ref{ID: "Item"}, GoKind: "struct"}}, "Input.value", "unique"},
+		{"__proto__ key", typemap.Field{Name: "__proto__", Tree: typemap.Prim{Name: "string"}, GoKind: "string"}, "Input.__proto__", "Zod skips"},
+		{"omitted __proto__ key", typemap.Field{Name: "__proto__", Tree: typemap.Prim{Name: "string"}, GoKind: "string", ZodOmit: true}, "Input.__proto__", "Zod skips"},
+		{"unsupported float map key", typemap.Field{Name: "value", Tree: typemap.Record{Key: typemap.Prim{Name: "number"}, Value: typemap.Prim{Name: "string"}}, GoKind: "map", Key: &typemap.ElementType{Tree: typemap.Prim{Name: "number"}, GoKind: "float64"}}, "Input.value{key}", "only string and integer keys are supported"},
+		{"unsupported pointer map key", typemap.Field{Name: "value", Tree: typemap.Record{Key: typemap.Prim{Name: "number"}, Value: typemap.Prim{Name: "string"}}, GoKind: "map", Key: &typemap.ElementType{Tree: typemap.Prim{Name: "number"}, GoKind: "int", IsPointer: true}}, "Input.value{key}", "only string and integer keys are supported"},
+		{"unsupported nested float map key", typemap.Field{Name: "value", Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Record{Key: typemap.Prim{Name: "number"}, Value: typemap.Prim{Name: "string"}}}, GoKind: "map", Key: &typemap.ElementType{Tree: typemap.Prim{Name: "string"}, GoKind: "string"}, Element: &typemap.ElementType{
+			Tree: typemap.Record{Key: typemap.Prim{Name: "number"}, Value: typemap.Prim{Name: "string"}}, GoKind: "map", Key: &typemap.ElementType{Tree: typemap.Prim{Name: "number"}, GoKind: "float32"}, Element: &typemap.ElementType{Tree: typemap.Prim{Name: "string"}, GoKind: "string"},
 		}}, "Input.value[]{key}", "only string and integer keys are supported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
 				var out bytes.Buffer
-				err := WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}, InputTS: "Input"}}, []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{tc.field}}}, style, ZodOptions{})
+				err := WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}}}, []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{tc.field}}}, style, ZodOptions{})
 				if err == nil || !strings.Contains(err.Error(), tc.path) || !strings.Contains(err.Error(), tc.message) {
 					t.Fatalf("error = %v, want path %q and %q", err, tc.path, tc.message)
 				}
@@ -161,9 +161,9 @@ func TestZodScopeErrorsBeforeOutput(t *testing.T) {
 func TestZodScopeTraversalStopsImplicitMetadataCycles(t *testing.T) {
 	// Descriptors can be shared or recursive independently of their TS spelling.
 	// Traversal must stop a repeated descriptor even when its type is a record.
-	recursive := &typemap.ElementType{Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Ref{ID: "Recursive"}}, Type: "Record<string, Recursive>", GoKind: "map", Key: &typemap.ElementType{Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"}}
+	recursive := &typemap.ElementType{Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Ref{ID: "Recursive"}}, GoKind: "map", Key: &typemap.ElementType{Tree: typemap.Prim{Name: "string"}, GoKind: "string"}}
 	recursive.Element = recursive
-	field := zodElementField(recursive.Type, recursive)
+	field := zodElementField(recursive)
 	field.Name = "value"
 	defs := map[string]typemap.TypeDef{"Input": {Kind: typemap.TypeDefInterface, Fields: []typemap.Field{field}}}
 	if err := validateZodScopes([]string{"Input"}, defs, false); err != nil {
@@ -183,7 +183,7 @@ func TestZodScopeTraversalStopsImplicitMetadataCycles(t *testing.T) {
 func TestZodScopeTraversalChecksUnannotatedNestedTypes(t *testing.T) {
 	// Nil descriptors do not identify a cycle. All levels of a manually supplied
 	// TypeScript container still need checking, even without validate:dive.
-	field := typemap.Field{Name: "value", Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Array{Elem: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "string"}}}}}}, Type: "Record<string, Record<string, Box<string>[]>>", GoKind: "map"}
+	field := typemap.Field{Name: "value", Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Array{Elem: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Prim{Name: "string"}}}}}}, GoKind: "map"}
 	defs := map[string]typemap.TypeDef{"Input": {Kind: typemap.TypeDefInterface, Fields: []typemap.Field{field}}}
 	err := validateZodScopes([]string{"Input"}, defs, false)
 	if err == nil || !strings.Contains(err.Error(), "Input.value[][][]") || !strings.Contains(err.Error(), "requires concrete Go type metadata") {
@@ -211,10 +211,10 @@ func TestZodConfigurationErrorsBeforeOutput(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			field := typemap.Field{Name: "value", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"}
+			field := typemap.Field{Name: "value", Tree: typemap.Prim{Name: "string"}, GoKind: "string"}
 			typemap.ApplyValidation(&field, tc.tag, program)
 			var out bytes.Buffer
-			err = WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}, InputTS: "Input"}}, []typemap.TypeDef{{Name: "Input", ID: "pkg.Input", PkgPath: "pkg", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{field}}}, typemap.ZodStandard, ZodOptions{Validation: program})
+			err = WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}}}, []typemap.TypeDef{{Name: "Input", ID: "pkg.Input", PkgPath: "pkg", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{field}}}, typemap.ZodStandard, ZodOptions{Validation: program})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %s", err, tc.want)
 			}
@@ -231,10 +231,10 @@ func TestZodExplicitServerOnlyRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := typemap.Field{Name: "value", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"}
+	f := typemap.Field{Name: "value", Tree: typemap.Prim{Name: "string"}, GoKind: "string"}
 	typemap.ApplyValidation(&f, `validate:"database"`, p)
 	var out bytes.Buffer
-	if err := WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}, InputTS: "Input"}}, []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{f}}}, typemap.ZodStandard, ZodOptions{Validation: p}); err != nil {
+	if err := WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}}}, []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{f}}}, typemap.ZodStandard, ZodOptions{Validation: p}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "database") {
@@ -249,7 +249,7 @@ func TestZodStructRuleUsesQualifiedIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	err = WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "ApiInput"}, InputTS: "ApiInput"}}, []typemap.TypeDef{{Name: "ApiInput", ID: "example.org/api.Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "value", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"}}}}, typemap.ZodMini, ZodOptions{Validation: program})
+	err = WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "ApiInput"}}}, []typemap.TypeDef{{Name: "ApiInput", ID: "example.org/api.Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "value", Tree: typemap.Prim{Name: "string"}, GoKind: "string"}}}}, typemap.ZodMini, ZodOptions{Validation: program})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,14 +265,14 @@ func TestCustomPredicateHoistingClonesMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	field := typemap.Field{Name: "value", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string", Optional: true}
+	field := typemap.Field{Name: "value", Tree: typemap.Prim{Name: "string"}, GoKind: "string", Optional: true}
 	typemap.ApplyValidation(&field, `validate:"safe"`, program)
 	defs := []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{field}}}
 	before := typemap.ResolveTypeDef(defs[0], nil)
 	configBefore := config.Clone()
 	var first, second bytes.Buffer
 	for _, output := range []*bytes.Buffer{&first, &second} {
-		if err := WriteZodSchemas(output, []ProcEntry{{Input: typemap.Ref{ID: "Input"}, InputTS: "Input"}}, defs, typemap.ZodStandard, ZodOptions{Validation: program}); err != nil {
+		if err := WriteZodSchemas(output, []ProcEntry{{Input: typemap.Ref{ID: "Input"}}}, defs, typemap.ZodStandard, ZodOptions{Validation: program}); err != nil {
 			t.Fatal(err)
 		}
 	}

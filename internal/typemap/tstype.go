@@ -100,3 +100,12 @@ func Schema(t Type) Type {
 		t = r.Zod
 	}
 }
+
+// Primitive returns the TypeScript primitive a schema validates, or the
+// empty string for a composite or named type.
+func (f Field) Primitive() string {
+	if p, ok := Schema(f.Tree).(Prim); ok {
+		return p.Name
+	}
+	return ""
+}

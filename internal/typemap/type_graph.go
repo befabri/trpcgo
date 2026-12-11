@@ -66,29 +66,13 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 		d.Fields[i] = ResolveField(d.Fields[i], display)
 	}
 	d.Bases = slices.Clone(d.Bases)
-	if len(d.Bases) > 0 {
-		d.Extends = make([]string, len(d.Bases))
-		d.ZodExtends = make([]string, len(d.Bases))
-		for i, b := range d.Bases {
-			b.Base = ResolveType(b.Base, display)
-			d.Bases[i] = b
-			d.Extends[i] = Print(b)
-			d.ZodExtends[i] = PrintZod(b)
-		}
+	for i, b := range d.Bases {
+		d.Bases[i].Base = ResolveType(b.Base, display)
 	}
-	if d.Alias != nil {
-		d.Alias = ResolveType(d.Alias, display)
-		d.AliasOf = Print(d.Alias)
-	}
-	if d.Instance != nil {
-		d.Instance = ResolveType(d.Instance, display)
-		d.InstanceOf = Print(d.Instance)
-	}
+	d.Alias = ResolveType(d.Alias, display)
+	d.Instance = ResolveType(d.Instance, display)
 	if d.Underlying != nil {
 		f := ResolveField(*d.Underlying, display)
-		if display != nil && f.Tree != nil {
-			f.Type = PrintZod(f.Tree)
-		}
 		d.Underlying = &f
 	}
 	d.Specializations = slices.Clone(d.Specializations)
@@ -111,11 +95,7 @@ func ResolveField(f Field, display map[string]string) Field {
 	f.UnsupportedZod = cloneValidationRules(f.UnsupportedZod)
 	f.InvalidZod = cloneValidationRules(f.InvalidZod)
 	f.EnumValues = slices.Clone(f.EnumValues)
-	if display != nil && f.Tree != nil {
-		f.Tree = ResolveType(f.Tree, display)
-		f.Type = Print(f.Tree)
-		f.ZodType = PrintZod(f.Tree)
-	}
+	f.Tree = ResolveType(f.Tree, display)
 	if f.Inline != nil {
 		d := ResolveTypeDef(*f.Inline, display)
 		f.Inline = &d
@@ -136,10 +116,7 @@ func resolveElement(e *ElementType, display map[string]string) *ElementType {
 		resolved.ArrayLen = &length
 	}
 	resolved.EnumValues = slices.Clone(e.EnumValues)
-	if display != nil && e.Tree != nil {
-		resolved.Tree = ResolveType(e.Tree, display)
-		resolved.Type = PrintZod(resolved.Tree)
-	}
+	resolved.Tree = ResolveType(e.Tree, display)
 	if e.Inline != nil {
 		d := ResolveTypeDef(*e.Inline, display)
 		resolved.Inline = &d
@@ -394,18 +371,6 @@ type typeSet struct {
 
 func (s typeSet) exact() bool { return s.restricted && s.covered && len(s.kinds) > 0 }
 
-func printBounds(bounds []Type) []string {
-	if len(bounds) == 0 {
-		return nil
-	}
-	prints := make([]string, len(bounds))
-	for i, b := range bounds {
-		if b != nil {
-			prints[i] = Print(b)
-		}
-	}
-	return prints
-}
 func (s typeSet) typeScript() Type {
 	var parts []Type
 	for _, kind := range []string{"string", "number", "boolean"} {

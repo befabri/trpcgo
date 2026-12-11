@@ -109,7 +109,7 @@ func ApplyZodRules(base string, f Field, style ZodStyle) string {
 // they keep it. Passing the returned base to ApplyZodRules selects the
 // enumeration; a named scalar's own schema would keep it a check.
 func ZodEnumKindBase(f Field) string {
-	kind := ZodBaseForTSType(f.Type, f.GoKind)
+	kind := ZodBaseForTSType(f.Primitive(), f.GoKind)
 	if kind == "" {
 		return ""
 	}
@@ -165,12 +165,12 @@ func zodSegmentChecks(base string, f Field, omission zodOmission) (string, []zod
 	}
 	oneof := -1
 	var checks []zodCheck
-	if omission.zero != "" && base == ZodBaseForTSType(f.Type, f.GoKind) {
+	if omission.zero != "" && base == ZodBaseForTSType(f.Primitive(), f.GoKind) {
 		for i, rule := range f.Validate {
 			if rule.Tag != "oneof" || f.GoKind == "json.Number" {
 				continue
 			}
-			if enum := zodOneofBase(f.Type, f.GoKind, rule, omission.zero); enum != "" {
+			if enum := zodOneofBase(f.Primitive(), f.GoKind, rule, omission.zero); enum != "" {
 				base, oneof = enum, i
 				checks = zodEnumWireChecks(base, f)
 			}
@@ -228,11 +228,11 @@ func zodOmittedValue(f Field, tag string) (skip, zero string) {
 	switch {
 	case f.GoKind == "float32":
 		return "Math.fround(value) === 0", "0"
-	case f.GoKind == "string" || f.GoKind == "" && f.Type == "string":
+	case f.GoKind == "string" || f.GoKind == "" && f.Primitive() == "string":
 		return `value === ""`, `""`
 	case isNumericField(f):
 		return "value === 0", "0"
-	case f.GoKind == "bool" || f.Type == "boolean":
+	case f.GoKind == "bool" || f.Primitive() == "boolean":
 		return "value === false", "false"
 	case f.GoKind == "time.Time":
 		return ZodGoTimeIsZero("value"), ""
@@ -242,12 +242,12 @@ func zodOmittedValue(f Field, tag string) (skip, zero string) {
 
 func zodPlainChecks(base string, f Field) (string, []zodCheck) {
 	selected := ""
-	if base == ZodBaseForTSType(f.Type, f.GoKind) {
-		candidate := zodBaseFromKindAndType(f.Type, f.GoKind, f.Validate)
+	if base == ZodBaseForTSType(f.Primitive(), f.GoKind) {
+		candidate := zodBaseFromKindAndType(f.Primitive(), f.GoKind, f.Validate)
 		if candidate != "" && candidate != base {
 			base = candidate
 			for _, rule := range f.Validate {
-				if one := zodBaseFromKindAndType(f.Type, f.GoKind, []ValidateRule{rule}); one == base {
+				if one := zodBaseFromKindAndType(f.Primitive(), f.GoKind, []ValidateRule{rule}); one == base {
 					selected = rule.Tag
 					break
 				}
@@ -274,7 +274,7 @@ func zodEnumWireChecks(base string, f Field) []zodCheck {
 	if !isNumericField(f) || !strings.HasPrefix(base, "z.literal(") {
 		return nil
 	}
-	original := ZodBaseForTSType(f.Type, f.GoKind)
+	original := ZodBaseForTSType(f.Primitive(), f.GoKind)
 	for _, rule := range f.Validate {
 		if rule.Tag != "oneof" {
 			continue
@@ -295,7 +295,7 @@ func zodRequiredImplied(f Field, rule ValidateRule) bool {
 		return false
 	}
 	switch {
-	case f.GoKind == "string" || f.GoKind == "" && f.Type == "string":
+	case f.GoKind == "string" || f.GoKind == "" && f.Primitive() == "string":
 		return zodRulesRequireNonempty(f.Validate)
 	case isNumericField(f) && !f.IsPointer:
 		return zodRulesExcludeZero(f)
@@ -391,7 +391,7 @@ func zodRuleChecks(f Field, rule ValidateRule) []zodCheck {
 	if invalidZodRule(rule, f.GoKind) {
 		return nil
 	}
-	isStr := f.GoKind == "string" || f.GoKind == "" && f.Type == "string"
+	isStr := f.GoKind == "string" || f.GoKind == "" && f.Primitive() == "string"
 	// Native numeric checks compare the original JS number. Float32 rules must
 	// use predicates over the decoded Go value, including scalar OR branches.
 	if len(rule.Alternatives) == 0 && f.GoKind != "float32" {
@@ -479,7 +479,7 @@ func zodRuleIssueChecks(f Field, rule ValidateRule) []zodCheck {
 		}
 		return custom("Invalid input: must satisfy " + strings.Join(branches, " or "))
 	}
-	isStr := f.GoKind == "string" || f.GoKind == "json.Number" || f.GoKind == "" && f.Type == "string"
+	isStr := f.GoKind == "string" || f.GoKind == "json.Number" || f.GoKind == "" && f.Primitive() == "string"
 	quoted := ZodStringLiteral(rule.Param)
 	if format, ok := zodFormats[rule.Tag]; ok && isStr {
 		if check := zodFormatCheck(format); check.args == predicate {
@@ -490,9 +490,9 @@ func zodRuleIssueChecks(f Field, rule ValidateRule) []zodCheck {
 	switch rule.Tag {
 	case "required":
 		switch {
-		case f.GoKind == "bool" || f.Type == "boolean":
+		case f.GoKind == "bool" || f.Primitive() == "boolean":
 			return []zodCheck{zodIssueCheck(predicate, `{ code: "invalid_value", values: [true] }`)}
-		case f.GoKind == "string" || f.GoKind == "" && f.Type == "string":
+		case f.GoKind == "string" || f.GoKind == "" && f.Primitive() == "string":
 			return []zodCheck{zodIssueCheck(predicate, `{ code: "too_small", origin: "string", minimum: 1, inclusive: true }`)}
 		}
 		return custom("Required")
@@ -559,7 +559,7 @@ func zodComparisonIssueChecks(f Field, rule ValidateRule, predicate string) ([]z
 	switch {
 	case rule.Tag == "ne":
 		return nil, false
-	case rule.Tag == "eq" && (f.GoKind == "bool" || f.Type == "boolean"):
+	case rule.Tag == "eq" && (f.GoKind == "bool" || f.Primitive() == "boolean"):
 		target, err := strconv.ParseBool(rule.Param)
 		if err != nil {
 			return nil, false
@@ -624,7 +624,7 @@ func zodRuleOperand(f Field, value string) (Field, zodOperand) {
 
 func zodPreparedOperand(f Field, value string) zodOperand {
 	switch {
-	case f.GoKind == "string" || f.GoKind == "" && f.Type == "string":
+	case f.GoKind == "string" || f.GoKind == "" && f.Primitive() == "string":
 		// A lone surrogate is one code point in JavaScript and one replacement
 		// rune in Go, so lengths agree on the raw value.
 		return zodOperand{value: ZodGoStringValue(value), left: "Array.from(" + value + ").length", origin: "string"}
@@ -708,7 +708,7 @@ func ZodRulePredicate(f Field, rule ValidateRule, value string) (string, bool) {
 		if isNumericField(f) {
 			return "Number(" + value + ") !== 0", true
 		}
-		if f.GoKind == "bool" || f.Type == "boolean" {
+		if f.GoKind == "bool" || f.Primitive() == "boolean" {
 			return "Boolean(" + value + ")", true
 		}
 		if f.GoKind == "time.Time" {
