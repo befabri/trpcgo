@@ -156,7 +156,7 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 			return checkField(*def.Underlying, scope, path)
 		}
 		if def.Kind == typemap.TypeDefAlias {
-			return checkField(typemap.Field{Type: def.AliasOf}, typemap.ValidationScope{}, path)
+			return checkField(typemap.Field{Tree: def.Alias, Type: def.AliasOf}, typemap.ValidationScope{}, path)
 		}
 		return nil
 	}
@@ -177,25 +177,32 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 		if err := validateZodReferencePaths(scope.Rules); err != nil {
 			return fmt.Errorf("zod validation %s: %w", path, err)
 		}
-		ts := zodFieldType(field)
-		key, value, record := zodRecordTypes(ts)
+		t := schemaContainer(field, scope)
+		var key, value typemap.Type
+		array, isArray := t.(typemap.Array)
+		rec, record := t.(typemap.Record)
+		if record {
+			key, value = rec.Key, rec.Value
+		} else if isArray {
+			value = array.Elem
+		}
 		kind := field.GoKind
 		if record {
 			kind = "map"
 			if field.Key != nil && (field.Key.IsPointer || field.Key.GoKind != "" && field.Key.GoKind != "string" && !zodIntegerKind(field.Key.GoKind)) {
 				return fmt.Errorf("zod validation %s{key}: Go map key kind %s requires a custom JSON decoder; only string and integer keys are supported", path, field.Key.GoKind)
 			}
-		} else if strings.HasSuffix(ts, "[]") && kind == "" {
+		} else if isArray && kind == "" {
 			kind = "slice"
 		}
 		if scope.Keys != nil && kind != "map" {
-			return fmt.Errorf("zod validation %s: keys/endkeys requires a map, got %s", path, ts)
+			return fmt.Errorf("zod validation %s: keys/endkeys requires a map, got %s", path, typemap.PrintZod(field.Tree))
 		}
 		if scope.Element != nil && kind != "map" && kind != "slice" && kind != "array" && kind != "[]byte" {
-			return fmt.Errorf("zod validation %s: dive requires an array, slice or map, got %s", path, ts)
+			return fmt.Errorf("zod validation %s: dive requires an array, slice or map, got %s", path, typemap.PrintZod(field.Tree))
 		}
-		if field.Inline == nil && !record && !strings.HasSuffix(ts, "[]") && strings.Contains(ts, "<") {
-			return fmt.Errorf("zod validation %s: generic type %s requires concrete Go type metadata", path, ts)
+		if ref, ok := t.(typemap.Ref); ok && len(ref.Args) > 0 {
+			return fmt.Errorf("zod validation %s: generic type %s requires concrete Go type metadata", path, typemap.PrintZod(field.Tree))
 		}
 		if field.Inline != nil && !activeInline[field.Inline] {
 			activeInline[field.Inline] = true
@@ -213,14 +220,11 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 				activeElements[field.Key] = true
 				defer delete(activeElements, field.Key)
 			}
-			if err := checkField(zodElementField(key, field.Key), keyScope, path+"{key}"); err != nil {
+			if err := checkField(zodChild(key, field.Key), keyScope, path+"{key}"); err != nil {
 				return err
 			}
 		}
-		if scope.Element != nil || (record || strings.HasSuffix(ts, "[]") || field.Element != nil) && (field.Element == nil || !activeElements[field.Element]) {
-			if !record {
-				value = unwrapZodParentheses(strings.TrimSuffix(ts, "[]"))
-			}
+		if scope.Element != nil || (record || isArray || field.Element != nil) && (field.Element == nil || !activeElements[field.Element]) {
 			elementScope := typemap.ValidationScope{}
 			if scope.Element != nil {
 				elementScope = *scope.Element
@@ -229,7 +233,7 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 				activeElements[field.Element] = true
 				defer delete(activeElements, field.Element)
 			}
-			return checkField(zodElementField(value, field.Element), elementScope, path+"[]")
+			return checkField(zodChild(value, field.Element), elementScope, path+"[]")
 		}
 		return nil
 	}

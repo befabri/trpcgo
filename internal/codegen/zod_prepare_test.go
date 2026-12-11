@@ -111,8 +111,8 @@ func TestExpandZodInheritanceKeepsGoFieldOrder(t *testing.T) {
 }
 
 func TestZodScopeErrorsBeforeOutput(t *testing.T) {
-	field := func(ts, kind, tag string) typemap.Field {
-		return typemap.Field{Name: "value", Type: ts, GoKind: kind, Validate: typemap.ParseValidateTag("validate:" + strconv.Quote(tag))}
+	field := func(tree typemap.Type, kind, tag string) typemap.Field {
+		return typemap.Field{Name: "value", Tree: tree, Type: typemap.Print(tree), GoKind: kind, Validate: typemap.ParseValidateTag("validate:" + strconv.Quote(tag))}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -120,15 +120,15 @@ func TestZodScopeErrorsBeforeOutput(t *testing.T) {
 		path    string
 		message string
 	}{
-		{"dive scalar", field("string", "string", "dive,min=1"), "Input.value", "dive requires"},
-		{"keys array", field("string[]", "slice", "dive,keys,min=1,endkeys"), "Input.value", "keys/endkeys requires a map"},
-		{"unclosed keys", field("Record<string, string>", "map", "dive,keys,min=1"), "Input.value", "endkeys"},
-		{"misplaced endkeys", field("string", "string", "endkeys"), "Input.value", "endkeys"},
-		{"nested field path", field("string", "string", "eqfield=Parent.Name"), "Input.value", "nested field references"},
-		{"indexed field path", field("string", "string", "eqfield=Items[0]"), "Input.value", "nested field references"},
-		{"nested path in OR", field("string", "string", "email|eqfield=Parent.Name"), "Input.value", "nested field references"},
-		{"empty rule", field("string", "string", "min=1,,max=3"), "Input.value", "empty validation rule"},
-		{"empty OR branch", field("string", "string", "email|"), "Input.value", "empty validation rule"},
+		{"dive scalar", field(typemap.Prim{Name: "string"}, "string", "dive,min=1"), "Input.value", "dive requires"},
+		{"keys array", field(typemap.Array{Elem: typemap.Prim{Name: "string"}}, "slice", "dive,keys,min=1,endkeys"), "Input.value", "keys/endkeys requires a map"},
+		{"unclosed keys", field(typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Prim{Name: "string"}}, "map", "dive,keys,min=1"), "Input.value", "endkeys"},
+		{"misplaced endkeys", field(typemap.Prim{Name: "string"}, "string", "endkeys"), "Input.value", "endkeys"},
+		{"nested field path", field(typemap.Prim{Name: "string"}, "string", "eqfield=Parent.Name"), "Input.value", "nested field references"},
+		{"indexed field path", field(typemap.Prim{Name: "string"}, "string", "eqfield=Items[0]"), "Input.value", "nested field references"},
+		{"nested path in OR", field(typemap.Prim{Name: "string"}, "string", "email|eqfield=Parent.Name"), "Input.value", "nested field references"},
+		{"empty rule", field(typemap.Prim{Name: "string"}, "string", "min=1,,max=3"), "Input.value", "empty validation rule"},
+		{"empty OR branch", field(typemap.Prim{Name: "string"}, "string", "email|"), "Input.value", "empty validation rule"},
 		{"implicit anonymous element", typemap.Field{Name: "value", Tree: typemap.Array{Elem: typemap.Opaque{Source: "({ bad: string })"}}, Type: "({ bad: string })[]", GoKind: "slice", Element: &typemap.ElementType{
 			Tree: typemap.Object{Fields: []typemap.Field{{Name: "bad", Tree: typemap.Prim{Name: "string"}}}}, Type: "{ bad: string }", GoKind: "struct", Inline: &typemap.TypeDef{Kind: typemap.TypeDefInterface, Fields: []typemap.Field{
 				{Name: "bad", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string", Validate: []typemap.ValidateRule{{Tag: "dive"}}},

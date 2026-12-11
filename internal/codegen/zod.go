@@ -587,7 +587,7 @@ func enumUnderlyingField(def typemap.TypeDef) typemap.Field {
 
 func (e zodSchemaEmitter) writeAlias(ew *errWriter, def typemap.TypeDef, cycles map[string]map[string]bool) {
 	style := e.style
-	underlying := typemap.Field{Type: def.AliasOf}
+	underlying := typemap.Field{Tree: def.Alias, Type: def.AliasOf}
 	if def.Underlying != nil {
 		underlying = *def.Underlying
 	}
@@ -630,6 +630,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		f.ValidateOmitempty = false
 	}
 	style := e.style
+	f.Tree = typemap.Schema(f.Tree)
 	f.Type = zodFieldType(f)
 	f.Validate = scope.Rules
 	f.ElementValidate = nil
@@ -652,18 +653,8 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		}
 		return typemap.ApplyZodOptional(e.arrayContextNullable(schema, field), field, style)
 	}
-	// A dive applies new rules to a named container's elements, so the
-	// container is composed from its underlying shape instead of its schema.
-	if scope.Element != nil && f.Element != nil && f.Element.Type != "" {
-		switch f.GoKind {
-		case "slice", "array":
-			f.Type = "(" + f.Element.Type + ")[]"
-		case "map":
-			if f.Key != nil {
-				f.Type = "Record<" + f.Key.Type + ", " + f.Element.Type + ">"
-			}
-		}
-	}
+	// A dive composes a named container from its underlying elements.
+	t := schemaContainer(f, scope)
 	// validator never enters the fields of the struct behind structonly or
 	// nostructlevel, so that struct's schema checks the wire shape without
 	// applying its rules. structonly still runs the struct's own struct-level
@@ -683,13 +674,13 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 	case f.JSONString:
 		return wrap(typemap.ZodType(f, style))
 	case f.GoKind == "[]byte" && scope.Element != nil:
-		child := typemap.Field{Type: "number", GoKind: "uint8"}
+		child := typemap.Field{Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "uint8"}
 		bytes := "z.array(" + e.scopedFieldToZod(child, *scope.Element) + ")"
 		base = typemap.ZodBaseForTSType("string", "[]byte") + ".check(z.refine((value) => { try { return " + e.checks.call(bytes, "Array.from(atob(value), (byte) => byte.charCodeAt(0))") + "; } catch { return false; } }))"
 	default:
-		if element, ok := strings.CutSuffix(f.Type, "[]"); ok {
-			element = unwrapZodParentheses(element)
-			child := zodElementField(element, f.Element)
+		switch n := t.(type) {
+		case typemap.Array:
+			child := zodChild(n.Elem, f.Element)
 			childScope := typemap.ValidationScope{}
 			if scope.Element != nil {
 				childScope = *scope.Element
@@ -704,13 +695,8 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			if f.GoKind == "" {
 				f.GoKind = "slice"
 			}
-		} else if key, value, ok := zodRecordTypes(f.Type); ok {
-			keyField := zodElementField(key, f.Key)
-			// Manually supplied TypeDefs may omit Go metadata. Numeric JSON map
-			// keys are still Go integers.
-			if keyField.Type == "number" && keyField.GoKind == "" {
-				keyField.GoKind = "int"
-			}
+		case typemap.Record:
+			keyField := zodChild(n.Key, f.Key)
 			keyScope := typemap.ValidationScope{}
 			if scope.Keys != nil {
 				keyScope = *scope.Keys
@@ -718,10 +704,11 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			// Object keys are strings, so an integer key is checked as the
 			// quoted integer it spells, and key rules see its value.
 			if zodIntegerKind(keyField.GoKind) {
+				keyField.Tree = typemap.Prim{Name: "string"}
 				keyField.Type, keyField.JSONString, keyField.MapKey = "string", true, true
 			}
 			keyZod := e.scopedFieldToZod(keyField, keyScope)
-			child := zodElementField(value, f.Element)
+			child := zodChild(n.Value, f.Element)
 			childScope := typemap.ValidationScope{}
 			if scope.Element != nil {
 				childScope = *scope.Element
@@ -741,36 +728,33 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			if f.GoKind == "" {
 				f.GoKind = "map"
 			}
-		} else if fields, ok := inlineTypeFields(f.Type); ok {
-			// Only manually supplied TypeDefs reach here; mapped Go fields carry
-			// Inline metadata.
+		case typemap.Object:
 			var out strings.Builder
-			nested.writeObjectExpression(newErrWriter(&out), typemap.TypeDef{Fields: fields}, nil)
+			nested.writeObjectExpression(newErrWriter(&out), typemap.TypeDef{Fields: n.Fields}, nil)
 			base = out.String()
-		} else if f.Type == "never" {
-			base = "z.never()"
-		} else if primitive := typemap.ZodBaseForTSType(f.Type, ""); primitive != "" {
-			return wrap(typemap.ZodType(f, style))
-		} else {
-			if strings.Contains(f.Type, "<") {
-				base = "z.never() /* generic schema requires a concrete Go instantiation */"
+		case typemap.Prim:
+			if n.Name == "never" {
+				base = "z.never()"
 			} else {
-				reference := nested
-				// Without dive, validator never enters the structs that a root
-				// collection's exported schema validates.
-				if e.rootCollections[f.Type] && scope.Element == nil {
-					reference.unvalidated = true
-				}
-				base = reference.schemaName(f.Type) + "Schema"
-				if structOnly == "structonly" {
-					base += e.structRuleChecks(f.Type)
-				}
-				// A named scalar's schema is just its kind's base, so the base
-				// can stand in for it and let a oneof narrow it to an enumeration.
-				if kind := typemap.ZodEnumKindBase(f); kind != "" {
-					base = kind
-				}
+				return wrap(typemap.ZodType(f, style))
 			}
+		case typemap.Ref:
+			name := n.DisplayName()
+			reference := nested
+			// Without dive, validator never enters the structs that a root
+			// collection's exported schema validates.
+			if e.rootCollections[name] && scope.Element == nil {
+				reference.unvalidated = true
+			}
+			base = reference.schemaName(name) + "Schema"
+			if structOnly == "structonly" {
+				base += e.structRuleChecks(name)
+			}
+			if kind := typemap.ZodEnumKindBase(f); kind != "" {
+				base = kind
+			}
+		default:
+			base = "z.never() /* unresolved type parameter */"
 		}
 	}
 	zeroSchema := ""
@@ -788,16 +772,43 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		}
 	}
 	base = applyZodArrayRules(base, f, style, e.checks, zeroSchema)
-	if f.ArrayLen != nil && strings.HasSuffix(f.Type, "[]") {
-		child := zodElementField(unwrapZodParentheses(strings.TrimSuffix(f.Type, "[]")), f.Element)
+	if a, ok := t.(typemap.Array); ok && f.ArrayLen != nil {
+		child := zodChild(a.Elem, f.Element)
 		base = zodWrapFixedArray(base, f, child)
 	}
 	return wrap(base)
 }
 
+func schemaContainer(f typemap.Field, scope typemap.ValidationScope) typemap.Type {
+	t := typemap.Schema(f.Tree)
+	if _, named := t.(typemap.Ref); named && scope.Element != nil && f.Element != nil {
+		switch f.GoKind {
+		case "array", "slice":
+			return typemap.Array{Elem: f.Element.Tree}
+		case "map":
+			if f.Key != nil {
+				return typemap.Record{Key: f.Key.Tree, Value: f.Element.Tree, Partial: len(f.Key.EnumValues) > 0}
+			}
+		}
+	}
+	return t
+}
+
+func zodChild(t typemap.Type, element *typemap.ElementType) typemap.Field {
+	f := zodElementField("", element)
+	if f.Tree == nil {
+		f.Tree = t
+	}
+	if f.Tree != nil {
+		f.Type = typemap.PrintZod(f.Tree)
+	}
+	return f
+}
+
 func zodElementField(ts string, element *typemap.ElementType) typemap.Field {
 	field := typemap.Field{Type: ts}
 	if element != nil {
+		field.Tree = element.Tree
 		if element.Type != "" {
 			field.Type = element.Type
 		}

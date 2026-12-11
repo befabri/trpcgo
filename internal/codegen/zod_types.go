@@ -298,7 +298,7 @@ func zodRootCollections(defs map[string]typemap.TypeDef, reachable map[string]bo
 		if field.Inline != nil {
 			return true
 		}
-		ts := zodFieldType(field)
+		ts := schemaName(field.Tree)
 		if def, ok := defs[ts]; ok {
 			if def.Kind == typemap.TypeDefInterface {
 				return true
@@ -360,10 +360,11 @@ func zodUnvalidatedTypes(defs map[string]typemap.TypeDef, reachable, collections
 			visitDefinition(*field.Inline, skip)
 			return
 		}
-		ts := zodFieldType(field)
+		ts := schemaName(field.Tree)
 		if field.Element != nil {
-			_, _, record := zodRecordTypes(ts)
-			if field.ArrayLen != nil || strings.HasSuffix(ts, "[]") || record {
+			_, record := typemap.Schema(field.Tree).(typemap.Record)
+			_, array := typemap.Schema(field.Tree).(typemap.Array)
+			if field.ArrayLen != nil || array || record {
 				child := typemap.ValidationScope{}
 				if scope.Element != nil {
 					child = *scope.Element
