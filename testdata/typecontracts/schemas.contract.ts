@@ -129,6 +129,10 @@ const missingName = { ...overrides, callback: { cb: () => {} } } satisfies input
 // fixed array's zero elements decode to.
 type ExpectedPairs = { [key: string]: { values: { tags: string[] | null }[] } };
 type LookupContract = Assert<Equal<LookupInput, { aliased: ExpectedPairs; direct: ExpectedPairs }>>;
+// So does an anonymous struct a procedure returns, and one it takes keeps
+// apart the instantiations TypeScript writes alike.
+type WrappedContract = Assert<Equal<RouterOutputs['lookup']['wrapped'], { direct: ExpectedPairs }>>;
+type MeasureContract = Assert<Equal<RouterInputs['lookup']['measure'], { narrow: { values: number[] }; wide: { values: number[] } }>>;
 type LookupRouter = Assert<Equal<RouterInputs['lookup']['save'], LookupInput>>;
 type LookupOutputs = Assert<Equal<RouterOutputs['lookup']['aliased'], RouterOutputs['lookup']['direct']>>;
 type LookupOutput = Assert<Equal<RouterOutputs['lookup']['aliased'], ExpectedPairs>>;

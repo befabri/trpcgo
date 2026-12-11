@@ -263,7 +263,10 @@ func basicInstance(t *types.Named) bool {
 // Box<number> in TypeScript, keep distinct schemas.
 func (m *Mapper) ConvertZod(t types.Type) string {
 	public := m.convert(t)
-	if alias, ok := t.(*types.Alias); ok && alias.TypeArgs().Len() > 0 {
+	// An alias without a declaration of its own is its right-hand side, and
+	// so is an instance of a generic alias.
+	alias, declared := t.(*types.Alias)
+	if declared && (alias.TypeArgs().Len() > 0 || !m.metas[TypeID(alias.Obj())].IsAlias) {
 		return m.ConvertZod(alias.Rhs())
 	}
 	t = types.Unalias(t)
@@ -297,8 +300,25 @@ func (m *Mapper) ConvertZod(t types.Type) string {
 			result = "Partial<" + result + ">"
 		}
 		return result
+	case *types.Struct:
+		if !declared {
+			return m.inlineStructZod(t)
+		}
 	}
 	return public
+}
+
+// inlineStructZod is inlineStruct with the schema type of each field. A
+// tstype tag stays as written, as the public type has it.
+func (m *Mapper) inlineStructZod(st *types.Struct) string {
+	var fields []Field
+	m.collectFields(st, &fields, nil, nil)
+	for i := range fields {
+		if !fields[i].TypeOverride {
+			fields[i].Type = fields[i].ZodType
+		}
+	}
+	return InlineObjectType(fields)
 }
 
 func cloneValidationRules(rules []ValidateRule) []ValidateRule {

@@ -146,5 +146,20 @@ func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 	trpcgo.MustVoidQuery(r, "lookup.direct", func(context.Context) (map[string]Pair[Item], error) {
 		return nil, nil
 	})
+	// An anonymous struct holds the generic types of LookupInput, and two
+	// instantiations TypeScript writes alike.
+	trpcgo.MustVoidQuery(r, "lookup.wrapped", func(context.Context) (struct {
+		Direct map[string]Pair[Item] `json:"direct"`
+	}, error) {
+		return struct {
+			Direct map[string]Pair[Item] `json:"direct"`
+		}{}, nil
+	})
+	trpcgo.MustMutation(r, "lookup.measure", func(context.Context, struct {
+		Narrow Pair[int8]  `json:"narrow"`
+		Wide   Pair[int16] `json:"wide"`
+	}) (string, error) {
+		return "", nil
+	})
 	return r
 }
