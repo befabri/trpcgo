@@ -1,8 +1,12 @@
 import type { input, output } from 'zod';
 import type { Assert, Equal } from './assertions';
-import type { CreateUserInput, Overrides, RouterInputs } from './trpc';
-import { CreateUserInputSchema as standard, OverridesSchema } from './schemas';
-import { CreateUserInputSchema as mini, OverridesSchema as OverridesMini } from './schemas-mini';
+import type { CreateUserInput, Overrides, RouterInputs, Team } from './trpc';
+import { CreateUserInputSchema as standard, OverridesSchema, TeamSchema } from './schemas';
+import {
+  CreateUserInputSchema as mini,
+  OverridesSchema as OverridesMini,
+  TeamSchema as TeamMini,
+} from './schemas-mini';
 
 type ExpectedInput = {
   name: string;
@@ -45,6 +49,24 @@ const forwarded: CreateUserInput = standard.parse(omitted);
 const forwardedAudit: CreateUserInput = mini.parse({ ...minimal, audit: { author: '' } });
 void forwarded;
 void forwardedAudit;
+
+// A map keyed by a named string holds any key, so its values are never
+// undefined, while the constants of a key type or a rule choosing the keys
+// make the map sparse. All three recurse, which makes the schemas state their
+// own types.
+type TeamMembers = Assert<Equal<Team['members'], { [key: string]: Team }>>;
+const leaf = { name: 'leaf', members: {}, shades: {}, roles: {} } satisfies input<typeof TeamSchema>;
+const team = { name: 'root', members: { ada: leaf }, shades: { light: leaf }, roles: { lead: leaf } } satisfies input<typeof TeamMini>;
+// @ts-expect-error a rule on the keys names every key the map may hold
+const unknownRole = { ...leaf, roles: { owner: leaf } } satisfies input<typeof TeamSchema>;
+const forwardedTeam: Team = TeamSchema.parse(team);
+const forwardedTeamMini: Team = TeamMini.parse(team);
+const member: Team = TeamSchema.parse(team).members['ada'];
+const memberMini: Team = TeamMini.parse(team).members['ada'];
+void forwardedTeam;
+void forwardedTeamMini;
+void member;
+void memberMini;
 
 // A tstype on a zod_omit field is the field's type in the schema as well,
 // whatever TypeScript it is written in. A type the generated files declare

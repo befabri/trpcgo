@@ -38,6 +38,25 @@ type User struct {
 	SecretToken string  `json:"-"`
 }
 
+// MemberID has no constants, so a map keyed by it holds any key, while one
+// keyed by Shade, which has constants, is typed by them and sparse. So is one
+// whose keys a rule chooses.
+type MemberID string
+
+type Shade string
+
+const (
+	ShadeLight Shade = "light"
+	ShadeDark  Shade = "dark"
+)
+
+type Team struct {
+	Name    string             `json:"name"`
+	Members map[MemberID]*Team `json:"members"`
+	Shades  map[Shade]*Team    `json:"shades"`
+	Roles   map[string]*Team   `json:"roles" validate:"dive,keys,oneof=lead deputy,endkeys"`
+}
+
 // Label is generic over a basic type, so every instantiation is a string.
 type Label[T any] string
 
@@ -76,6 +95,9 @@ func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 	})
 	trpcgo.MustVoidSubscribe(r, "user.events", func(context.Context) (<-chan trpcgo.TrackedEvent[User], error) {
 		return nil, nil
+	})
+	trpcgo.MustMutation(r, "team.save", func(context.Context, Team) (string, error) {
+		return "", nil
 	})
 	trpcgo.MustMutation(r, "overrides.save", func(context.Context, Overrides) (string, error) {
 		return "", nil
