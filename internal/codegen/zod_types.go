@@ -39,12 +39,14 @@ func definitionRefs(def typemap.TypeDef) []string {
 func zodPassthroughTypes(defs map[string]typemap.TypeDef, reachable map[string]bool) map[string]bool {
 	passthrough := make(map[string]bool)
 	var visitFields func(fields []typemap.Field, omitted bool)
-	visitType := func(ts string) {
-		for _, name := range extractTypeRefs(ts) {
-			def, ok := defs[name]
-			if !ok || passthrough[name] {
-				continue
-			}
+	// Discovery prints each omitted field's type as the writers do and keeps
+	// the names the printing asks for.
+	names := zodTypeNames{declared: func(name string) (string, bool) {
+		def, ok := defs[name]
+		if !ok {
+			return "", false
+		}
+		if !passthrough[name] {
 			passthrough[name] = true
 			visitFields(def.Fields, true)
 			if def.Underlying != nil {
@@ -54,7 +56,8 @@ func zodPassthroughTypes(defs map[string]typemap.TypeDef, reachable map[string]b
 				visitFields([]typemap.Field{{Type: base}}, true)
 			}
 		}
-	}
+		return name, true
+	}}
 	var visitElement func(*typemap.ElementType)
 	visitElement = func(e *typemap.ElementType) {
 		for ; e != nil; e = e.Element {
@@ -68,7 +71,7 @@ func zodPassthroughTypes(defs map[string]typemap.TypeDef, reachable map[string]b
 		for _, f := range fields {
 			switch {
 			case omitted || f.ZodOmit:
-				visitType(zodPassthroughType(f))
+				zodPassthroughType(f, names)
 			case f.Inline != nil:
 				visitFields(f.Inline.Fields, false)
 			default:
@@ -99,21 +102,19 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 		roots[name] = true
 	}
 	reachable := transitiveReachable(roots, defs)
-	shapeType := func(ts string) string {
-		return mapTypeNames(ts, func(name string) string {
-			if _, ok := defs[name]; ok {
-				return "$" + name
+	shapeName := func(name string) (string, bool) {
+		if _, ok := defs[name]; ok {
+			return "$" + name, true
+		}
+		for _, prefix := range []string{zodArrayWirePrefix, zodArrayPrefix} {
+			if original, ok := strings.CutPrefix(name, prefix); ok && variants.contexts[original] {
+				return "$" + name, true
 			}
-			for _, prefix := range []string{zodArrayWirePrefix, zodArrayPrefix} {
-				if original, ok := strings.CutPrefix(name, prefix); ok && variants.contexts[original] {
-					return "$" + name
-				}
-			}
-			if original, ok := strings.CutPrefix(name, zodUnvalidatedPrefix); ok && variants.unvalidated[original] {
-				return "$" + name
-			}
-			return "unknown"
-		})
+		}
+		if original, ok := strings.CutPrefix(name, zodUnvalidatedPrefix); ok && variants.unvalidated[original] {
+			return "$" + name, true
+		}
+		return "", false
 	}
 	// Types referenced only by zod_omit fields have no schema, so they follow
 	// the schemas in name order.
@@ -132,6 +133,7 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 		if !ok || !reachable[name] && !variants.passthrough[name] {
 			continue
 		}
+		typeNames := zodTypeNames{declared: shapeName, typeParams: def.TypeParams}
 		modes := []shapeVariant{{}}
 		if variants.contexts[name] {
 			modes = append(modes, shapeVariant{context: true, prefix: zodArrayPrefix}, shapeVariant{context: true, wireOnly: true, prefix: zodArrayWirePrefix})
@@ -147,9 +149,9 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 				var fields []typemap.Field
 				for _, field := range def.Fields {
 					if field.ZodOmit {
-						field.Type, field.Optional = shapeType(zodPassthroughType(field)), true
+						field.Type, field.Optional = zodPassthroughType(field, typeNames), true
 					} else {
-						field.Type = shapeType(zodArrayShapeFieldType(field, context, wireOnly, variants))
+						field.Type = zodArrayShapeFieldType(field, context, wireOnly, variants, typeNames)
 						if wireOnly {
 							field.ValidateOmitempty = false
 						}
@@ -159,18 +161,18 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 				}
 				shape = typemap.InlineObjectType(fields)
 			case typemap.TypeDefAlias:
-				ts := def.AliasOf
+				ts := typeNames.generated(def.AliasOf)
 				if def.Underlying != nil {
-					ts = zodArrayShapeFieldType(*def.Underlying, context, wireOnly, variants)
+					ts = zodArrayShapeFieldType(*def.Underlying, context, wireOnly, variants, typeNames)
 					if variants.collections[name] && !context && !wireOnly {
-						ts = zodArrayScopedShape(*def.Underlying, zodRootScope(def.Underlying.Element), false, false, variants)
+						ts = zodArrayScopedShape(*def.Underlying, zodRootScope(def.Underlying.Element), false, false, variants, typeNames)
 					}
 				}
-				shape = directRecordType(shapeType(ts))
+				shape = directRecordType(ts)
 			case typemap.TypeDefUnion:
 				shape = strings.Join(def.UnionMembers, " | ")
 				if def.Underlying != nil {
-					shape = shapeType(zodArrayShapeFieldType(*def.Underlying, context, wireOnly, variants))
+					shape = zodArrayShapeFieldType(*def.Underlying, context, wireOnly, variants, typeNames)
 				}
 			}
 			m.add(fmt.Sprintf("type $%s = %s;", mode.prefix+name, shape))
@@ -178,18 +180,59 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 	}
 }
 
+// zodTypeNames names the types a Zod module prints. declared returns the
+// module's own declaration of a generated type, and typeParams are the type
+// parameters of the generic declaration being printed, which no module
+// declares.
+type zodTypeNames struct {
+	declared   func(name string) (string, bool)
+	typeParams []string
+}
+
+// generated names the types in ts, a type trpcgo rendered. Whatever the
+// module does not declare is a type parameter and becomes unknown.
+func (n zodTypeNames) generated(ts string) string {
+	return mapTypeNames(ts, func(name string) string {
+		if declared, ok := n.declared(name); ok {
+			return declared
+		}
+		return "unknown"
+	})
+}
+
+// override names the types in ts, the type a tstype tag supplies. It can be
+// any TypeScript, so it is kept as written apart from the names of generated
+// types, and the type parameters, which become unknown.
+func (n zodTypeNames) override(ts string) string {
+	return typemap.RenameTypeScriptTypeReferences(ts, func(name string) string {
+		if declared, ok := n.declared(name); ok {
+			return declared
+		}
+		if slices.Contains(n.typeParams, name) {
+			return "unknown"
+		}
+		return name
+	})
+}
+
 // zodShapeFieldType returns f's schema type, rebuilt from retained metadata
 // for anonymous objects so omissions and overrides agree with the runtime
 // schemas.
 func zodShapeFieldType(f typemap.Field) string {
-	return zodMetadataType(zodFieldType(f), f.Inline, f.Element, f.Key, zodShapeField)
+	return zodShapeType(zodFieldType(f), f.Inline, f.Element, f.Key)
+}
+
+// zodShapeType is zodShapeFieldType for a type and the metadata kept beside
+// it.
+func zodShapeType(ts string, inline *typemap.TypeDef, element, key *typemap.ElementType) string {
+	return zodMetadataType(ts, inline, element, key, zodShapeField, func(ts string) string { return ts })
 }
 
 // zodShapeField renders an anonymous object's field for dependency discovery.
-// A zod_omit field references no schema, so its named types become unknown.
+// A zod_omit field references no schema.
 func zodShapeField(f typemap.Field) typemap.Field {
 	if f.ZodOmit {
-		f.Type, f.Optional = mapTypeNames(f.Type, func(string) string { return "unknown" }), true
+		f.Type, f.Optional = "unknown", true
 	} else {
 		f.Type = zodShapeFieldType(f)
 		f.Optional = typemap.ZodFieldOptional(f)
@@ -197,21 +240,24 @@ func zodShapeField(f typemap.Field) typemap.Field {
 	return f
 }
 
-// zodPassthroughType is the type a zod_omit field keeps in the schema. Nothing
-// checks the value, so anonymous objects keep every field with its public
-// optionality. Named references keep the module's concrete names; writers
-// resolve them to shape declarations so parsed values keep their structure.
-func zodPassthroughType(f typemap.Field) string {
+// zodPassthroughType returns the type a zod_omit field keeps in the schema,
+// its types named by names. Nothing checks the value, so an anonymous object
+// keeps every field with its public optionality and a tstype tag stays the
+// type the TypeScript file has.
+func zodPassthroughType(f typemap.Field, names zodTypeNames) string {
 	if f.TypeOverride {
-		return f.Type
+		return names.override(f.Type)
 	}
 	return zodMetadataType(zodFieldType(f), f.Inline, f.Element, f.Key, func(f typemap.Field) typemap.Field {
-		f.Type = zodPassthroughType(f)
+		f.Type = zodPassthroughType(f, names)
 		return f
-	})
+	}, names.generated)
 }
 
-func zodMetadataType(ts string, inline *typemap.TypeDef, element, key *typemap.ElementType, field func(typemap.Field) typemap.Field) string {
+// zodMetadataType rebuilds the type ts from the metadata kept beside it.
+// field renders each field of an anonymous object, and leaf each type the
+// metadata does not take apart.
+func zodMetadataType(ts string, inline *typemap.TypeDef, element, key *typemap.ElementType, field func(typemap.Field) typemap.Field, leaf func(string) string) string {
 	if inline != nil {
 		var fields []typemap.Field
 		for _, f := range inline.Fields {
@@ -221,23 +267,24 @@ func zodMetadataType(ts string, inline *typemap.TypeDef, element, key *typemap.E
 	}
 	if element != nil && strings.HasSuffix(ts, "[]") {
 		elementType := cmp.Or(element.Type, strings.TrimSuffix(ts, "[]"))
-		return zodMetadataType(elementType, element.Inline, element.Element, element.Key, field) + "[]"
+		return zodMetadataType(elementType, element.Inline, element.Element, element.Key, field, leaf) + "[]"
 	}
-	partial := strings.HasPrefix(ts, "Partial<Record<")
+	record, partial := strings.CutPrefix(ts, "Partial<")
 	if partial {
-		ts = ts[len("Partial<") : len(ts)-1]
+		record = strings.TrimSuffix(record, ">")
 	}
-	if strings.HasPrefix(ts, "Record<") && element != nil && key != nil {
-		parts := splitTopLevel(ts[len("Record<"):len(ts)-1], ',')
+	if strings.HasPrefix(record, "Record<") && element != nil && key != nil {
+		parts := splitTopLevel(record[len("Record<"):len(record)-1], ',')
 		if len(parts) == 2 {
 			keyType, elementType := cmp.Or(key.Type, strings.TrimSpace(parts[0])), cmp.Or(element.Type, strings.TrimSpace(parts[1]))
-			ts = "Record<" + zodMetadataType(keyType, key.Inline, key.Element, key.Key, field) + ", " + zodMetadataType(elementType, element.Inline, element.Element, element.Key, field) + ">"
+			record = "Record<" + zodMetadataType(keyType, key.Inline, key.Element, key.Key, field, leaf) + ", " + zodMetadataType(elementType, element.Inline, element.Element, element.Key, field, leaf) + ">"
+			if partial {
+				record = "Partial<" + record + ">"
+			}
+			return record
 		}
 	}
-	if partial {
-		ts = "Partial<" + ts + ">"
-	}
-	return ts
+	return leaf(ts)
 }
 
 // shapeVariant selects which private schema variant a shape type describes.

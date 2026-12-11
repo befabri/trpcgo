@@ -143,6 +143,7 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, sty
 	writeZodShapeTypes(&body, plan, defsByName, zodVariants{contexts: arrayContexts, unvalidated: unvalidated, collections: collections, passthrough: passthrough})
 
 	schema := func(e zodSchemaEmitter, def typemap.TypeDef) {
+		e.typeParams = def.TypeParams
 		var text strings.Builder
 		e.writeSchema(newErrWriter(&text), def, plan.Cycles)
 		body.add(text.String())
@@ -322,6 +323,7 @@ type zodSchemaEmitter struct {
 	unvalidatedTypes   map[string]bool // Types that get a rule-free variant; see zodUnvalidatedTypes.
 	rootCollections    map[string]bool // Collections whose exported schema validates their structs; see zodRootCollections.
 	passthroughTypes   map[string]bool // Shape declarations for zod_omit field types; see zodPassthroughTypes.
+	typeParams         []string        // Type parameters of the generic declaration the schema is written from.
 	style              typemap.ZodStyle
 	allowUnknownFields bool
 	structRules        map[string][]zodconfig.StructRule
@@ -387,12 +389,9 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 			// shape declarations, so parsed values stay assignable to the
 			// procedure input. It is optional because Zod objects reject an
 			// absent key otherwise.
-			ts := mapTypeNames(zodPassthroughType(f), func(name string) string {
-				if e.passthroughTypes[name] {
-					return "$" + name
-				}
-				return "unknown"
-			})
+			ts := zodPassthroughType(f, zodTypeNames{typeParams: e.typeParams, declared: func(name string) (string, bool) {
+				return "$" + name, e.passthroughTypes[name]
+			}})
 			passthrough := typemap.ZodOptional("z.custom<"+ts+">()", style)
 			ew.printf("  %s: %s,\n", typemap.QuotePropName(f.Name), passthrough)
 			continue

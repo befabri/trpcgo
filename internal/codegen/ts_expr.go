@@ -7,7 +7,7 @@ import (
 	"github.com/befabri/trpcgo/internal/typemap"
 )
 
-// splitTopLevel splits a string by sep, respecting angle brackets.
+// splitTopLevel splits a string by sep outside brackets and quotes.
 func splitTopLevel(s string, sep byte) []string {
 	var parts []string
 	depth, start := 0, 0
@@ -31,7 +31,10 @@ func splitTopLevel(s string, sep byte) []string {
 		case '<', '(', '{', '[':
 			depth++
 		case '>', ')', '}', ']':
-			depth--
+			// The arrow of a function type closes nothing.
+			if c != '>' || i == 0 || s[i-1] != '=' {
+				depth--
+			}
 		default:
 			if c == sep && depth == 0 {
 				parts = append(parts, s[start:i])

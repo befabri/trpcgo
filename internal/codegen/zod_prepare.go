@@ -31,6 +31,9 @@ func specializeZodDefinitions(procs []ProcEntry, defs []typemap.TypeDef, roots [
 			} else if !ambiguous[instance.InstanceOf] {
 				instances[instance.InstanceOf] = instance.Name
 			}
+			// A tstype tag is copied from the generic declaration and may
+			// still name its type parameters.
+			instance.TypeParams = d.TypeParams
 			expanded = append(expanded, instance)
 		}
 	}
@@ -57,7 +60,7 @@ func specializeZodDefinitions(procs []ProcEntry, defs []typemap.TypeDef, roots [
 			d.Inline = &inner
 		}
 		d.Key, d.Element = element(d.Key), element(d.Element)
-		d.Type = rewrite(zodMetadataType(d.Type, d.Inline, d.Element, d.Key, zodShapeField))
+		d.Type = rewrite(zodShapeType(d.Type, d.Inline, d.Element, d.Key))
 		return &d
 	}
 	field = func(f typemap.Field) typemap.Field {

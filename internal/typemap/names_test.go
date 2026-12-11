@@ -1,10 +1,12 @@
 package typemap
 
 import (
+	"fmt"
 	"go/token"
 	"go/types"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -276,9 +278,193 @@ func TestTypeScriptTypeReferences(t *testing.T) {
 		// A comment opens nothing.
 		"A extends B ? // see (\n T : U":      {"A", "B", "T", "U", "extends"},
 		"A extends B ? /* { */ T : /* , */ U": {"A", "B", "T", "U", "extends"},
+		// A rest element is labelled or typed like any other.
+		`[first: T, ...rest: U[]]`: {"T", "U"},
+		`(...args: T[]) => U`:      {"T", "U"},
+		`[T, ...U[]]`:              {"T", "U"},
 	} {
 		if got := slices.Sorted(maps.Keys(TypeScriptTypeReferences(source))); !slices.Equal(got, want) {
 			t.Errorf("%s: references %v, want %v", source, got, want)
 		}
 	}
+}
+
+// Only the references change. The type is otherwise returned as written,
+// whatever TypeScript it is, since a tstype tag may hold any.
+func TestRenameTypeScriptTypeReferences(t *testing.T) {
+	rename := func(name string) string {
+		switch name {
+		case "Item", "T", "K", "V":
+			return "$" + name
+		}
+		return name
+	}
+	for source, want := range map[string]string{
+		`Item`:                              `$Item`,
+		`Array<Item>`:                       `Array<$Item>`,
+		`Readonly<Item[]>`:                  `Readonly<$Item[]>`,
+		`Date`:                              `Date`,
+		`{ cb: () => void; name: string }`:  `{ cb: () => void; name: string }`,
+		`{ Item: Item; T?: T }`:             `{ Item: $Item; T?: $T }`,
+		`(Item: Item, ...T: T[]) => Item`:   `(Item: $Item, ...T: $T[]) => $Item`,
+		`[Item, ...T[]]`:                    `[$Item, ...$T[]]`,
+		`T extends Item ? T[] : never`:      `$T extends $Item ? $T[] : never`,
+		`'Item' | "T" | Item`:               `'Item' | "T" | $Item`,
+		"`Item-${T}`":                       "`Item-${$T}`",
+		"Item /* Item */ | T // T":          "$Item /* Item */ | $T // T",
+		`Map<string, (value: T) => Item[]>`: `Map<string, (value: $T) => $Item[]>`,
+		`{ [key: string]: K }`:              `{ [key: string]: $K }`,
+		// A namespace, its member and the value typeof reads are no types
+		// of the module.
+		`models.Item | Item`:           `models.Item | $Item`,
+		`Item.Kind | Item`:             `Item.Kind | $Item`,
+		`typeof Item | Item`:           `typeof Item | $Item`,
+		`(Item: unknown) => Item is T`: `(Item: unknown) => Item is $T`,
+		// A method is named like a member, with or without type parameters.
+		`{ Item(): string; other: Item }`:           `{ Item(): string; other: $Item }`,
+		`{ Item?(): Item; T<K>(k: K): K; next: K }`: `{ Item?(): $Item; T<K>(k: K): K; next: $K }`,
+		// A mapped type declares its key for its braces.
+		`{ [K in 'a' | 'b']?: V }`:                       `{ [K in 'a' | 'b']?: $V }`,
+		`{ [K in keyof T]: T[K] } | K`:                   `{ [K in keyof $T]: $T[K] } | $K`,
+		"{ readonly [K in Item as `get${K}`]-?: K }":     "{ readonly [K in $Item as `get${K}`]-?: K }",
+		`{ outer: K; inner: { [K in Item]: Array<K> } }`: `{ outer: $K; inner: { [K in $Item]: Array<K> } }`,
+		// A signature declares its type parameters up to the end of the
+		// element or member it is.
+		`<K>(k: K) => V`:                                   `<K>(k: K) => $V`,
+		`[<K>(k: K) => K, K]`:                              `[<K>(k: K) => K, $K]`,
+		`new <T>(item: T) => Item`:                         `new <T>(item: T) => $Item`,
+		`<const K extends readonly T[], V = K>(k: K) => V`: `<const K extends readonly $T[], V = K>(k: K) => V`,
+		`Array<K> | (<in>(k: in) => K)`:                    `Array<$K> | (<in>(k: in) => $K)`,
+		// What infer declares is in use in the true branch of its
+		// conditional type, whatever brackets stand between the two.
+		`V extends Array<infer K> ? K : never`:                    `$V extends Array<infer K> ? K : never`,
+		`K | (V extends (infer K)[] ? K : never)`:                 `$K | ($V extends (infer K)[] ? K : never)`,
+		"T extends `${infer K}-${string}` ? K : never":            "$T extends `${infer K}-${string}` ? K : never",
+		`{ infer: K; infer?: V }`:                                 `{ infer: $K; infer?: $V }`,
+		`T extends Array<infer T> ? T : T`:                        `$T extends Array<infer T> ? T : $T`,
+		`[T extends (infer T)[] ? T extends Item ? T : 0 : T, T]`: `[$T extends (infer T)[] ? T extends $Item ? T : 0 : $T, $T]`,
+		`T extends [infer K, V extends Item ? 1 : 2] ? K : K`:     `$T extends [infer K, $V extends $Item ? 1 : 2] ? K : $K`,
+		`T extends (V extends Item ? infer K : never) ? K : K`:    `$T extends ($V extends $Item ? infer K : never) ? K : $K`,
+		`{ a?: T extends infer K extends string ? K : K; b: K }`:  `{ a?: $T extends infer K extends string ? K : $K; b: $K }`,
+		`T extends <V extends infer K>() => V ? K : K`:            `$T extends <V extends infer K>() => V ? K : $K`,
+	} {
+		if got := RenameTypeScriptTypeReferences(source, rename); got != want {
+			t.Errorf("%s: renamed to %s, want %s", source, got, want)
+		}
+	}
+}
+
+// TypeScript decides what each name of a type refers to: the type as written
+// stands in an alias whose type parameters are the outer names, and must be
+// the type the renaming gives.
+func TestRenameTypeScriptTypeReferencesAgreesWithTypeScript(t *testing.T) {
+	outer := map[string]string{"K": "'k'", "V": "{ v: 1 }", "T": "string[]", "Item": "$Item"}
+	rename := func(name string) string {
+		if to, ok := outer[name]; ok {
+			return to
+		}
+		return name
+	}
+	var script strings.Builder
+	script.WriteString(`type Equal<A, B> = (<G>() => G extends A ? 1 : 2) extends (<G>() => G extends B ? 1 : 2) ? true : false;
+type $Item = { name: string; tags: string[] };
+`)
+	for i, source := range []string{
+		`Item`,
+		`Array<Item> | Readonly<T>`,
+		`{ Item: Item; T?: T }`,
+		`(Item: Item, ...T: T[]) => Item`,
+		`[Item, ...T[]]`,
+		`[first: T, second?: K, ...rest: V[]]`,
+		`T extends Item[] ? T[] : never`,
+		`'Item' | "T" | Item`,
+		"`Item-${keyof Item & string}-${K & string}`",
+		`Map<string, (value: T) => Item[]>`,
+		`{ [key: string]: K }`,
+		`(Item: unknown) => Item is T`,
+		`(K: unknown) => asserts K`,
+		`{ Item(): string; other: Item }`,
+		`{ Item?(): Item; T<K>(k: K): K; next: K }`,
+		`{ get Item(): Item; set T(value: T) }`,
+		`{ new <K>(k: K): Item; <V>(v: V): K; readonly V: V }`,
+		`{ [K in 'a' | 'b']?: V }`,
+		`{ [K in keyof Item]: Item[K] } | K`,
+		"{ readonly [K in keyof Item as `get${K & string}`]-?: K }",
+		`{ outer: K; inner: { [K in 'a']: Array<K> } }`,
+		`{ -readonly [T in keyof Item]+?: [T, K] }[]`,
+		`<K>(k: K) => V`,
+		`[<K>(k: K) => K, K]`,
+		`new <T>(item: T) => Item`,
+		`abstract new <T>(item: T) => [T, K]`,
+		`<const K extends readonly unknown[], V = K>(k: K) => V`,
+		`Array<K> | (<V>(k: V) => K)`,
+		`{ [K in 'a']: <V>(v: V, k: K) => [K, V] }[] | V`,
+		`Promise<<T>(item: T) => T> | T`,
+		`T extends Array<infer K> ? K : never`,
+		`K | (T extends (infer K)[] ? K : never)`,
+		"'a-b' extends `${infer K}-${string}` ? K : never",
+		`{ infer: K }`,
+		`T extends Array<infer T> ? T : T`,
+		`[T extends (infer T)[] ? T extends Item ? T : 0 : T, T]`,
+		`T extends [infer K, V extends Item ? 1 : 2] ? K : K`,
+		`T extends (V extends Item ? infer K : never) ? K : K`,
+		`{ a?: T extends (infer K extends string)[] ? K : K; b: K }`,
+		`T extends (infer K extends string)[] ? [K] : K`,
+		`T extends <V extends infer K>() => V ? K : K`,
+		`T extends <K>(k: K) => K ? K : [K]`,
+		`<K>(k: K) => K extends string ? K : [K, V]`,
+		`[T extends <K, V>(k: K) => V ? [K, V] : never, <K>(k: K) => K extends string ? V : K]`,
+		`T extends [infer K] ? K : T extends (infer V)[] ? [K, V] : V`,
+		`T extends { [K in 'a']: infer V } ? [K, V] : [K, V]`,
+		`(T extends (infer K)[] ? (k: K) => K : K)[]`,
+		`keyof (Item | { [T in 'x']: T }) | T`,
+		`Item extends { tags: infer T extends string[] } ? T[number] : T`,
+		// The name a conditional type tests comes before its question
+		// mark, as the name of an optional method does.
+		`T extends Item ? (Item | null)[] : never`,
+		`K extends Item ? (K | V)[] : T`,
+		`T extends K ? <A>(a: A) => A : never`,
+		`'name' extends keyof Item ? (Item | null)[] : never`,
+		`{ a: T extends Item ? (Item)[] : V }`,
+		`T extends V ? K : V extends T ? (K) : Item`,
+		`(T extends Item ? 1 : 2) | (Item extends T ? (1) : 2)`,
+		`{ a?: (Item); b: K extends string ? (V) : never }`,
+		`{ K?(): V }`,
+		`{ K?<A>(a: A): V }`,
+		`T extends { m?(): Item } ? (Item) : never`,
+		"T extends Item\n  ? (Item | null)[]\n  : never",
+		// A line break ends a member as a separator does.
+		"{\n  a: string\n  Item: number\n}",
+		"{\n  a: string\n  Item: Item\n  K?: V\n}",
+		"{\n  m(): void\n  Item: Item\n}",
+		"{\n  m<K>(k: K): K\n  other: K\n}",
+		"{\n  a: T extends Item ? K : V\n  K: K\n  V?(): V\n}",
+		// A signature in a true branch ends at the false one, and the
+		// extends of a constraint tests nothing.
+		`T extends unknown[] ? <K>(k: K) => K : K`,
+		`T extends unknown[] ? <K>(k: K) => K extends string ? K : V : K`,
+		`<A extends <K>(k: K) => K extends string ? K : never>(a: A) => [A, K]`,
+		`T extends [K, infer K] ? K : never`,
+		`T extends [infer K, K] ? K : never`,
+		`T extends { a: infer K extends string; b: K } ? K : K`,
+		// A parameter may be written as a pattern.
+		`({ Item, K }: { Item: Item; K: K }, [T]: [T]) => V`,
+		`(...[Item, K]: [Item, K]) => T`,
+		// TypeScript's white space and line breaks are wider than ASCII.
+		"Item\u00a0| K",
+		"Item // tail\r| K",
+		"Item // tail\u2028| K",
+	} {
+		names := slices.Sorted(maps.Keys(outer))
+		var types []string
+		for _, name := range names {
+			types = append(types, outer[name])
+		}
+		parameters, arguments := strings.Join(names, ", "), strings.Join(types, ", ")
+		n := strconv.Itoa(i)
+		fmt.Fprintf(&script, "type Written%s<%s> = %s;\n", n, parameters, source)
+		fmt.Fprintf(&script, "type Renamed%s = %s;\n", n, RenameTypeScriptTypeReferences(source, rename))
+		fmt.Fprintf(&script, "export const agrees%s: Equal<Written%s<%s>, Renamed%s> = true;\n", n, n, arguments, n)
+	}
+	tstest.Compile(t, map[string]string{"renamed.ts": script.String()}, nil)
 }

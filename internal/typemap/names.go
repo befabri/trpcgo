@@ -202,6 +202,393 @@ func TypeScriptTypeReferences(s string) map[string]bool {
 	return scanner.identifiers
 }
 
+// RenameTypeScriptTypeReferences returns the TypeScript type s with each
+// name that refers to a type declared outside s replaced by what rename
+// returns for it. The rest of s is returned as written, so s may be any type
+// TypeScript accepts.
+//
+// A name s declares for a part of itself is not such a reference: the key of
+// a mapped type, what infer introduces, and the type parameters of a
+// signature. Nor is the name of a member, of a method or of a parameter, a
+// name beside a dot, or the value typeof reads. A name in doubt is left as
+// written, since a module that does not declare it fails to compile, while a
+// name renamed by mistake compiles into another type.
+func RenameTypeScriptTypeReferences(s string, rename func(name string) string) string {
+	tokens := typeTokens(s)
+	scope := readTypeScope(s, tokens)
+	var renamed strings.Builder
+	written := 0
+	for i, token := range tokens {
+		if !scope.refersOutside(i) {
+			continue
+		}
+		renamed.WriteString(s[written:token.start])
+		renamed.WriteString(rename(s[token.start:token.end]))
+		written = token.end
+	}
+	renamed.WriteString(s[written:])
+	return renamed.String()
+}
+
+// A typeToken is a word, a literal or a punctuation mark of a TypeScript
+// type. Comments and space are no tokens.
+type typeToken struct {
+	start, end int
+	// kind is wordToken, literalToken or the mark itself.
+	kind byte
+	// member is set on a word that names an object member, a parameter or a
+	// tuple label.
+	member bool
+}
+
+const (
+	wordToken    byte = 'a'
+	literalToken byte = '"'
+)
+
+// typeTokens returns the tokens of the TypeScript type s. A substitution of
+// a template literal is read as a type between braces.
+func typeTokens(s string) []typeToken {
+	var tokens []typeToken
+	scanner := identifierScanner{source: s, identifiers: make(map[string]bool), typeOnly: true}
+	scanner.token = func(token typeToken) { tokens = append(tokens, token) }
+	scanner.code(false)
+	return tokens
+}
+
+// A typeScope tells which words of a type refer to a declaration outside it.
+type typeScope struct {
+	source string
+	tokens []typeToken
+	// closes holds, for a bracket that opens, the index of the token that
+	// closes it, and len(tokens) for any other token and for a bracket left
+	// open.
+	closes []int
+	// parents holds the index of the bracket each token is directly inside,
+	// or -1.
+	parents  []int
+	bindings []typeBinding
+	// patterns are the parts of the source that destructure a parameter.
+	// Their words name values.
+	patterns [][2]int
+}
+
+// A typeBinding is a name a type declares, with the part of the source it is
+// declared for. The part follows TypeScript's scope for the name, read from
+// the brackets, separators and branches around it. Where the two could
+// differ it is the larger, so a name in doubt is left as written.
+type typeBinding struct {
+	name       string
+	start, end int
+}
+
+func readTypeScope(s string, tokens []typeToken) typeScope {
+	scope := typeScope{source: s, tokens: tokens, closes: make([]int, len(tokens)), parents: make([]int, len(tokens))}
+	closer := map[byte]byte{'{': '}', '[': ']', '(': ')', '<': '>'}
+	var open []int
+	for i, token := range tokens {
+		scope.closes[i], scope.parents[i] = len(tokens), -1
+		if len(open) > 0 {
+			scope.parents[i] = open[len(open)-1]
+		}
+		switch token.kind {
+		case '{', '[', '(', '<':
+			open = append(open, i)
+		case '}', ']', ')', '>':
+			// The arrow of a function type closes nothing.
+			if token.kind == '>' && i > 0 && tokens[i-1].kind == '=' && tokens[i-1].end == token.start {
+				continue
+			}
+			if last := len(open) - 1; last >= 0 && closer[tokens[open[last]].kind] == token.kind {
+				scope.closes[open[last]] = i
+				scope.parents[i] = scope.parents[open[last]]
+				open = open[:last]
+			}
+		}
+	}
+	for i, token := range tokens {
+		switch {
+		case scope.word(i, "infer") && scope.isWord(i+1) && !token.member && !scope.is(i-1, '.'):
+			// Declared for the true branch alone: the rest of the extends
+			// clause still reads the outer name.
+			start, end := scope.trueBranch(i)
+			scope.bind(i+1, start, end)
+		case token.kind == '[' && scope.isWord(i+1) && scope.word(i+2, "in"):
+			// The key of a mapped type, declared for the braces around it.
+			start, end := scope.extent(scope.parents[i])
+			scope.bind(i+1, start, end)
+		case scope.typeParameters(i):
+			end := scope.signatureEnd(i)
+			declares := true
+			for j := i + 1; j < scope.closes[i]; j++ {
+				if scope.parents[j] != i {
+					continue
+				}
+				modifier := scope.word(j, "const") || scope.word(j, "in") || scope.word(j, "out")
+				switch {
+				case tokens[j].kind == ',':
+					declares = true
+				case declares && modifier && scope.isWord(j+1) && scope.parents[j+1] == i:
+				case declares && tokens[j].kind == wordToken:
+					scope.bind(j, token.start, end)
+					declares = false
+				default:
+					declares = false
+				}
+			}
+		case scope.parameterPattern(i):
+			_, end := scope.extent(i)
+			scope.patterns = append(scope.patterns, [2]int{token.start, end})
+		}
+	}
+	return scope
+}
+
+func (sc *typeScope) is(i int, kind byte) bool {
+	return i >= 0 && i < len(sc.tokens) && sc.tokens[i].kind == kind
+}
+
+func (sc *typeScope) isWord(i int) bool { return sc.is(i, wordToken) }
+
+func (sc *typeScope) word(i int, text string) bool {
+	return sc.isWord(i) && sc.source[sc.tokens[i].start:sc.tokens[i].end] == text
+}
+
+// typeParameters reports whether token i opens the type parameters of a
+// signature. In a type, only they are followed by a parameter list.
+func (sc *typeScope) typeParameters(i int) bool {
+	return sc.is(i, '<') && sc.is(sc.closes[i]+1, '(')
+}
+
+// extent returns the part of the source inside the bracket at token i, and
+// the whole source for -1 or a bracket left open.
+func (sc *typeScope) extent(i int) (start, end int) {
+	if i < 0 {
+		return 0, len(sc.source)
+	}
+	if sc.closes[i] == len(sc.tokens) {
+		return sc.tokens[i].start, len(sc.source)
+	}
+	return sc.tokens[i].start, sc.tokens[sc.closes[i]].start
+}
+
+// signatureEnd returns where the signature ends whose type parameters open
+// at token i: at the separator that ends its element or member, or where the
+// conditional type it stands in moves on. That is the first branch when the
+// conditional type tests the signature, and the false branch when the
+// signature is the true one.
+func (sc *typeScope) signatureEnd(i int) int {
+	parent := sc.parents[i]
+	_, end := sc.extent(parent)
+	tested := sc.afterExtends(i)
+	j := sc.closes[sc.closes[i]+1] + 1
+	if sc.is(j, ':') {
+		// The colon before the type a method returns.
+		j++
+	}
+	depth := 0
+	for ; j < len(sc.tokens) && sc.tokens[j].start < end; j++ {
+		switch {
+		case sc.parents[j] != parent:
+		case sc.separates(j):
+			return sc.tokens[j].start
+		case sc.branches(j):
+			if tested && depth == 0 {
+				return sc.tokens[j].start
+			}
+			depth++
+		case sc.is(j, ':'):
+			if depth == 0 {
+				return sc.tokens[j].start
+			}
+			depth--
+		}
+	}
+	return end
+}
+
+// trueBranch returns the true branch of the conditional type whose extends
+// clause holds the infer at token i, any number of brackets around it. It
+// returns the source from the infer on when it finds no such type.
+func (sc *typeScope) trueBranch(i int) (start, end int) {
+	for at := i; ; at = sc.parents[at] {
+		bracket := sc.parents[at]
+		if sc.afterExtends(at) {
+			_, limit := sc.extent(bracket)
+			after := at + 1
+			if sc.closes[at] < len(sc.tokens) {
+				after = sc.closes[at] + 1
+			}
+			start, depth := -1, 0
+		scan:
+			for j := after; j < len(sc.tokens) && sc.tokens[j].start < limit; j++ {
+				switch {
+				case sc.parents[j] != bracket:
+				case sc.separates(j):
+					limit = sc.tokens[j].start
+					break scan
+				case sc.branches(j):
+					if depth == 0 {
+						start = sc.tokens[j].start
+					}
+					depth++
+				case sc.is(j, ':'):
+					if depth == 0 {
+						break scan
+					}
+					if depth--; depth == 0 {
+						return start, sc.tokens[j].start
+					}
+				}
+			}
+			if start >= 0 {
+				return start, limit
+			}
+		}
+		if bracket < 0 {
+			return sc.tokens[i].start, len(sc.source)
+		}
+	}
+}
+
+// separates reports whether token i ends an element or a member of the
+// bracket it is directly inside.
+func (sc *typeScope) separates(i int) bool { return sc.is(i, ',') || sc.is(i, ';') }
+
+// branches reports whether token i is the question mark of a conditional
+// type. The other question mark makes what precedes it optional: a colon, a
+// separator or a closing bracket follows it, or the parameters of an
+// optional method, which no extends precedes.
+func (sc *typeScope) branches(i int) bool {
+	if !sc.is(i, '?') || i+1 >= len(sc.tokens) || strings.IndexByte(":,;)]}", sc.tokens[i+1].kind) >= 0 {
+		return false
+	}
+	if sc.is(i+1, '(') || sc.typeParameters(i+1) {
+		return sc.afterExtends(i)
+	}
+	return true
+}
+
+// elseColon reports whether the colon at token i comes before the false
+// branch of a conditional type. Any other colon follows the name of a
+// member, a parameter or a label, or comes before the type a method returns.
+func (sc *typeScope) elseColon(i int) bool {
+	bracket := sc.parents[i]
+	closed := 0
+	for j := i - 1; j > bracket; j-- {
+		switch {
+		case sc.parents[j] != bracket:
+		case sc.separates(j):
+			return false
+		case sc.is(j, ':'):
+			closed++
+		case sc.branches(j):
+			if closed == 0 {
+				return true
+			}
+			closed--
+		}
+	}
+	return false
+}
+
+// afterExtends reports whether token i comes after the extends of a
+// conditional type, directly inside the same bracket and with no branch or
+// separator between them: it stands in the extends clause, or ends it.
+func (sc *typeScope) afterExtends(i int) bool {
+	bracket := sc.parents[i]
+	for j := i - 1; j > bracket; j-- {
+		if sc.parents[j] != bracket {
+			continue
+		}
+		if sc.separates(j) || sc.is(j, '?') || sc.is(j, ':') {
+			return false
+		}
+		if sc.word(j, "extends") {
+			return !sc.constrains(j)
+		}
+	}
+	return false
+}
+
+// constrains reports whether the extends at token i gives a type parameter
+// its constraint: it follows the name that infer or a signature declares.
+func (sc *typeScope) constrains(i int) bool {
+	if sc.isWord(i-1) && sc.word(i-2, "infer") {
+		return true
+	}
+	bracket := sc.parents[i]
+	if bracket < 0 || !sc.typeParameters(bracket) {
+		return false
+	}
+	for j := i - 1; j > bracket && !sc.is(j, ','); j-- {
+		if !sc.isWord(j) || sc.word(j, "extends") {
+			return false
+		}
+	}
+	return true
+}
+
+// parameterPattern reports whether the bracket at token i destructures a
+// parameter: it opens a parameter, and the colon before the parameter's type
+// follows it.
+func (sc *typeScope) parameterPattern(i int) bool {
+	if !sc.is(i, '{') && !sc.is(i, '[') || !sc.is(sc.parents[i], '(') {
+		return false
+	}
+	if i-1 != sc.parents[i] && !sc.is(i-1, ',') {
+		return false
+	}
+	colon := sc.closes[i] + 1
+	if sc.is(colon, '?') {
+		colon++
+	}
+	return sc.is(colon, ':') && !sc.elseColon(colon)
+}
+
+func (sc *typeScope) bind(i, start, end int) {
+	name := sc.source[sc.tokens[i].start:sc.tokens[i].end]
+	sc.bindings = append(sc.bindings, typeBinding{name: name, start: start, end: end})
+}
+
+// refersOutside reports whether token i is a word that refers to a type the
+// source does not declare.
+func (sc *typeScope) refersOutside(i int) bool {
+	token := sc.tokens[i]
+	if token.kind != wordToken || token.member {
+		return false
+	}
+	// A name beside a dot is a namespace or its member. typeof and asserts
+	// are followed by a value, is follows one, and infer declares its name.
+	if sc.is(i-1, '.') || sc.is(i+1, '.') || sc.word(i-1, "typeof") || sc.word(i-1, "asserts") || sc.word(i+1, "is") || sc.word(i-1, "infer") {
+		return false
+	}
+	// A parameter list follows the name of a method, not a type.
+	next := i + 1
+	if sc.is(next, '?') && !sc.branches(next) {
+		next++
+	}
+	if sc.is(next, '(') || sc.typeParameters(next) {
+		return false
+	}
+	// A colon follows a name, unless it comes after a true branch.
+	if sc.is(next, ':') && !sc.elseColon(next) {
+		return false
+	}
+	for _, pattern := range sc.patterns {
+		if pattern[0] <= token.start && token.start < pattern[1] {
+			return false
+		}
+	}
+	name := sc.source[token.start:token.end]
+	for _, binding := range sc.bindings {
+		if binding.name == name && binding.start <= token.start && token.start < binding.end {
+			return false
+		}
+	}
+	return true
+}
+
 type identifierScanner struct {
 	source      string
 	pos         int
@@ -209,6 +596,14 @@ type identifierScanner struct {
 	// typeOnly reads the source as a type and leaves out the names that
 	// refer to nothing.
 	typeOnly bool
+	// token, when set, receives each token of the code.
+	token func(typeToken)
+}
+
+func (sc *identifierScanner) emit(start, end int, kind byte) {
+	if sc.token != nil {
+		sc.token(typeToken{start: start, end: end, kind: kind})
+	}
 }
 
 // namesMember reports whether the word that ends at source[end] of a type
@@ -247,22 +642,24 @@ func (sc *identifierScanner) code(substitution bool) {
 		c := s[sc.pos]
 		switch {
 		case c == '"' || c == '\'':
+			start := sc.pos
 			for sc.pos++; sc.pos < len(s) && s[sc.pos] != c; sc.pos++ {
 				if s[sc.pos] == '\\' {
 					sc.pos++
 				}
 			}
-			sc.pos++
+			sc.pos = min(sc.pos+1, len(s))
+			sc.emit(start, sc.pos, literalToken)
 			value, before = true, c
 		case c == '`':
+			sc.emit(sc.pos, sc.pos+1, literalToken)
 			sc.pos++
 			sc.template()
 			value, before = true, c
 		case strings.HasPrefix(s[sc.pos:], "//"):
-			end := strings.IndexByte(s[sc.pos:], '\n')
+			end := strings.IndexAny(s[sc.pos:], "\n\r\u2028\u2029")
 			if end < 0 {
-				sc.pos = len(s)
-				return
+				end = len(s) - sc.pos
 			}
 			sc.pos += end
 		case strings.HasPrefix(s[sc.pos:], "/*"):
@@ -273,6 +670,7 @@ func (sc *identifierScanner) code(substitution bool) {
 			}
 			sc.pos += end + 4
 		case c == '/' && !value:
+			start := sc.pos
 			class := false
 			for sc.pos++; sc.pos < len(s) && (class || s[sc.pos] != '/') && s[sc.pos] != '\n'; sc.pos++ {
 				switch s[sc.pos] {
@@ -286,15 +684,23 @@ func (sc *identifierScanner) code(substitution bool) {
 			}
 			for sc.pos++; sc.pos < len(s) && identPart(s[sc.pos]); sc.pos++ {
 			}
+			sc.pos = min(sc.pos, len(s))
+			sc.emit(start, sc.pos, literalToken)
 			value, before = true, c
+		case c >= utf8.RuneSelf && spaceWidth(s[sc.pos:]) > 0:
+			sc.pos += spaceWidth(s[sc.pos:])
 		case identStart(c):
 			end := sc.pos + 1
-			for end < len(s) && identPart(s[end]) {
+			for end < len(s) && identPart(s[end]) && (s[end] < utf8.RuneSelf || spaceWidth(s[end:]) == 0) {
 				end++
 			}
 			word := s[sc.pos:end]
-			if !sc.typeOnly || !sc.namesMember(before, end) {
+			member := sc.typeOnly && sc.namesMember(before, end)
+			if !member {
 				sc.identifiers[word] = true
+			}
+			if sc.token != nil {
+				sc.token(typeToken{start: sc.pos, end: end, kind: wordToken, member: member})
 			}
 			value = !regexpKeywords[word]
 			// A member may be read-only, and the modifier does not close
@@ -305,10 +711,13 @@ func (sc *identifierScanner) code(substitution bool) {
 			sc.pos = end
 		case '0' <= c && c <= '9':
 			// A number such as 1e5 is not an identifier.
+			start := sc.pos
 			for sc.pos++; sc.pos < len(s) && (identPart(s[sc.pos]) || s[sc.pos] == '.'); sc.pos++ {
 			}
+			sc.emit(start, sc.pos, literalToken)
 			value, before = true, c
 		case c == ')' || c == ']':
+			sc.emit(sc.pos, sc.pos+1, c)
 			value, before = true, c
 			sc.pos++
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
@@ -319,17 +728,26 @@ func (sc *identifierScanner) code(substitution bool) {
 			if !value || strings.IndexByte(" \t\n\r", s[sc.pos-1]) >= 0 {
 				value = false
 			}
+			sc.emit(sc.pos, sc.pos+1, c)
 			before = c
 			sc.pos++
+		case strings.HasPrefix(s[sc.pos:], "..."):
+			// What follows a spread or rest element is read as if the dots
+			// were absent, so before is kept.
+			value = false
+			sc.pos += 3
 		case strings.HasPrefix(s[sc.pos:], "++") || strings.HasPrefix(s[sc.pos:], "--"):
 			// Postfix, the value stays one; prefix, there was none.
+			sc.emit(sc.pos, sc.pos+2, c)
 			before = c
 			sc.pos += 2
 		case c == '{':
+			sc.emit(sc.pos, sc.pos+1, c)
 			braces++
 			value, before = false, c
 			sc.pos++
 		case c == '}':
+			sc.emit(sc.pos, sc.pos+1, c)
 			sc.pos++
 			if substitution && braces == 0 {
 				return
@@ -337,10 +755,21 @@ func (sc *identifierScanner) code(substitution bool) {
 			braces--
 			value, before = false, c
 		default:
+			sc.emit(sc.pos, sc.pos+1, c)
 			value, before = false, c
 			sc.pos++
 		}
 	}
+}
+
+// spaceWidth returns the length in bytes of the white space or line break
+// that starts s, as TypeScript reads one outside ASCII, or 0.
+func spaceWidth(s string) int {
+	r, width := utf8.DecodeRuneInString(s)
+	if unicode.IsSpace(r) || r == '\u200b' || r == '\ufeff' {
+		return width
+	}
+	return 0
 }
 
 // template scans a template literal from after its opening backtick past its
@@ -356,6 +785,7 @@ func (sc *identifierScanner) template() {
 			sc.pos++
 			return
 		case strings.HasPrefix(s[sc.pos:], "${"):
+			sc.emit(sc.pos, sc.pos+2, '{')
 			sc.pos += 2
 			sc.code(true)
 		default:

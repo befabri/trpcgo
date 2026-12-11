@@ -1,8 +1,8 @@
 import type { input, output } from 'zod';
 import type { Assert, Equal } from './assertions';
-import type { CreateUserInput, RouterInputs } from './trpc';
-import { CreateUserInputSchema as standard } from './schemas';
-import { CreateUserInputSchema as mini } from './schemas-mini';
+import type { CreateUserInput, Overrides, RouterInputs } from './trpc';
+import { CreateUserInputSchema as standard, OverridesSchema } from './schemas';
+import { CreateUserInputSchema as mini, OverridesSchema as OverridesMini } from './schemas-mini';
 
 type ExpectedInput = {
   name: string;
@@ -45,3 +45,52 @@ const forwarded: CreateUserInput = standard.parse(omitted);
 const forwardedAudit: CreateUserInput = mini.parse({ ...minimal, audit: { author: '' } });
 void forwarded;
 void forwardedAudit;
+
+// A tstype on a zod_omit field is the field's type in the schema as well,
+// whatever TypeScript it is written in. A type the generated files declare
+// keeps its structure.
+type ExpectedOverrides = {
+  tags?: string[];
+  frozen?: readonly string[];
+  at?: Date;
+  callback?: { cb: () => void; name: string };
+  reviewer?: { author: string } | null;
+  lookup?: { a?: 'a'; b?: 'b' };
+  signer?: { Audit(): { author: string }; sign<T>(by: T): T };
+  chain?: ({ author: string } | null)[];
+  kind: string;
+  details: {
+    when?: Date;
+    notify?: (at: Date) => string[];
+    readonly 'content-version': string;
+    checked: 'a;b' | 'c:d';
+  };
+};
+type ExpectedOmitted = Pick<
+  ExpectedOverrides,
+  'tags' | 'frozen' | 'at' | 'callback' | 'reviewer' | 'lookup' | 'signer' | 'chain'
+>;
+type OverridesContract = Assert<Equal<Overrides, ExpectedOverrides>>;
+type OverridesRouter = Assert<Equal<RouterInputs['overrides']['save'], Overrides>>;
+type Omitted<T> = Pick<T, keyof ExpectedOmitted & keyof T>;
+type OmittedInput = Assert<Equal<Omitted<input<typeof OverridesSchema>>, ExpectedOmitted>>;
+type OmittedOutput = Assert<Equal<Omitted<output<typeof OverridesSchema>>, ExpectedOmitted>>;
+type OmittedMiniInput = Assert<Equal<Omitted<input<typeof OverridesMini>>, ExpectedOmitted>>;
+type OmittedMiniOutput = Assert<Equal<Omitted<output<typeof OverridesMini>>, ExpectedOmitted>>;
+type NestedWhen = Assert<Equal<output<typeof OverridesSchema>['details']['when'], Date | undefined>>;
+type NestedNotify = Assert<Equal<output<typeof OverridesMini>['details']['notify'], ((at: Date) => string[]) | undefined>>;
+type BasicInstance = Assert<Equal<output<typeof OverridesSchema>['kind'], string>>;
+const overrides = {
+  tags: ['a'],
+  at: new Date(0),
+  callback: { cb: () => {}, name: 'done' },
+  reviewer: { author: 'Ada' },
+  kind: 'note',
+  details: { when: new Date(0), notify: () => [], 'content-version': '1', checked: 'a;b' },
+} satisfies input<typeof OverridesSchema>;
+// @ts-expect-error an overridden field keeps its element type
+const mistypedTags = { ...overrides, tags: [1] } satisfies input<typeof OverridesSchema>;
+// @ts-expect-error a named type inside an override keeps its structure
+const misshapenReviewer = { ...overrides, reviewer: { author: 5 } } satisfies input<typeof OverridesMini>;
+// @ts-expect-error a function type survives with its other properties
+const missingName = { ...overrides, callback: { cb: () => {} } } satisfies input<typeof OverridesSchema>;

@@ -523,6 +523,33 @@ void [text,number,wrong];
 	runTypeGraphContract(t, []string{"GenericInput"}, script)
 }
 
+// Reflection sees no type parameters, so only the static mapper can read a
+// tstype that names one. The schema of an instantiation leaves that part of
+// the type unknown and keeps the rest, with the names the tag declares for
+// itself.
+func TestZodOmittedOverrideNamesTypeParameter(t *testing.T) {
+	script := `
+import type { output } from 'zod';
+import { PageInputSchema } from './schemas';
+import type { PageInput } from './trpc';
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+const input: PageInput = { regions: { items: ['north'], first: { T: 'north' }, total: 1 } };
+const parsed = PageInputSchema.parse(input);
+const items: Equal<output<typeof PageInputSchema>['regions']['items'], ReadonlyArray<unknown> | undefined> = true;
+const first: Equal<output<typeof PageInputSchema>['regions']['first'], { T: unknown } | null | undefined> = true;
+const pick: Equal<output<typeof PageInputSchema>['regions']['pick'], (<U>(item: U) => U) | undefined> = true;
+const byKey: Equal<output<typeof PageInputSchema>['regions']['byKey'], { a?: 'a'; b?: 'b' } | undefined> = true;
+const element: Equal<output<typeof PageInputSchema>['regions']['element'], string | undefined> = true;
+const declared: Equal<PageInput['regions']['pick'], (<U>(item: U) => U) | undefined> = true;
+if (parsed.regions.items !== input.regions.items) throw new Error('unvalidated field was not preserved');
+if (PageInputSchema.safeParse({ regions: { total: 'one' } }).success) throw new Error('validated field accepted a string');
+void [items, first, pick, byKey, element, declared];
+`
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		generateTypeGraphContract(t, mini, true, []string{"PageInput"}, script)
+	})
+}
+
 func TestZodAnonymousMetadataContract(t *testing.T) {
 	script := `
 import { InlineInputSchema } from './schemas';

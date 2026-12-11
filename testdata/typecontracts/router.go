@@ -4,6 +4,7 @@ package typecontracts
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/befabri/trpcgo"
 )
@@ -37,6 +38,31 @@ type User struct {
 	SecretToken string  `json:"-"`
 }
 
+// Label is generic over a basic type, so every instantiation is a string.
+type Label[T any] string
+
+// Overrides replaces the TypeScript type of fields the schemas leave
+// unchecked. Each keeps the type its tag gives it, and Reviewer names a type
+// the generated files declare. In Lookup and Signer, Audit is a name of the
+// tag's own, and in Chain it is the type a conditional type tests.
+type Overrides struct {
+	Tags     []string        `json:"tags,omitempty" tstype:"Array<string>" zod_omit:"true"`
+	Frozen   []string        `json:"frozen,omitempty" tstype:"Readonly<string[]>" zod_omit:"true"`
+	At       string          `json:"at,omitempty" tstype:"Date" zod_omit:"true"`
+	Callback string          `json:"callback,omitempty" tstype:"{ cb: () => void; name: string }" zod_omit:"true"`
+	Reviewer json.RawMessage `json:"reviewer,omitempty" tstype:"Audit | null" zod_omit:"true"`
+	Lookup   string          `json:"lookup,omitempty" tstype:"{ [Audit in 'a' | 'b']?: Audit }" zod_omit:"true"`
+	Signer   string          `json:"signer,omitempty" tstype:"{ Audit(): Audit; sign<Audit>(by: Audit): Audit }" zod_omit:"true"`
+	Chain    string          `json:"chain,omitempty" tstype:"'author' extends keyof Audit ? (Audit | null)[] : never" zod_omit:"true"`
+	Kind     Label[Audit]    `json:"kind"`
+	Details  struct {
+		When    string `json:"when,omitempty" tstype:"Date" zod_omit:"true"`
+		Notify  string `json:"notify,omitempty" tstype:"(at: Date) => Array<string>" zod_omit:"true"`
+		Version string `json:"content-version" tstype:",readonly"`
+		Checked string `json:"checked" tstype:"'a;b' | 'c:d'"`
+	} `json:"details"`
+}
+
 func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 	r := trpcgo.NewRouter(opts...)
 	trpcgo.MustMutation(r, "user.create", func(context.Context, CreateUserInput) (User, error) {
@@ -50,6 +76,9 @@ func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 	})
 	trpcgo.MustVoidSubscribe(r, "user.events", func(context.Context) (<-chan trpcgo.TrackedEvent[User], error) {
 		return nil, nil
+	})
+	trpcgo.MustMutation(r, "overrides.save", func(context.Context, Overrides) (string, error) {
+		return "", nil
 	})
 	return r
 }

@@ -103,6 +103,17 @@ func TestSplitTopLevelAndExtractTypeRefs(t *testing.T) {
 			t.Errorf("extractTypeRefs(%q) = %#v, want %#v", tt.typ, got, tt.want)
 		}
 	}
+
+	// An anonymous object may hold a function type from a tstype tag, whose
+	// arrow must not end the property it is in.
+	fields, ok := inlineTypeFields(`{ cb: (at: Date) => void; readonly "content-type"?: 'a;b' | User }`)
+	wantFields := []typemap.Field{
+		{Name: "cb", Type: "(at: Date) => void"},
+		{Name: "content-type", Type: "'a;b' | User", Readonly: true, Optional: true},
+	}
+	if !ok || !reflect.DeepEqual(fields, wantFields) {
+		t.Errorf("inlineTypeFields = %#v, %v, want %#v", fields, ok, wantFields)
+	}
 }
 
 func TestWriteZodAliasAndExtendedObjectPaths(t *testing.T) {

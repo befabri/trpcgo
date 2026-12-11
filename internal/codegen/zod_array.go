@@ -273,13 +273,13 @@ func (e zodSchemaEmitter) arrayContextNullable(schema string, field typemap.Fiel
 
 // zodArrayShapeFieldType returns field's TypeScript shape as the schema
 // emitter produces it, with the null that array padding yields and the private
-// variants it references.
-func zodArrayShapeFieldType(field typemap.Field, context, wireOnly bool, variants zodVariants) string {
+// variants it references, its types named by names.
+func zodArrayShapeFieldType(field typemap.Field, context, wireOnly bool, variants zodVariants, names zodTypeNames) string {
 	scope, _ := typemap.FieldValidationScope(field)
-	return zodArrayScopedShape(field, scope, context, wireOnly, variants)
+	return zodArrayScopedShape(field, scope, context, wireOnly, variants, names)
 }
 
-func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, context, wireOnly bool, variants zodVariants) string {
+func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, context, wireOnly bool, variants zodVariants, names zodTypeNames) string {
 	if wireOnly {
 		scope = typemap.ValidationScope{}
 		field.ValidateOmitempty = false
@@ -287,13 +287,14 @@ func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, con
 	field.Validate = scope.Rules
 	field.ElementValidate = nil
 	ts := zodFieldType(field)
+	nullable := context && zodArrayNilPredicate(field) != "false"
 	if field.Inline != nil {
 		fields := make([]typemap.Field, 0, len(field.Inline.Fields))
 		for _, child := range field.Inline.Fields {
 			if child.ZodOmit {
-				child.Type, child.Optional = zodPassthroughType(child), true
+				child.Type, child.Optional = zodPassthroughType(child, names), true
 			} else {
-				child.Type = zodArrayShapeFieldType(child, context, wireOnly, variants)
+				child.Type = zodArrayShapeFieldType(child, context, wireOnly, variants, names)
 				if wireOnly {
 					child.ValidateOmitempty = false
 				}
@@ -309,33 +310,38 @@ func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, con
 			childScope = *scope.Element
 		}
 		childContext := context || field.ArrayLen != nil
-		element = zodArrayScopedShape(child, childScope, childContext, wireOnly || scope.Element == nil, variants)
+		element = zodArrayScopedShape(child, childScope, childContext, wireOnly || scope.Element == nil, variants, names)
 		if len(splitTopLevel(element, '|')) > 1 {
 			element = "(" + element + ")"
 		}
 		ts = element + "[]"
 	} else if key, value, ok := zodRecordTypes(ts); ok {
 		partial := strings.HasPrefix(ts, "Partial<")
-		key = zodArrayShapeFieldType(zodElementField(key, field.Key), false, wireOnly, variants)
+		key = zodArrayShapeFieldType(zodElementField(key, field.Key), false, wireOnly, variants, names)
 		childScope := typemap.ValidationScope{}
 		if scope.Element != nil {
 			childScope = *scope.Element
 		}
-		value = zodArrayScopedShape(zodElementField(value, field.Element), childScope, context, wireOnly || scope.Element == nil, variants)
+		value = zodArrayScopedShape(zodElementField(value, field.Element), childScope, context, wireOnly || scope.Element == nil, variants, names)
 		ts = "Record<" + key + ", " + value + ">"
 		if partial {
 			ts = "Partial<" + ts + ">"
 		}
-	} else if context && variants.contexts[ts] {
-		if wireOnly {
-			ts = zodArrayWirePrefix + ts
-		} else {
-			ts = zodArrayPrefix + ts
+	} else {
+		// unknown admits null already.
+		nullable = nullable && ts != "unknown"
+		if context && variants.contexts[ts] {
+			if wireOnly {
+				ts = zodArrayWirePrefix + ts
+			} else {
+				ts = zodArrayPrefix + ts
+			}
+		} else if (wireOnly || variants.collections[ts] && scope.Element == nil) && variants.unvalidated[ts] {
+			ts = zodUnvalidatedPrefix + ts
 		}
-	} else if (wireOnly || variants.collections[ts] && scope.Element == nil) && variants.unvalidated[ts] {
-		ts = zodUnvalidatedPrefix + ts
+		ts = names.generated(ts)
 	}
-	if context && ts != "unknown" && zodArrayNilPredicate(field) != "false" {
+	if nullable {
 		ts += " | null"
 	}
 	return ts
