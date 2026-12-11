@@ -25,7 +25,11 @@ import (
 	"github.com/befabri/trpcgo/testdata/fieldcomposition"
 	amodels "github.com/befabri/trpcgo/testdata/namecollision/a/models"
 	bmodels "github.com/befabri/trpcgo/testdata/namecollision/b/models"
+	"github.com/befabri/trpcgo/testdata/ssecompat"
 	"github.com/befabri/trpcgo/testdata/typecontracts"
+	"github.com/befabri/trpcgo/testdata/typegraph"
+	"github.com/befabri/trpcgo/testdata/validationconfig"
+	"github.com/befabri/trpcgo/testdata/validationcontract"
 )
 
 type GenPage[T any] struct {
@@ -393,6 +397,51 @@ type DriftPrivateUser struct {
 
 type DriftPublicUser struct {
 	ID string `json:"id"`
+}
+
+// Every type the reflection generator renders for the fixtures reads into a
+// tree that keeps no text but its tstype tags and refers only to
+// declarations.
+func TestTypeTreesHoldTheTypesReflectionRenders(t *testing.T) {
+	routers := map[string]func() *trpcgo.Router{
+		"typecontracts": func() *trpcgo.Router { return typecontracts.NewRouter() },
+		"ssecompat":     ssecompat.Router,
+		"typegraph": func() *trpcgo.Router {
+			r := trpcgo.NewRouter()
+			typegraph.Register(r, typegraph.Names()...)
+			return r
+		},
+		"validationcontract": func() *trpcgo.Router {
+			r := trpcgo.NewRouter()
+			validationcontract.RegisterCases(r, validationcontract.Cases())
+			return r
+		},
+		"validationconfig": func() *trpcgo.Router {
+			r := trpcgo.NewRouter()
+			validationconfig.Register(r)
+			return r
+		},
+	}
+	types, tagged := 0, 0
+	for name, router := range routers {
+		r := router()
+		for _, text := range r.TypeTexts() {
+			if err := text.Check(); err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			types++
+			if len(text.Tags) > 0 {
+				tagged++
+			}
+		}
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+	// The fixtures hold both kinds, or the test checks nothing.
+	if tagged == 0 || tagged == types {
+		t.Errorf("read %d types, %d of them with a tstype tag", types, tagged)
+	}
 }
 
 // TestGeneratedClientContracts checks actual tRPC calls and Zod inference with

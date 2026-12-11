@@ -2,7 +2,9 @@ package typegraph
 
 import (
 	"context"
+	"maps"
 	"reflect"
+	"slices"
 
 	"github.com/befabri/trpcgo"
 )
@@ -30,6 +32,9 @@ func init() {
 	define[AnonymousMenu]()
 	define[AnonymousRecursionInput]()
 }
+
+// Names returns the name of every fixture Register knows.
+func Names() []string { return slices.Sorted(maps.Keys(registrations)) }
 
 // Register exposes the named fixtures through the public router API so
 // reflection sees the procedure inputs the static mapper reads from types.go.

@@ -102,6 +102,7 @@ type Field struct {
 	JSONString        bool // encoding/json string option for supported scalar kinds.
 	Name              string
 	Type              string
+	Tree              Type   // Type as a tree; set only on the fields of an [Object].
 	ZodType           string // Schema type, preserving Go generic identity and ignoring tstype overrides.
 	GoKind            string // Go kind for Zod: "string", "int", "int32", "float64", etc.
 	IsPointer         bool   // original Go field was a pointer; affects validate:"required" semantics
