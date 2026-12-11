@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"testing"
 )
 
 // ResolveTypeDef returns a deep copy with all type references resolved. Keeping
@@ -117,7 +118,9 @@ func JSONStringOption(tag, kind string) bool {
 
 func (m *Mapper) typeField(t types.Type) *Field {
 	d := m.describeType(t)
-	return &Field{Type: d.Type, Equality: d.Equality, ArrayLen: d.ArrayLen, GoKind: d.GoKind, ValidatorKind: d.ValidatorKind, GoType: d.GoType, EnumValues: d.EnumValues, IsPointer: d.IsPointer, Inline: d.Inline, Element: d.Element, Key: d.Key}
+	tree := m.tree(t)
+	checkTree("underlying", tree, "", d.Type)
+	return &Field{Tree: tree, Type: d.Type, Equality: d.Equality, ArrayLen: d.ArrayLen, GoKind: d.GoKind, ValidatorKind: d.ValidatorKind, GoType: d.GoType, EnumValues: d.EnumValues, IsPointer: d.IsPointer, Inline: d.Inline, Element: d.Element, Key: d.Key}
 }
 
 // describeType records the element chain and anonymous objects of t. A named
@@ -127,6 +130,9 @@ func (m *Mapper) typeField(t types.Type) *Field {
 // stopping there keeps the anonymous levels above it fully described.
 func (m *Mapper) describeType(t types.Type) *ElementType {
 	d := &ElementType{Type: m.ConvertZod(t), Equality: DescribeTypesEquality(t), GoKind: goKind(t), ValidatorKind: typesValidatorKind(t), IsPointer: isPointer(types.Unalias(t))}
+	if testing.Testing() {
+		checkTree(t.String(), m.tree(t), "", d.Type)
+	}
 	t = types.Unalias(t)
 	for {
 		ptr, ok := t.(*types.Pointer)
@@ -208,16 +214,23 @@ func (m *Mapper) resolveSpecialization(t *types.Named, originID, name, instanceO
 	}
 	name = SpecializationName(name, id)
 	m.specializations[id] = TypeDef{} // Register before walking a recursive body.
+	instance := Ref{ID: originID}
+	for arg := range t.TypeArgs().Types() {
+		instance.Args = append(instance.Args, m.tree(arg))
+	}
+	checkTree(name, instance, instanceOf, "")
 	defer m.definitionScope()()
 	m.typeToken(id, name)
-	d := TypeDef{ID: id, Name: name, PkgPath: pkgPath(t.Obj()), PkgName: pkgName(t.Obj()), Kind: TypeDefInterface, InstanceOf: instanceOf}
+	d := TypeDef{ID: id, Name: name, PkgPath: pkgPath(t.Obj()), PkgName: pkgName(t.Obj()), Kind: TypeDefInterface, Instance: instance, InstanceOf: instanceOf}
 	meta := m.metas[originID]
 	d.Comment = meta.Comment
 	if st, ok := t.Underlying().(*types.Struct); ok {
-		d.Refinements = m.collectSchemaFields(st, &d.Fields, &d.Extends, &d.ZodExtends, &d.ExtendsAt, meta.FieldComments)
+		d.Refinements = m.collectSchemaFields(st, &d.Fields, &d.Extends, &d.ZodExtends, &d.ExtendsAt, &d.Bases, meta.FieldComments)
 	} else {
 		d.Kind = TypeDefAlias
 		d.AliasOf = m.convert(t.Underlying())
+		d.Alias = m.tree(t.Underlying())
+		checkTree(id, d.Alias, d.AliasOf, "")
 		m.describing.Set(t, true) // As in registerAlias.
 		d.Underlying = m.typeField(t.Underlying())
 	}
@@ -248,6 +261,31 @@ func (m *Mapper) convertNamedInstance(t *types.Named) string {
 		m.resolveSpecialization(t, originID, name, instanceOf)
 	}
 	return instanceOf
+}
+
+// instanceTree is the tree of a generic instance. Its schema type is its
+// specialization, or the bare origin for an instance over a basic type.
+func (m *Mapper) instanceTree(t *types.Named) Type {
+	origin := t.Origin()
+	originID, name := TypeID(origin.Obj()), origin.Obj().Name()
+	m.namedTree(origin)
+	if !m.seen[originID] {
+		return m.tree(t.Underlying())
+	}
+	var args []Type
+	for arg := range t.TypeArgs().Types() {
+		args = append(args, m.tree(arg))
+	}
+	ref := m.ref(originID, name, args...)
+	switch {
+	case basicInstance(t):
+		ref.Zod = Ref{ID: originID}
+	case !containsTypeParameter(t, make(map[types.Type]bool)):
+		m.resolveSpecialization(t, originID, name, tokenPrinter.Print(ref))
+		id := types.TypeString(t, func(p *types.Package) string { return p.Path() })
+		ref.Zod = Ref{ID: id}
+	}
+	return ref
 }
 
 // basicInstance reports an instantiation of a generic type over a basic type.
@@ -349,7 +387,7 @@ func cloneRefinements(refs []Refinement) []Refinement {
 }
 
 // typeParamBounds returns the TypeScript constraint each type parameter of a
-// generic declaration needs, in declaration order, with "" for a parameter
+// generic declaration needs, in declaration order, with nil for a parameter
 // TypeScript may leave unconstrained. body is the declaration's underlying
 // type; its uses of a parameter decide what an unrestricted one needs.
 //
@@ -360,17 +398,17 @@ func cloneRefinements(refs []Refinement) []Refinement {
 // TypeScript type covers, constrains the parameter only where the declaration
 // uses it as a map key: JSON keys are strings or integers, so the parameter
 // admits what a non-generic map key does.
-func typeParamBounds(params *types.TypeParamList, body types.Type) []string {
+func typeParamBounds(params *types.TypeParamList, body types.Type) []Type {
 	if params.Len() == 0 {
 		return nil
 	}
-	bounds := make([]string, params.Len())
+	bounds := make([]Type, params.Len())
 	for i := range params.Len() {
 		param := params.At(i)
 		if set := constraintTypeSet(param.Constraint()); set.exact() {
 			bounds[i] = set.typeScript()
 		} else if usesAsMapKey(body, param, make(map[keyUse]bool)) {
-			bounds[i] = "string | number"
+			bounds[i] = Union{Members: []Type{Prim{Name: "string"}, Prim{Name: "number"}}}
 		}
 	}
 	return bounds
@@ -386,14 +424,26 @@ type typeSet struct {
 
 func (s typeSet) exact() bool { return s.restricted && s.covered && len(s.kinds) > 0 }
 
-func (s typeSet) typeScript() string {
-	var parts []string
-	for _, kind := range []string{"string", "number", "boolean"} {
-		if s.kinds[kind] {
-			parts = append(parts, kind)
+func printBounds(bounds []Type) []string {
+	if len(bounds) == 0 {
+		return nil
+	}
+	prints := make([]string, len(bounds))
+	for i, b := range bounds {
+		if b != nil {
+			prints[i] = tokenPrinter.Print(b)
 		}
 	}
-	return strings.Join(parts, " | ")
+	return prints
+}
+func (s typeSet) typeScript() Type {
+	var parts []Type
+	for _, kind := range []string{"string", "number", "boolean"} {
+		if s.kinds[kind] {
+			parts = append(parts, Prim{Name: kind})
+		}
+	}
+	return Union{Members: parts}
 }
 
 // intersect narrows s by another embedded element of the same constraint.

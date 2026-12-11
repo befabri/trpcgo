@@ -259,7 +259,7 @@ type Second[A comparable, B comparable] struct{ Pairs []Keyed[B, A] }
 	}
 	for _, tt := range tests {
 		named := pkg.Scope().Lookup(tt.name).Type().(*types.Named)
-		if got := typeParamBounds(named.TypeParams(), named.Underlying()); !slices.Equal(got, tt.want) {
+		if got := printBounds(typeParamBounds(named.TypeParams(), named.Underlying())); !slices.Equal(got, tt.want) {
 			t.Errorf("%s bounds = %q, want %q", tt.name, got, tt.want)
 		}
 	}

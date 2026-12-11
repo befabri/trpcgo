@@ -19,6 +19,11 @@ type Param struct{ Name string }
 type Ref struct {
 	ID   string
 	Args []Type
+	// Zod is the type a schema validates in place of the declaration: the
+	// specialization of a generic instance, the bare origin of an instance
+	// over a basic type, or what an alias stands for. Nil means the
+	// declaration itself.
+	Zod Type
 }
 
 // Array is a slice or an array of Elem.
@@ -39,8 +44,21 @@ type Object struct{ Fields []Field }
 type Union struct{ Members []Type }
 
 // Opaque is the type a tstype tag supplies. Source can be any TypeScript and
-// is never read as a structure.
-type Opaque struct{ Source string }
+// is never read as a structure. Actual is the type the tag replaces, which
+// the field's schema validates.
+type Opaque struct {
+	Source string
+	Actual Type
+}
+
+// Validated returns the type the schema of a field of type t validates: the
+// type a tstype tag replaces, or t itself.
+func Validated(t Type) Type {
+	if opaque, ok := t.(Opaque); ok && opaque.Actual != nil {
+		return opaque.Actual
+	}
+	return t
+}
 
 // Extend is what an interface extends: the type of an embedded field, or
 // its Partial for an embedded pointer. Base is a [Ref] unless the embedded

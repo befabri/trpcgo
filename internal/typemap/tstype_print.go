@@ -10,6 +10,9 @@ type Printer struct {
 	// Name returns the name a reference is written with. A nil Name writes
 	// the reference's ID.
 	Name func(Ref) string
+	// Zod writes a reference as the type its schema validates. A tstype tag
+	// is still written as it stands.
+	Zod bool
 }
 
 // Print returns t as TypeScript.
@@ -22,6 +25,13 @@ func (p Printer) Print(t Type) string {
 	case Param:
 		return t.Name
 	case Ref:
+		if p.Zod {
+			if t.Zod != nil {
+				return p.Print(t.Zod)
+			}
+			// The declaration itself, with the arguments it is written with.
+			p.Zod = false
+		}
 		name := t.ID
 		if p.Name != nil {
 			name = p.Name(t)

@@ -14,9 +14,10 @@ import (
 
 // ProcEntry is a procedure with pre-converted TypeScript type strings.
 type ProcEntry struct {
-	Path     string
-	ProcType string
-	InputTS  string
+	Path          string
+	ProcType      string
+	Input, Output typemap.Type
+	InputTS       string
 	// InputZod names the input's concrete schema, which differs from InputTS
 	// when distinct Go types map to the same TypeScript type.
 	InputZod string
@@ -57,16 +58,21 @@ func Prepare(result *analysis.Result, metas map[string]typemap.TypeMeta, validat
 
 	var procs []ProcEntry
 	for _, p := range result.Procedures {
+		var input, output typemap.Type
+		input = typemap.Prim{Name: "void"}
 		inputTS, inputZod := "void", "void"
 		if p.InputType != nil {
+			input = mapper.Tree(p.InputType)
 			inputTS = mapper.Convert(p.InputType)
 			inputZod = mapper.ConvertZod(p.InputType)
 		}
 		var outputTS, outputZod string
 		if p.Type == "subscription" {
+			output = mapper.SubscriptionOutputTree(p.OutputType)
 			outputTS = mapper.ConvertSubscriptionOutput(p.OutputType)
 			outputZod = mapper.ConvertSubscriptionOutputZod(p.OutputType)
 		} else {
+			output = mapper.Tree(p.OutputType)
 			outputTS = mapper.Convert(p.OutputType)
 			outputZod = mapper.ConvertZod(p.OutputType)
 		}
@@ -75,9 +81,9 @@ func Prepare(result *analysis.Result, metas map[string]typemap.TypeMeta, validat
 		}
 
 		procs = append(procs, ProcEntry{
-			Path:      p.Path,
-			ProcType:  p.Type,
-			InputTS:   inputTS,
+			Path:     p.Path,
+			ProcType: p.Type,
+			Input:    input, Output: output, InputTS: inputTS,
 			InputZod:  inputZod,
 			OutputTS:  outputTS,
 			OutputZod: outputZod,
