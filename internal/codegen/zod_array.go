@@ -247,7 +247,7 @@ func (e zodSchemaEmitter) schemaName(name string) string {
 }
 
 func zodArrayNilPredicate(field typemap.Field) string {
-	if !goArrayNilEligible(field) {
+	if !goArrayNilEligible(field.Go()) {
 		return "false"
 	}
 	return typemap.ZodMissingValuePredicate(field)
@@ -255,8 +255,7 @@ func zodArrayNilPredicate(field typemap.Field) string {
 
 // goArrayNilEligible reports whether the Go zero of field is nil, which both
 // the public types and the schema variants of array elements admit.
-func goArrayNilEligible(field typemap.Field) bool {
-	info := field.Go()
+func goArrayNilEligible(info typemap.GoInfo) bool {
 	return info.IsPointer || info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte" || info.GoKind == "unknown" || info.GoKind == "json.RawMessage"
 }
 

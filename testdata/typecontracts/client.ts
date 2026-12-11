@@ -2,6 +2,9 @@ import { createTRPCClient } from '@trpc/client';
 import type { Assert, Equal } from './assertions';
 import type { AppRouter, RouterInputs, RouterOutputs, User } from './trpc';
 
+type ArrayItems = { tags: string[] | null }[];
+type ArrayInput = Assert<Equal<RouterInputs['lookup']['array'], ArrayItems>>;
+type ArrayOutput = Assert<Equal<RouterOutputs['lookup']['array'], ArrayItems>>;
 type CreateInputContract = Assert<Equal<RouterInputs['user']['create'], {
   name: string;
   email: string;

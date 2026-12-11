@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -498,13 +497,6 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 			byName[instance.Name] = instance
 		}
 	}
-	all := make(map[string]bool, len(byName))
-	for name := range byName {
-		all[name] = true
-	}
-	if !zodNeedsFixedArrays(byName, all) {
-		return procs, defs
-	}
 	// Public TS arguments alone cannot distinguish Box[int] from Box[*int], so
 	// generic instances are planned from the graph the schemas use.
 	concrete := make(map[string]bool)
@@ -514,7 +506,7 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 		}
 	}
 	variants := make(map[string]typemap.TypeDef)
-	var fieldType func(typemap.Type, typemap.Field, bool) typemap.Type
+	var fieldType func(typemap.Type, bool) (typemap.Type, bool)
 	var definition func(typemap.TypeDef, bool) typemap.TypeDef
 	variant := func(name string, context bool) string {
 		prefix := "$GoType"
@@ -534,45 +526,46 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 	definition = func(def typemap.TypeDef, context bool) typemap.TypeDef {
 		def.Fields = slices.Clone(def.Fields)
 		for i, f := range def.Fields {
-			def.Fields[i].Tree = fieldType(f.Tree, f, context)
+			def.Fields[i].Tree, _ = fieldType(f.Tree, context)
 		}
-		if def.Underlying != nil {
-			def.Alias = fieldType(def.Alias, *def.Underlying, context)
+		if def.Alias != nil {
+			def.Alias, _ = fieldType(def.Alias, context)
 		}
 		def.Bases = slices.Clone(def.Bases)
 		for i, base := range def.Bases {
-			def.Bases[i].Base = fieldType(base.Base, typemap.Field{}, context)
+			def.Bases[i].Base, _ = fieldType(base.Base, context)
 		}
 		return def
 	}
-	// A concrete schema can distinguish instantiations with the same
-	// TypeScript spelling. Use its declaration for fixed-array variants.
-	fieldType = func(t typemap.Type, field typemap.Field, context bool) typemap.Type {
-		var result typemap.Type = t
+	// Keep a generic alias unless an array changes its expansion. Handle
+	// null at the use site, once, even through a chain of aliases.
+	var shape func(typemap.Type, bool) (typemap.Type, bool)
+	shape = func(t typemap.Type, context bool) (typemap.Type, bool) {
 		switch n := t.(type) {
-		case typemap.Opaque:
-			return n
 		case typemap.Object:
-			n.Fields = slices.Clone(n.Fields)
+			changed := false
 			for i, f := range n.Fields {
-				n.Fields[i].Tree = fieldType(f.Tree, f, context)
+				if child, ok := fieldType(f.Tree, context); ok {
+					if !changed {
+						n.Fields = slices.Clone(n.Fields)
+						changed = true
+					}
+					n.Fields[i].Tree = child
+				}
 			}
-			result = n
+			return n, changed
 		case typemap.Array:
-			n.Elem = fieldType(n.Elem, typemap.Field{Tree: field.Go().Element}, context || field.Go().ArrayLen != nil)
-			result = n
+			elem, changed := fieldType(n.Elem, context || typemap.Info(n).ArrayLen != nil)
+			n.Elem = elem
+			return n, changed
 		case typemap.Record:
-			n.Value = fieldType(n.Value, typemap.Field{Tree: field.Go().Element}, context)
-			result = n
+			value, changed := fieldType(n.Value, context)
+			n.Value = value
+			return n, changed
 		case typemap.Ref:
 			if n.Alias {
-				expanded := field
-				info := expanded.Go()
-				info.GoKind, info.IsPointer = "", false
-				expanded.Tree = typemap.WithGo(expanded.Tree, info)
-				rhs := fieldType(n.Zod, expanded, context)
-				if !reflect.DeepEqual(rhs, n.Zod) {
-					result = rhs
+				if rhs, changed := shape(n.Zod, context); changed {
+					return rhs, true
 				}
 				break
 			}
@@ -585,15 +578,22 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 				if def.Instance == nil && len(def.TypeParams) > 0 {
 					ref.Args = n.Args
 				}
-				result = ref
+				return ref, true
 			}
 		}
-		if context && goArrayNilEligible(field) {
+		return t, false
+	}
+	fieldType = func(t typemap.Type, context bool) (typemap.Type, bool) {
+		if _, override := t.(typemap.Opaque); override {
+			return t, false
+		}
+		result, changed := shape(t, context)
+		if context && goArrayNilEligible(typemap.Info(t)) {
 			if p, ok := result.(typemap.Prim); !ok || p.Name != "unknown" {
-				return typemap.Union{Members: []typemap.Type{result, typemap.Prim{Name: "null"}}}
+				return typemap.Union{Members: []typemap.Type{result, typemap.Prim{Name: "null"}}}, true
 			}
 		}
-		return result
+		return result, changed
 	}
 	out := make([]typemap.TypeDef, 0, len(defs))
 	for _, def := range defs {
@@ -601,8 +601,8 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 	}
 	procs = slices.Clone(procs)
 	for i, p := range procs {
-		procs[i].Input = fieldType(p.Input, typemap.Field{}, false)
-		procs[i].Output = fieldType(p.Output, typemap.Field{}, false)
+		procs[i].Input, _ = fieldType(p.Input, false)
+		procs[i].Output, _ = fieldType(p.Output, false)
 	}
 	for _, name := range slices.Sorted(maps.Keys(variants)) {
 		out = append(out, variants[name])

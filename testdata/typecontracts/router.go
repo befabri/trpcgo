@@ -143,6 +143,9 @@ func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 	trpcgo.MustVoidQuery(r, "lookup.aliased", func(context.Context) (Lookup[Pair[Item]], error) {
 		return nil, nil
 	})
+	trpcgo.MustMutation(r, "lookup.array", func(_ context.Context, items [2]Item) ([2]Item, error) {
+		return items, nil
+	})
 	trpcgo.MustVoidQuery(r, "lookup.direct", func(context.Context) (map[string]Pair[Item], error) {
 		return nil, nil
 	})
