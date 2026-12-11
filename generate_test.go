@@ -923,3 +923,38 @@ void [value, count, numeric];
 		})
 	}
 }
+
+// A generic declaration in an omitted field is still generic. Array
+// variants, on the other hand, must bind free names in the copied tags.
+func TestGenericOmittedFieldTypes(t *testing.T) {
+	dir := t.TempDir()
+	symlinkNodeModules(t, dir)
+	writeTestSources(t, dir, map[string]string{"fixture.go": `package fixture
+type Person struct { ID string }
+type Audit struct { Who Person ` + "`" + `json:"who" tstype:"string"` + "`" + ` }
+type Item struct { Tags []string }
+type Pair[T any] struct {
+    Values [2]T
+    Rows []struct{ Value string ` + "`" + `json:"value,omitempty" tstype:"Array<T>" zod_omit:"true"` + "`" + ` }
+}
+type Input struct {
+    Pair Pair[Item]
+    Copy string ` + "`" + `json:"copy,omitempty" tstype:"Pair<Item>" zod_omit:"true"` + "`" + `
+    Audit Audit ` + "`" + `json:"audit,omitempty" zod_omit:"true"` + "`" + `
+}`})
+	pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
+	mapper := typemap.NewMapper(nil)
+	input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
+	for _, mini := range []bool{false, true} {
+		writeStaticContract(t, dir, mini, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
+		writeTestSources(t, dir, map[string]string{"check.ts": `import type { Input } from './trpc';
+import { InputSchema } from './schemas';
+declare const value: ReturnType<typeof InputSchema.parse>;
+export const who: string | undefined = value.audit?.who;
+export const copy: Input["copy"] = value.copy;
+declare const input: Input;
+export const item: Array<{ Tags: string[] }> | undefined = input.Pair.Rows[0]?.value;
+`})
+		assertTypeScriptCompiles(t, dir, "check.ts")
+	}
+}

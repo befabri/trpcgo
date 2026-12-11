@@ -49,10 +49,11 @@ type TypeDef struct {
 	// type of its right-hand side, which is the same Go type.
 	Expansions map[string]string
 
-	Alias    Type     // AliasOf as a tree.
-	Bases    []Extend // Extends as trees, which print as ZodExtends for Zod.
-	Instance Type     // InstanceOf as a tree.
-	Bounds   []Type   // TypeParamBounds as trees; nil leaves a parameter unconstrained.
+	Alias     Type            // AliasOf as a tree.
+	Bases     []Extend        // Extends as trees, which print as ZodExtends for Zod.
+	Arguments map[string]Type // Type parameters in tstype tags of this specialization.
+	Instance  Type            // InstanceOf as a tree.
+	Bounds    []Type          // TypeParamBounds as trees; nil leaves a parameter unconstrained.
 }
 
 // IsStringUnion reports whether this is a non-empty string-literal union.
@@ -255,7 +256,12 @@ func (m *Mapper) Defs() []TypeDef {
 		d = ResolveTypeDef(d, display)
 		for _, instance := range m.specializations {
 			if strings.HasPrefix(instance.ID, d.ID+"[") {
-				d.Specializations = append(d.Specializations, ResolveTypeDef(instance, display))
+				resolved := ResolveTypeDef(instance, display)
+				resolved.Arguments = make(map[string]Type)
+				for i, arg := range resolved.Instance.(Ref).Args {
+					resolved.Arguments[d.TypeParams[i]] = arg
+				}
+				d.Specializations = append(d.Specializations, resolved)
 			}
 		}
 		slices.SortFunc(d.Specializations, func(a, b TypeDef) int { return cmp.Compare(a.Name, b.Name) })

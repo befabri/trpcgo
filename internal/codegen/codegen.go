@@ -272,6 +272,19 @@ func writeJSDoc(ew *errWriter, comment, indent string) {
 // declarationBody renders what follows a declaration's name and type
 // parameters.
 func declarationBody(def typemap.TypeDef) string {
+	printer := typemap.Printer{}
+	if len(def.Arguments) > 0 {
+		// A concrete array variant no longer declares its origin's
+		// parameters. Only free uses in a tag need substitution.
+		printer.Override = func(source string) string {
+			return typemap.RenameTypeScriptTypeReferences(source, func(name string) string {
+				if arg, ok := def.Arguments[name]; ok {
+					return typemap.Print(arg)
+				}
+				return name
+			})
+		}
+	}
 	switch def.Kind {
 	case typemap.TypeDefInterface:
 		var b strings.Builder
@@ -286,7 +299,7 @@ func declarationBody(def typemap.TypeDef) string {
 		fields := newErrWriter(&b)
 		for _, f := range def.Fields {
 			writeJSDoc(fields, f.Comment, "  ")
-			fields.printf("  %s;\n", typemap.Printer{}.Property(f))
+			fields.printf("  %s;\n", printer.Property(f))
 		}
 		b.WriteString("}\n")
 		return b.String()
@@ -303,7 +316,7 @@ func declarationBody(def typemap.TypeDef) string {
 		members := append(append([]string(nil), def.UnionMembers...), open)
 		return " = " + strings.Join(members, " | ") + ";\n"
 	default:
-		return " = " + (typemap.Printer{}).Alias(def.Alias) + ";\n"
+		return " = " + printer.Alias(def.Alias) + ";\n"
 	}
 }
 
