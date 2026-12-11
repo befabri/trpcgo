@@ -468,3 +468,21 @@ type $Item = { name: string; tags: string[] };
 	}
 	tstest.Compile(t, map[string]string{"renamed.ts": script.String()}, nil)
 }
+
+// A line comment would take in the code written after the type on its line.
+func TestParseTSTypeTagBlocksLineComments(t *testing.T) {
+	for tag, want := range map[string]string{
+		"Item // set by the importer":        "Item /* set by the importer */",
+		"Item //":                            "Item /* */",
+		"{\n  a: string // first\n  b: T\n}": "{\n  a: string /* first */\n  b: T\n}",
+		"Item // ends */ early":              "Item /* ends * / early */",
+		"`https://${Host}` | 'a//b'":         "`https://${Host}` | 'a//b'",
+		"Item // tail\r| T":                  "Item /* tail */\r| T",
+		"Item /* kept // as written */":      "Item /* kept // as written */",
+	} {
+		got, ok := ParseTSTypeTag("tstype:" + strconv.Quote(tag))
+		if !ok || got.Type != want {
+			t.Errorf("%q: type %q, %v, want %q", tag, got.Type, ok, want)
+		}
+	}
+}

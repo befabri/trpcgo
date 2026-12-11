@@ -70,12 +70,13 @@ type Overrides struct {
 	At       string          `json:"at,omitempty" tstype:"Date" zod_omit:"true"`
 	Callback string          `json:"callback,omitempty" tstype:"{ cb: () => void; name: string }" zod_omit:"true"`
 	Reviewer json.RawMessage `json:"reviewer,omitempty" tstype:"Audit | null" zod_omit:"true"`
+	Note     string          `json:"note,omitempty" tstype:"Audit // set by the importer" zod_omit:"true"`
 	Lookup   string          `json:"lookup,omitempty" tstype:"{ [Audit in 'a' | 'b']?: Audit }" zod_omit:"true"`
 	Signer   string          `json:"signer,omitempty" tstype:"{ Audit(): Audit; sign<Audit>(by: Audit): Audit }" zod_omit:"true"`
 	Chain    string          `json:"chain,omitempty" tstype:"'author' extends keyof Audit ? (Audit | null)[] : never" zod_omit:"true"`
 	Kind     Label[Audit]    `json:"kind"`
 	Details  struct {
-		When    string `json:"when,omitempty" tstype:"Date" zod_omit:"true"`
+		When    string `json:"when,omitempty" tstype:"Date // local time" zod_omit:"true"`
 		Notify  string `json:"notify,omitempty" tstype:"(at: Date) => Array<string>" zod_omit:"true"`
 		Version string `json:"content-version" tstype:",readonly"`
 		Checked string `json:"checked" tstype:"'a;b' | 'c:d'"`

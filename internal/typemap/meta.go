@@ -121,7 +121,9 @@ type TSTypeTag struct {
 }
 
 // ParseTSTypeTag parses a raw struct tag string for a `tstype` tag.
-// Returns ok=false if no tstype tag is present.
+// Returns ok=false if no tstype tag is present. A line comment in the type
+// is returned as a block comment, so the type can be written anywhere on a
+// line.
 func ParseTSTypeTag(rawTag string) (TSTypeTag, bool) {
 	tag := reflect.StructTag(rawTag)
 	tstype, ok := tag.Lookup("tstype")
@@ -147,7 +149,7 @@ func ParseTSTypeTag(rawTag string) (TSTypeTag, bool) {
 			typeParts = append(typeParts, p)
 		}
 	}
-	result.Type = strings.TrimSpace(strings.Join(typeParts, ","))
+	result.Type = blockLineComments(strings.TrimSpace(strings.Join(typeParts, ",")))
 	return result, true
 }
 

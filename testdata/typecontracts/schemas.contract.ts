@@ -78,6 +78,7 @@ type ExpectedOverrides = {
   at?: Date;
   callback?: { cb: () => void; name: string };
   reviewer?: { author: string } | null;
+  note?: { author: string };
   lookup?: { a?: 'a'; b?: 'b' };
   signer?: { Audit(): { author: string }; sign<T>(by: T): T };
   chain?: ({ author: string } | null)[];
@@ -91,7 +92,7 @@ type ExpectedOverrides = {
 };
 type ExpectedOmitted = Pick<
   ExpectedOverrides,
-  'tags' | 'frozen' | 'at' | 'callback' | 'reviewer' | 'lookup' | 'signer' | 'chain'
+  'tags' | 'frozen' | 'at' | 'callback' | 'reviewer' | 'note' | 'lookup' | 'signer' | 'chain'
 >;
 type OverridesContract = Assert<Equal<Overrides, ExpectedOverrides>>;
 type OverridesRouter = Assert<Equal<RouterInputs['overrides']['save'], Overrides>>;

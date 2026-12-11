@@ -230,6 +230,23 @@ func RenameTypeScriptTypeReferences(s string, rename func(name string) string) s
 	return renamed.String()
 }
 
+// blockLineComments returns the TypeScript s with each line comment written
+// as a block comment. Generated code is written after a type on its own
+// line, where a line comment would take it in.
+func blockLineComments(s string) string {
+	scanner := identifierScanner{source: s, identifiers: make(map[string]bool), typeOnly: true}
+	var blocked strings.Builder
+	written := 0
+	scanner.lineComment = func(start, end int) {
+		blocked.WriteString(s[written:start])
+		blocked.WriteString("/*" + strings.ReplaceAll(s[start+2:end], "*/", "* /") + " */")
+		written = end
+	}
+	scanner.code(false)
+	blocked.WriteString(s[written:])
+	return blocked.String()
+}
+
 // A typeToken is a word, a literal or a punctuation mark of a TypeScript
 // type. Comments and space are no tokens.
 type typeToken struct {
@@ -598,6 +615,9 @@ type identifierScanner struct {
 	typeOnly bool
 	// token, when set, receives each token of the code.
 	token func(typeToken)
+	// lineComment, when set, receives each line comment, without the line
+	// break that ends it.
+	lineComment func(start, end int)
 }
 
 func (sc *identifierScanner) emit(start, end int, kind byte) {
@@ -660,6 +680,9 @@ func (sc *identifierScanner) code(substitution bool) {
 			end := strings.IndexAny(s[sc.pos:], "\n\r\u2028\u2029")
 			if end < 0 {
 				end = len(s) - sc.pos
+			}
+			if sc.lineComment != nil {
+				sc.lineComment(sc.pos, sc.pos+end)
 			}
 			sc.pos += end
 		case strings.HasPrefix(s[sc.pos:], "/*"):
