@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"go/types"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,7 +15,14 @@ import (
 func ResolveType(t Type, display map[string]string) Type {
 	resolve := func(t Type) Type { return ResolveType(t, display) }
 	switch n := t.(type) {
+	case Prim:
+		n.Go = resolveInfo(n.Go, display)
+		return n
+	case Param:
+		n.Go = resolveInfo(n.Go, display)
+		return n
 	case Ref:
+		n.Go = resolveInfo(n.Go, display)
 		if name := display[n.ID]; name != "" {
 			n.Name = name
 		}
@@ -25,12 +33,16 @@ func ResolveType(t Type, display map[string]string) Type {
 		n.Zod = resolve(n.Zod)
 		return n
 	case Array:
+		n.Go = resolveInfo(n.Go, display)
 		n.Elem = resolve(n.Elem)
 		return n
 	case Record:
+		n.Go = resolveInfo(n.Go, display)
 		n.Key, n.Value = resolve(n.Key), resolve(n.Value)
 		return n
 	case Object:
+		n.Refinements = cloneRefinements(n.Refinements)
+		n.Go = resolveInfo(n.Go, display)
 		n.Fields = slices.Clone(n.Fields)
 		for i, f := range n.Fields {
 			n.Fields[i] = ResolveField(f, display)
@@ -59,6 +71,15 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 		d.Name = name
 	}
 	d.TypeParams = slices.Clone(d.TypeParams)
+	d.ExtendsAt = slices.Clone(d.ExtendsAt)
+	d.Bounds = slices.Clone(d.Bounds)
+	for i, bound := range d.Bounds {
+		d.Bounds[i] = ResolveType(bound, display)
+	}
+	d.Arguments = maps.Clone(d.Arguments)
+	for k, arg := range d.Arguments {
+		d.Arguments[k] = ResolveType(arg, display)
+	}
 	d.UnionMembers = slices.Clone(d.UnionMembers)
 	d.Refinements = cloneRefinements(d.Refinements)
 	d.Fields = slices.Clone(d.Fields)
@@ -84,46 +105,33 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 
 // ResolveField is ResolveTypeDef for a field.
 func ResolveField(f Field, display map[string]string) Field {
-	f.Equality = cloneGoEquality(f.Equality)
-	if f.ArrayLen != nil {
-		length := *f.ArrayLen
-		f.ArrayLen = &length
-	}
 	f.WhenAnyPresent = slices.Clone(f.WhenAnyPresent)
 	f.Validate = cloneValidationRules(f.Validate)
 	f.ElementValidate = cloneValidationRules(f.ElementValidate)
 	f.UnsupportedZod = cloneValidationRules(f.UnsupportedZod)
 	f.InvalidZod = cloneValidationRules(f.InvalidZod)
-	f.EnumValues = slices.Clone(f.EnumValues)
 	f.Tree = ResolveType(f.Tree, display)
-	if f.Inline != nil {
-		d := ResolveTypeDef(*f.Inline, display)
-		f.Inline = &d
-	}
-	f.Element = resolveElement(f.Element, display)
-	f.Key = resolveElement(f.Key, display)
 	return f
 }
 
-func resolveElement(e *ElementType, display map[string]string) *ElementType {
-	if e == nil {
+func resolveInfo(source *GoInfo, display map[string]string) *GoInfo {
+	if source == nil {
 		return nil
 	}
-	resolved := *e
-	resolved.Equality = cloneGoEquality(e.Equality)
-	if e.ArrayLen != nil {
-		length := *e.ArrayLen
-		resolved.ArrayLen = &length
+	info := *source
+	info.Equality = cloneGoEquality(info.Equality)
+	info.EnumValues = slices.Clone(info.EnumValues)
+	if info.ArrayLen != nil {
+		length := *info.ArrayLen
+		info.ArrayLen = &length
 	}
-	resolved.EnumValues = slices.Clone(e.EnumValues)
-	resolved.Tree = ResolveType(e.Tree, display)
-	if e.Inline != nil {
-		d := ResolveTypeDef(*e.Inline, display)
-		resolved.Inline = &d
+	info.Element = ResolveType(info.Element, display)
+	info.Key = ResolveType(info.Key, display)
+	if info.Inline != nil {
+		d := ResolveTypeDef(*info.Inline, display)
+		info.Inline = &d
 	}
-	resolved.Element = resolveElement(e.Element, display)
-	resolved.Key = resolveElement(e.Key, display)
-	return &resolved
+	return &info
 }
 
 // JSONStringOption reports whether tag sets encoding/json's string option on
@@ -147,63 +155,66 @@ func JSONStringOption(tag, kind string) bool {
 }
 
 func (m *Mapper) typeField(t types.Type) *Field {
-	d := m.describeType(t)
-	return &Field{Tree: d.Tree, Equality: d.Equality, ArrayLen: d.ArrayLen, GoKind: d.GoKind, ValidatorKind: d.ValidatorKind, GoType: d.GoType, EnumValues: d.EnumValues, IsPointer: d.IsPointer, Inline: d.Inline, Element: d.Element, Key: d.Key}
+	return &Field{Tree: m.Tree(t)}
 }
 
-// describeType records the element chain and anonymous objects of t. A named
-// type already being described within the current definition, reached again
-// through an anonymous struct's field, keeps only its name, like a reference
-// to a named struct. Every Go type cycle passes through a named type, and
-// stopping there keeps the anonymous levels above it fully described.
-func (m *Mapper) describeType(t types.Type) *ElementType {
-	d := &ElementType{Tree: m.Tree(t), Equality: DescribeTypesEquality(t), GoKind: goKind(t), ValidatorKind: typesValidatorKind(t), IsPointer: isPointer(types.Unalias(t))}
+// A reference to a named collection keeps its underlying children for
+// validation. Stop at a recursive reference within the same declaration.
+func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
+	info := GoInfo{Equality: DescribeTypesEquality(t), GoKind: goKind(t), ValidatorKind: typesValidatorKind(t), IsPointer: isPointer(t)}
 	t = types.Unalias(t)
 	for {
 		ptr, ok := t.Underlying().(*types.Pointer)
 		if !ok {
 			break
 		}
-		if named, ok := t.(*types.Named); ok {
-			if m.describing.At(named) != nil || m.converting.At(named) != nil {
-				return d
+		if _, named := t.(*types.Named); named {
+			if m.describing.At(t) != nil || m.converting.At(t) != nil {
+				return info
 			}
-			m.describing.Set(named, true)
-			m.converting.Set(named, true)
-			defer m.describing.Delete(named)
-			defer m.converting.Delete(named)
+			m.describing.Set(t, true)
+			defer m.describing.Delete(t)
 		}
 		t = types.Unalias(ptr.Elem())
 	}
-	d.GoType = types.TypeString(t, func(p *types.Package) string { return p.Name() })
-	if named, ok := t.(*types.Named); ok {
-		d.EnumValues = slices.Clone(m.metas[TypeID(named.Obj())].ConstValues)
+	info.GoType = types.TypeString(t, func(p *types.Package) string { return p.Name() })
+	if n, ok := t.(*types.Named); ok {
+		info.EnumValues = slices.Clone(m.metas[TypeID(n.Obj())].ConstValues)
 		if m.describing.At(t) != nil {
-			return d
+			return info
 		}
 		m.describing.Set(t, true)
 		defer m.describing.Delete(t)
 	}
-	switch underlying := t.Underlying().(type) {
-	case *types.Slice:
-		if d.GoKind != "[]byte" {
-			d.Element = m.describeType(underlying.Elem())
+	if a, ok := t.Underlying().(*types.Array); ok {
+		length := a.Len()
+		info.ArrayLen = &length
+	}
+	if ref, ok := tree.(Ref); ok {
+		if other := Schema(ref); ref.Zod != nil {
+			if _, named := other.(Ref); !named {
+				rhs := Info(other)
+				info.Element, info.Key, info.Inline = rhs.Element, rhs.Key, rhs.Inline
+				return info
+			}
 		}
-	case *types.Array:
-		length := underlying.Len()
-		d.ArrayLen = &length
-		d.Element = m.describeType(underlying.Elem())
-	case *types.Map:
-		d.Key = m.describeType(underlying.Key())
-		d.Element = m.describeType(underlying.Elem())
-	case *types.Struct:
-		if _, named := t.(*types.Named); !named {
-			inline := &TypeDef{Kind: TypeDefInterface}
-			inline.Refinements = m.collectFields(underlying, &inline.Fields, nil, nil)
-			d.Inline = inline
+		switch u := t.Underlying().(type) {
+		case *types.Array:
+			info.Element = m.Tree(u.Elem())
+		case *types.Slice:
+			if info.GoKind != "[]byte" {
+				info.Element = m.Tree(u.Elem())
+			}
+		case *types.Map:
+			info.Key = m.Tree(u.Key())
+			info.Element = m.Tree(u.Elem())
+		case *types.Struct:
+			if _, named := t.(*types.Named); !named {
+				info.Inline = Info(m.Tree(u)).Inline
+			}
 		}
 	}
-	return d
+	return info
 }
 
 // containsTypeParameter reports whether t refers to a type parameter, as an
@@ -258,9 +269,9 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 		d.Refinements = m.collectSchemaFields(st, &d.Fields, &d.Bases, &d.ExtendsAt, meta.FieldComments)
 	} else {
 		d.Kind = TypeDefAlias
-		d.Alias = m.Tree(t.Underlying())
 		m.describing.Set(t, true) // As in registerAlias.
-		d.Underlying = m.typeField(t.Underlying())
+		d.Alias = m.Tree(t.Underlying())
+		d.Underlying = &Field{Tree: d.Alias}
 	}
 	m.specializations[id] = d
 }

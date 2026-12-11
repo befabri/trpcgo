@@ -55,7 +55,7 @@ func zodRefinementPredicateUnchecked(ref typemap.Refinement, fields map[string]t
 		result = "true"
 	}
 	if ref.ScalarRule != nil {
-		if field.ArrayLen != nil {
+		if field.Go().ArrayLen != nil {
 			// Required tests the decoded array's zero value, including padded
 			// elements, even when it is one alternative of a cross-field rule.
 			result = zodArrayRuleProgram(field, []typemap.ValidateRule{*ref.ScalarRule}, use(left), zodArrayIsZero(field, use(left)))
@@ -77,7 +77,7 @@ func zodRefinementPredicateUnchecked(ref typemap.Refinement, fields map[string]t
 		// JSON never sets the target, so Go compares against its zero value. A
 		// nil pointer target fails validator's lookup like a missing field.
 		hidden := *ref.OtherHidden
-		if !hidden.IsPointer && zodComparisonKind(field) == zodComparisonKind(hidden) {
+		if !hidden.Go().IsPointer && zodComparisonKind(field) == zodComparisonKind(hidden) {
 			var compareThrows bool
 			result, compareThrows = zodCompareGoValues(use(left), zodHiddenTargetValue(hidden), ref.Op, field, hidden)
 			throws = throws || compareThrows
@@ -136,7 +136,7 @@ func zodRefinementMessage(ref typemap.Refinement) string {
 // compares for field: an int and an int64 differ, and a byte slice is a slice
 // although JSON carries it as base64.
 func zodComparisonKind(field typemap.Field) string {
-	kind := field.GoKind
+	kind := field.Go().GoKind
 	if kind == "" {
 		kind = field.Primitive()
 	}
@@ -159,7 +159,9 @@ func zodComparisonKind(field typemap.Field) string {
 // integer converted with BigInt to meet a quoted one raises on a value the
 // schema has not rejected yet, such as a fraction.
 func zodCompareGoValues(left, right, op string, field, other typemap.Field) (string, bool) {
-	if field.GoKind == "time.Time" && other.GoKind == "time.Time" {
+	info := field.Go()
+	otherInfo := other.Go()
+	if info.GoKind == "time.Time" && otherInfo.GoKind == "time.Time" {
 		return "$goTimeCompare(" + left + ", " + right + ") " + op + " 0", false
 	}
 	kind := zodComparisonKind(field)
@@ -184,10 +186,10 @@ func zodCompareGoValues(left, right, op string, field, other typemap.Field) (str
 		}
 	case "slice", "array", "map":
 		if equality {
-			if field.ArrayLen != nil && other.ArrayLen != nil {
+			if info.ArrayLen != nil && otherInfo.ArrayLen != nil {
 				// Go compares array lengths even when an optional wire property
 				// is absent. Fold constants to avoid impossible TS literal checks.
-				equal := *field.ArrayLen == *other.ArrayLen
+				equal := *info.ArrayLen == *otherInfo.ArrayLen
 				return strconv.FormatBool(equal == (op == "===")), false
 			}
 			left = zodCollectionLength(left, field)
@@ -195,30 +197,31 @@ func zodCompareGoValues(left, right, op string, field, other typemap.Field) (str
 		} else {
 			// Ordered field validators use reflect.Value.String() for
 			// collections (unlike scalar gt/lt validators, which use Len).
-			left = strconv.Itoa(len("<" + field.GoType + " Value>"))
-			right = strconv.Itoa(len("<" + other.GoType + " Value>"))
+			left = strconv.Itoa(len("<" + info.GoType + " Value>"))
+			right = strconv.Itoa(len("<" + otherInfo.GoType + " Value>"))
 		}
 	case "struct":
 		// Non-time structs fall through to reflect.Value.String(), after
 		// checking exact Go type identity. Their field values are not compared.
-		if field.GoType != other.GoType {
+		if info.GoType != otherInfo.GoType {
 			return strconv.FormatBool(op == "!=="), false
 		}
 		return strconv.FormatBool(op == "===" || op == "<=" || op == ">="), false
 	case "bool":
 		if !equality {
-			left = strconv.Itoa(len("<" + field.GoType + " Value>"))
-			right = strconv.Itoa(len("<" + other.GoType + " Value>"))
+			left = strconv.Itoa(len("<" + info.GoType + " Value>"))
+			right = strconv.Itoa(len("<" + otherInfo.GoType + " Value>"))
 		}
 	}
 	return left + " " + op + " " + right, throws
 }
 
 func zodCollectionLength(value string, field typemap.Field) string {
-	if field.ArrayLen != nil {
-		return strconv.FormatInt(*field.ArrayLen, 10)
+	info := field.Go()
+	if info.ArrayLen != nil {
+		return strconv.FormatInt(*info.ArrayLen, 10)
 	}
-	if field.GoKind == "[]byte" {
+	if info.GoKind == "[]byte" {
 		// The wire value is base64, but Go compares decoded byte lengths.
 		return "(" + value + " == null ? 0 : Math.floor((" + value + ").replace(/[\\r\\n]/g, \"\").replace(/=+$/, \"\").length * 3 / 4))"
 	}
@@ -238,20 +241,21 @@ type zodRefinementValue struct {
 }
 
 func zodRefinementOperand(name string, field typemap.Field) zodRefinementValue {
+	info := field.Go()
 	operand := zodRefinementValue{value: zodRefinementRawOperand(name, field)}
-	if field.IsPointer {
+	if info.IsPointer {
 		operand.guard = zodDataAccess(name) + " != null"
-		if field.JSONString && typemap.ZodQuotedNull(field.GoKind) {
+		if field.JSONString && typemap.ZodQuotedNull(info.GoKind) {
 			operand.guard += " && " + zodDataAccess(name) + " !== \"null\""
 		}
 	}
 	if field.JSONString {
-		operand.value, operand.throws = typemap.ZodQuotedScalar(operand.value, field.GoKind)
+		operand.value, operand.throws = typemap.ZodQuotedScalar(operand.value, info.GoKind)
 	}
-	if field.GoKind == "float32" && !field.JSONString {
+	if info.GoKind == "float32" && !field.JSONString {
 		operand.value = "Math.fround(" + operand.value + ")"
 	}
-	if field.GoKind == "json.Number" {
+	if info.GoKind == "json.Number" {
 		operand.value = "String(" + operand.value + ")"
 	}
 	return operand
@@ -259,7 +263,7 @@ func zodRefinementOperand(name string, field typemap.Field) zodRefinementValue {
 
 func zodRefinementRawOperand(name string, field typemap.Field) string {
 	value := zodDataAccess(name)
-	if !field.IsPointer && typemap.ZodFieldOptional(field) {
+	if !field.Go().IsPointer && typemap.ZodFieldOptional(field) {
 		if zero := zodGoZero(field); zero != "" {
 			if field.JSONString {
 				zero = typemap.ZodStringLiteral(zero)
@@ -301,9 +305,9 @@ func zodRefinementSkip(ref typemap.Refinement, field typemap.Field, value string
 		return ""
 	}
 	kind := zodComparisonKind(field)
-	if field.IsPointer || kind == "slice" || kind == "map" {
+	if field.Go().IsPointer || kind == "slice" || kind == "map" {
 		skip := zodDataAccess(ref.Field) + " == null"
-		if field.IsPointer && field.JSONString && typemap.ZodQuotedNull(field.GoKind) {
+		if field.Go().IsPointer && field.JSONString && typemap.ZodQuotedNull(field.Go().GoKind) {
 			skip += " || " + zodDataAccess(ref.Field) + " === \"null\""
 		}
 		if omitzero {
@@ -311,7 +315,9 @@ func zodRefinementSkip(ref typemap.Refinement, field typemap.Field, value string
 			// collection, or the zero value a pointer points to, skips the
 			// rules after it. omitempty and omitnil only skip nil.
 			plain := field
-			plain.IsPointer = false
+			info := plain.Go()
+			info.IsPointer = false
+			plain.Tree = typemap.WithGo(plain.Tree, info)
 			if zero := zodGoValueIsZero(plain, value); zero != "" {
 				skip += " || " + zero
 			}
@@ -331,15 +337,16 @@ func zodRefinementSkip(ref typemap.Refinement, field typemap.Field, value string
 // an integer compares as a bigint. It returns "" when the field's zero cannot
 // be expressed.
 func zodGoValueIsZero(field typemap.Field, value string) string {
+	info := field.Go()
 	switch {
 	case zodComparisonKind(field) == "slice" || zodComparisonKind(field) == "map":
 		return zodCollectionLength(value, field) + " === 0"
-	case field.ArrayLen != nil:
+	case info.ArrayLen != nil:
 		return zodArrayIsZero(field, value)
-	case field.GoKind == "time.Time":
+	case info.GoKind == "time.Time":
 		return typemap.ZodGoTimeIsZero(value)
 	case zodComparisonKind(field) == "array":
-		if zero := zodArrayElementZero("element", field.Element); zero != "" {
+		if zero := zodArrayElementZero("element", info.Element); zero != "" {
 			return "(" + value + " == null || " + value + ".every((element: any) => " + zero + "))"
 		}
 	}
@@ -353,22 +360,23 @@ func zodGoValueIsZero(field typemap.Field, value string) string {
 	return value + " === " + zero
 }
 
-func zodArrayElementZero(value string, element *typemap.ElementType) string {
+func zodArrayElementZero(value string, element typemap.Type) string {
 	if element == nil {
 		return ""
 	}
-	if element.IsPointer || element.GoKind == "slice" || element.GoKind == "map" || element.GoKind == "[]byte" {
+	info := typemap.Info(element)
+	if info.IsPointer || info.GoKind == "slice" || info.GoKind == "map" || info.GoKind == "[]byte" {
 		return value + " == null"
 	}
-	if element.GoKind == "array" {
-		if zero := zodArrayElementZero("item", element.Element); zero != "" {
+	if info.GoKind == "array" {
+		if zero := zodArrayElementZero("item", info.Element); zero != "" {
 			return value + ".every((item: any) => " + zero + ")"
 		}
 	}
-	if element.GoKind == "time.Time" {
+	if info.GoKind == "time.Time" {
 		return "$goTimeCompare(" + value + ", \"0001-01-01T00:00:00Z\") === 0"
 	}
-	if zero := zodGoZero(typemap.Field{GoKind: element.GoKind, Tree: element.Tree}); zero != "" {
+	if zero := zodGoZero(typemap.Field{Tree: element}); zero != "" {
 		return value + " === " + zero
 	}
 	return ""
@@ -388,10 +396,10 @@ func zodPresence(names []string, fields map[string]typemap.Field) string {
 }
 
 func zodGoZero(field typemap.Field) string {
-	if field.IsPointer {
+	if field.Go().IsPointer {
 		return ""
 	}
-	kind := field.GoKind
+	kind := field.Go().GoKind
 	if kind == "" {
 		kind = field.Primitive()
 	}
@@ -453,7 +461,7 @@ func writeZodEmbeddedPresence(ew *errWriter, fields []typemap.Field, style typem
 // zero array, since Zod never runs an absent property's schema.
 func (e zodSchemaEmitter) writeMissingArrayChecks(ew *errWriter, fields []typemap.Field) {
 	for _, field := range fields {
-		if field.ZodOmit || field.IsPointer || field.ArrayLen == nil || !typemap.ZodFieldOptional(field) {
+		if field.ZodOmit || field.Go().IsPointer || field.Go().ArrayLen == nil || !typemap.ZodFieldOptional(field) {
 			continue
 		}
 		scope, err := typemap.FieldValidationScope(field)

@@ -305,13 +305,13 @@ func TestCollectFieldsDive(t *testing.T) {
 	}
 
 	// Element Go kind should be derived from the slice element type.
-	if f.Element.GoKind != "string" {
-		t.Errorf("Element.GoKind = %q, want %q", f.Element.GoKind, "string")
+	if Info(f.Go().Element).GoKind != "string" {
+		t.Errorf("Element.GoKind = %q, want %q", Info(f.Go().Element).GoKind, "string")
 	}
 
 	// GoKind should be slice.
-	if f.GoKind != "slice" {
-		t.Errorf("GoKind = %q, want %q", f.GoKind, "slice")
+	if f.Go().GoKind != "slice" {
+		t.Errorf("GoKind = %q, want %q", f.Go().GoKind, "slice")
 	}
 }
 
@@ -363,10 +363,10 @@ func TestCollectFieldsTracksPointerSemantics(t *testing.T) {
 	if len(fields) != 2 {
 		t.Fatalf("got %d fields, want 2", len(fields))
 	}
-	if !fields[0].IsPointer {
+	if !fields[0].Go().IsPointer {
 		t.Fatalf("Name IsPointer = false, want true")
 	}
-	if !fields[1].Element.IsPointer {
+	if !Info(fields[1].Go().Element).IsPointer {
 		t.Fatalf("Tags Element.IsPointer = false, want true")
 	}
 }
@@ -396,8 +396,8 @@ func TestCollectFieldsNoDive(t *testing.T) {
 		t.Errorf("ElementValidate should be nil when no dive, got %v", f.ElementValidate)
 	}
 	// Element.GoKind is still populated for slice fields (even without dive).
-	if f.Element.GoKind != "string" {
-		t.Errorf("Element.GoKind = %q, want %q (should always be set for slices)", f.Element.GoKind, "string")
+	if Info(f.Go().Element).GoKind != "string" {
+		t.Errorf("Element.GoKind = %q, want %q (should always be set for slices)", Info(f.Go().Element).GoKind, "string")
 	}
 }
 
@@ -427,8 +427,8 @@ func TestCollectFieldsDiveOnNonSlice(t *testing.T) {
 		t.Errorf("ElementValidate has %d rules, want 1 (min=3 after dive)", len(f.ElementValidate))
 	}
 	// But Element.GoKind is empty because it's not a slice.
-	if f.Element != nil {
-		t.Errorf("Element = %#v, want nil (not a container)", f.Element)
+	if f.Go().Element != nil {
+		t.Errorf("Element = %#v, want nil (not a container)", f.Go().Element)
 	}
 }
 

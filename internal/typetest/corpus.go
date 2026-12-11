@@ -2,9 +2,10 @@
 package typetest
 
 import (
+	"testing"
+
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/typemap"
-	"testing"
 )
 
 type Corpus struct{ refs, tags int }
@@ -25,6 +26,19 @@ func (c *Corpus) Check(t *testing.T, fixture string, procs []codegen.ProcEntry, 
 			c.refs++
 			if names[n.ID] == "" || n.Name != names[n.ID] {
 				t.Errorf("%s: %s resolved to %q, declaration is %q", fixture, n.ID, n.Name, names[n.ID])
+			}
+			if n.Go != nil {
+				if n.Go.Key != nil {
+					check(n.Go.Key)
+				}
+				if n.Go.Element != nil {
+					check(n.Go.Element)
+				}
+				if n.Go.Inline != nil {
+					for _, f := range n.Go.Inline.Fields {
+						check(f.Tree)
+					}
+				}
 			}
 			for _, a := range n.Args {
 				check(a)

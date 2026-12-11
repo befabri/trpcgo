@@ -92,19 +92,19 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 				if ParseZodOmitTag(field.Tag) {
 					child.Error = "zod_omit hides a Go equality field"
 				}
-				return Field{Name: name, GoName: field.Name, Equality: child, JSONString: quoted}
+				return Field{Tree: Prim{Go: &GoInfo{Equality: child}}, Name: name, GoName: field.Name, JSONString: quoted}
 			}
 			fields, _, _, _ := CollectJSONFields(t, adapter, false)
 			for _, field := range fields {
 				if len(field.WhenAnyPresent) > 0 {
-					field.Equality.Error = "field selection through a nil embedded Go pointer can panic"
+					field.Go().Equality.Error = "field selection through a nil embedded Go pointer can panic"
 				}
 				selectable := selection[field.GoName+"\x00"+field.Name]
-				d.Fields = append(d.Fields, GoEqualityField{GoName: field.GoName, JSONName: field.Name, JSONString: field.JSONString, Selectable: selectable, Type: field.Equality})
-				if field.Equality.Pointer {
+				d.Fields = append(d.Fields, GoEqualityField{GoName: field.GoName, JSONName: field.Name, JSONString: field.JSONString, Selectable: selectable, Type: field.Go().Equality})
+				if field.Go().Equality.Pointer {
 					d.Error = "nested Go pointer identity cannot be represented from JSON"
-				} else if field.Equality.Error != "" {
-					d.Error = field.Equality.Error
+				} else if field.Go().Equality.Error != "" {
+					d.Error = field.Go().Equality.Error
 				}
 			}
 			// Removed TS properties can still be populated by the Go JSON decoder.

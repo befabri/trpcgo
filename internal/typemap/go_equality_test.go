@@ -31,7 +31,7 @@ func TestGoUniqueMetadataRejectsBackendPanicsAndIdentity(t *testing.T) {
 			p := graphTypes(t, "type Element "+tc.source)
 			for name, d := range map[string]*GoEqualityType{"static": DescribeTypesEquality(p.Scope().Lookup("Element").Type()), "reflection": DescribeReflectEquality(tc.typ)} {
 				t.Run(name, func(t *testing.T) {
-					field := Field{GoKind: "slice", Element: &ElementType{Equality: d}, Validate: []ValidateRule{{Tag: "unique", Param: tc.selector}}}
+					field := Field{Tree: Array{Elem: Prim{Go: &GoInfo{Equality: d}}, Go: &GoInfo{GoKind: "slice"}}, Validate: []ValidateRule{{Tag: "unique", Param: tc.selector}}}
 					err := ValidateZodFieldRules(field)
 					if err == nil || !strings.Contains(err.Error(), tc.reason) {
 						t.Fatalf("error=%v, want %q", err, tc.reason)
@@ -51,7 +51,7 @@ func TestGoUniqueSelectionDoesNotRequireComparableParent(t *testing.T) {
 		Payload map[string]int
 	}
 	d := DescribeReflectEquality(reflect.TypeFor[item]())
-	field := Field{GoKind: "slice", Element: &ElementType{Equality: d}, Validate: []ValidateRule{{Tag: "unique", Param: "ID"}}}
+	field := Field{Tree: Array{Elem: Prim{Go: &GoInfo{Equality: d}}, Go: &GoInfo{GoKind: "slice"}}, Validate: []ValidateRule{{Tag: "unique", Param: "ID"}}}
 	if err := ValidateZodFieldRules(field); err != nil {
 		t.Fatal(err)
 	}
@@ -66,10 +66,10 @@ func TestGoUniqueSelectionDoesNotRequireComparableParent(t *testing.T) {
 }
 
 func TestResolveFieldClonesEqualityMetadata(t *testing.T) {
-	original := Field{Equality: DescribeReflectEquality(reflect.TypeFor[struct{ Value [1]int }]())}
+	original := Field{Tree: Prim{Go: &GoInfo{Equality: DescribeReflectEquality(reflect.TypeFor[struct{ Value [1]int }]())}}}
 	cloned := ResolveField(original, nil)
-	cloned.Equality.Fields[0].Type.Element.Kind = "string"
-	if original.Equality.Fields[0].Type.Element.Kind != "int" {
+	cloned.Go().Equality.Fields[0].Type.Element.Kind = "string"
+	if original.Go().Equality.Fields[0].Type.Element.Kind != "int" {
 		t.Fatal("resolved metadata mutated mapper metadata")
 	}
 }

@@ -127,10 +127,7 @@ func expandZodInheritance(defs map[string]typemap.TypeDef, reachable map[string]
 // rules produce a field-specific generation error and never a partial schema.
 func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict bool) error {
 	var checkField func(typemap.Field, typemap.ValidationScope, string) error
-	var checkDefinition func(typemap.TypeDef, string) error
-	activeElements := make(map[*typemap.ElementType]bool)
-	activeInline := make(map[*typemap.TypeDef]bool)
-	checkDefinition = func(def typemap.TypeDef, path string) error {
+	checkDefinition := func(def typemap.TypeDef, path string) error {
 		for _, field := range def.Fields {
 			if field.Name == "__proto__" {
 				// Zod neither checks nor outputs this key, so the schema
@@ -178,19 +175,15 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 			return fmt.Errorf("zod validation %s: %w", path, err)
 		}
 		t := schemaContainer(field, scope)
-		var key, value typemap.Type
-		array, isArray := t.(typemap.Array)
-		rec, record := t.(typemap.Record)
-		if record {
-			key, value = rec.Key, rec.Value
-		} else if isArray {
-			value = array.Elem
-		}
-		kind := field.GoKind
+		_, isArray := t.(typemap.Array)
+		_, record := t.(typemap.Record)
+		info := field.Go()
+		kind := info.GoKind
 		if record {
 			kind = "map"
-			if field.Key != nil && (field.Key.IsPointer || field.Key.GoKind != "" && field.Key.GoKind != "string" && !zodIntegerKind(field.Key.GoKind)) {
-				return fmt.Errorf("zod validation %s{key}: Go map key kind %s requires a custom JSON decoder; only string and integer keys are supported", path, field.Key.GoKind)
+			key := typemap.Info(info.Key)
+			if key.IsPointer || key.GoKind != "" && key.GoKind != "string" && !zodIntegerKind(key.GoKind) {
+				return fmt.Errorf("zod validation %s{key}: Go map key kind %s requires a custom JSON decoder; only string and integer keys are supported", path, key.GoKind)
 			}
 		} else if isArray && kind == "" {
 			kind = "slice"
@@ -204,36 +197,26 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 		if ref, ok := t.(typemap.Ref); ok && len(ref.Args) > 0 {
 			return fmt.Errorf("zod validation %s: generic type %s requires concrete Go type metadata", path, typemap.PrintZod(field.Tree))
 		}
-		if field.Inline != nil && !activeInline[field.Inline] {
-			activeInline[field.Inline] = true
-			defer delete(activeInline, field.Inline)
-			if err := checkDefinition(*field.Inline, path); err != nil {
+		if info.Inline != nil {
+			if err := checkDefinition(*info.Inline, path); err != nil {
 				return err
 			}
 		}
-		if scope.Keys != nil || (record || field.Key != nil) && (field.Key == nil || !activeElements[field.Key]) {
-			keyScope := typemap.ValidationScope{}
+		if scope.Keys != nil || info.Key != nil {
+			var keyScope typemap.ValidationScope
 			if scope.Keys != nil {
 				keyScope = *scope.Keys
 			}
-			if field.Key != nil && !activeElements[field.Key] {
-				activeElements[field.Key] = true
-				defer delete(activeElements, field.Key)
-			}
-			if err := checkField(zodChild(key, field.Key), keyScope, path+"{key}"); err != nil {
+			if err := checkField(typemap.Field{Tree: info.Key}, keyScope, path+"{key}"); err != nil {
 				return err
 			}
 		}
-		if scope.Element != nil || (record || isArray || field.Element != nil) && (field.Element == nil || !activeElements[field.Element]) {
-			elementScope := typemap.ValidationScope{}
+		if scope.Element != nil || info.Element != nil {
+			var child typemap.ValidationScope
 			if scope.Element != nil {
-				elementScope = *scope.Element
+				child = *scope.Element
 			}
-			if field.Element != nil && !activeElements[field.Element] {
-				activeElements[field.Element] = true
-				defer delete(activeElements, field.Element)
-			}
-			return checkField(zodChild(value, field.Element), elementScope, path+"[]")
+			return checkField(typemap.Field{Tree: info.Element}, child, path+"[]")
 		}
 		return nil
 	}
@@ -261,6 +244,7 @@ func validateZodReferencePaths(rules []typemap.ValidateRule) error {
 }
 
 func validateZodConfiguredRules(f typemap.Field, strict bool) error {
+	info := f.Go()
 	var check func([]typemap.ValidateRule) error
 	check = func(rules []typemap.ValidateRule) error {
 		for _, rule := range rules {
@@ -273,14 +257,14 @@ func validateZodConfiguredRules(f typemap.Field, strict bool) error {
 			if rule.Custom != nil && rule.Custom.ServerOnly {
 				continue
 			}
-			if rule.Custom == nil && !typemap.ValidatorAcceptsKind(rule.Tag, cmp.Or(f.ValidatorKind, f.GoKind)) {
-				return fmt.Errorf("rule %q panics in validator on Go kind %s", rule.Tag, cmp.Or(f.ValidatorKind, f.GoKind))
+			if rule.Custom == nil && !typemap.ValidatorAcceptsKind(rule.Tag, cmp.Or(info.ValidatorKind, info.GoKind)) {
+				return fmt.Errorf("rule %q panics in validator on Go kind %s", rule.Tag, cmp.Or(info.ValidatorKind, info.GoKind))
 			}
 			if strict && len(typemap.UnsupportedZodRules([]typemap.ValidateRule{rule})) > 0 {
 				return fmt.Errorf("rule %q has no client counterpart; configure a predicate or mark it serverOnly", rule.Tag)
 			}
-			if (strict || rule.Custom != nil) && len(typemap.InvalidZodRules([]typemap.ValidateRule{rule}, f.GoKind)) > 0 {
-				return fmt.Errorf("rule %q with parameter %q cannot validate Go kind %s", rule.Tag, rule.Param, f.GoKind)
+			if (strict || rule.Custom != nil) && len(typemap.InvalidZodRules([]typemap.ValidateRule{rule}, info.GoKind)) > 0 {
+				return fmt.Errorf("rule %q with parameter %q cannot validate Go kind %s", rule.Tag, rule.Param, info.GoKind)
 			}
 		}
 		return nil
@@ -348,7 +332,7 @@ func hoistZodCustomPredicates(order []string, defs map[string]typemap.TypeDef, s
 	}
 	var definition func(*typemap.TypeDef)
 	var field func(*typemap.Field)
-	var element func(*typemap.ElementType)
+	var element func(typemap.Type)
 	var refinement func(*typemap.Refinement)
 	refinement = func(ref *typemap.Refinement) {
 		if ref.ScalarRule != nil {
@@ -358,15 +342,15 @@ func hoistZodCustomPredicates(order []string, defs map[string]typemap.TypeDef, s
 			refinement(&ref.Alternatives[i])
 		}
 	}
-	element = func(value *typemap.ElementType) {
+	element = func(value typemap.Type) {
 		if value == nil {
 			return
 		}
-		if value.Inline != nil {
-			definition(value.Inline)
+		if typemap.Info(value).Inline != nil {
+			definition(typemap.Info(value).Inline)
 		}
-		element(value.Element)
-		element(value.Key)
+		element(typemap.Info(value).Element)
+		element(typemap.Info(value).Key)
 	}
 	field = func(value *typemap.Field) {
 		if value.ZodOmit {
@@ -374,11 +358,11 @@ func hoistZodCustomPredicates(order []string, defs map[string]typemap.TypeDef, s
 		}
 		rules(value.Validate)
 		rules(value.ElementValidate)
-		if value.Inline != nil {
-			definition(value.Inline)
+		if value.Go().Inline != nil {
+			definition(value.Go().Inline)
 		}
-		element(value.Element)
-		element(value.Key)
+		element(value.Go().Element)
+		element(value.Go().Key)
 	}
 	definition = func(value *typemap.TypeDef) {
 		omitted := make(map[string]bool)

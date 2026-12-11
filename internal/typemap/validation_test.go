@@ -36,7 +36,7 @@ func TestConfiguredRulesKeepScopeAndOwnedMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Rules["custom"].GoKinds[0] = "int"
-	f := Field{GoKind: "map"}
+	f := Field{Tree: Record{Go: &GoInfo{GoKind: "map"}}}
 	ApplyValidation(&f, `check:"entry" validate:"required,min=99"`, p)
 	scope, err := FieldValidationScope(f)
 	if err != nil {
@@ -147,7 +147,7 @@ func TestValidationScopeReportsMalformedTokens(t *testing.T) {
 			if _, err := ParseValidationScope(ParseValidateTag(raw)); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("ParseValidationScope error = %v, want %q", err, tc.want)
 			}
-			f := Field{Name: "name", Tree: Prim{Name: "string"}, GoKind: "string"}
+			f := Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "string"}}, Name: "name"}
 			ApplyValidateRules(&f, raw)
 			if !strings.Contains(f.ValidationError, tc.want) {
 				t.Fatalf("ValidationError = %q, want %q", f.ValidationError, tc.want)
@@ -155,7 +155,7 @@ func TestValidationScopeReportsMalformedTokens(t *testing.T) {
 		})
 	}
 	// Whitespace inside a parameter is validator's own syntax.
-	f := Field{Name: "name", Tree: Prim{Name: "string"}, GoKind: "string"}
+	f := Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "string"}}, Name: "name"}
 	ApplyValidateRules(&f, `validate:"oneof=a b,startswith= ,endswith= x "`)
 	if f.ValidationError != "" {
 		t.Fatalf("parameter whitespace reported: %s", f.ValidationError)
@@ -163,21 +163,21 @@ func TestValidationScopeReportsMalformedTokens(t *testing.T) {
 }
 
 func TestApplyValidateRulesFollowsContainerScopes(t *testing.T) {
-	nested := &ElementType{GoKind: "map", Key: &ElementType{GoKind: "string"}, Element: &ElementType{GoKind: "int"}}
+	nested := Record{Value: Prim{Go: &GoInfo{GoKind: "int"}}, Key: Prim{Go: &GoInfo{GoKind: "string"}}, Go: &GoInfo{GoKind: "map"}}
 	tests := []struct {
 		name        string
 		field       Field
 		tag         string
 		wantInvalid []ValidateRule
 	}{
-		{name: "scalar invalid kind", field: Field{GoKind: "int"}, tag: `validate:"email"`, wantInvalid: []ValidateRule{{Tag: "email"}}},
-		{name: "valid map keys and values", field: Field{GoKind: "map", Key: nested.Key, Element: nested.Element}, tag: `validate:"dive,keys,email,endkeys,min=1"`},
-		{name: "nested map keys and values", field: Field{GoKind: "slice", Element: nested}, tag: `validate:"dive,dive,keys,email,endkeys,min=1"`},
-		{name: "invalid nested map value", field: Field{GoKind: "slice", Element: nested}, tag: `validate:"dive,dive,keys,email,endkeys,email"`, wantInvalid: []ValidateRule{{Tag: "email"}}},
-		{name: "invalid numeric map key", field: Field{GoKind: "map", Key: &ElementType{GoKind: "int"}, Element: &ElementType{GoKind: "string"}}, tag: `validate:"dive,keys,email,endkeys,min=1"`, wantInvalid: []ValidateRule{{Tag: "email"}}},
-		{name: "byte dive uses byte kind", field: Field{GoKind: "[]byte"}, tag: `validate:"dive,email"`, wantInvalid: []ValidateRule{{Tag: "email"}}},
-		{name: "valid byte constraint", field: Field{GoKind: "[]byte"}, tag: `validate:"dive,min=1"`},
-		{name: "malformed scopes stay writer errors", field: Field{GoKind: "map", Key: nested.Key, Element: nested.Element}, tag: `validate:"dive,keys,email"`},
+		{name: "scalar invalid kind", field: Field{Tree: Prim{Go: &GoInfo{GoKind: "int"}}}, tag: `validate:"email"`, wantInvalid: []ValidateRule{{Tag: "email"}}},
+		{name: "valid map keys and values", field: Field{Tree: nested}, tag: `validate:"dive,keys,email,endkeys,min=1"`},
+		{name: "nested map keys and values", field: Field{Tree: Array{Elem: nested, Go: &GoInfo{GoKind: "slice"}}}, tag: `validate:"dive,dive,keys,email,endkeys,min=1"`},
+		{name: "invalid nested map value", field: Field{Tree: Array{Elem: nested, Go: &GoInfo{GoKind: "slice"}}}, tag: `validate:"dive,dive,keys,email,endkeys,email"`, wantInvalid: []ValidateRule{{Tag: "email"}}},
+		{name: "invalid numeric map key", field: Field{Tree: Record{Value: Prim{Go: &GoInfo{GoKind: "string"}}, Key: Prim{Go: &GoInfo{GoKind: "int"}}, Go: &GoInfo{GoKind: "map"}}}, tag: `validate:"dive,keys,email,endkeys,min=1"`, wantInvalid: []ValidateRule{{Tag: "email"}}},
+		{name: "byte dive uses byte kind", field: Field{Tree: Prim{Go: &GoInfo{GoKind: "[]byte"}}}, tag: `validate:"dive,email"`, wantInvalid: []ValidateRule{{Tag: "email"}}},
+		{name: "valid byte constraint", field: Field{Tree: Prim{Go: &GoInfo{GoKind: "[]byte"}}}, tag: `validate:"dive,min=1"`},
+		{name: "malformed scopes stay writer errors", field: Field{Tree: nested}, tag: `validate:"dive,keys,email"`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

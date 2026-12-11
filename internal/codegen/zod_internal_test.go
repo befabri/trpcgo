@@ -3,7 +3,6 @@ package codegen
 import (
 	"bytes"
 	"fmt"
-
 	"slices"
 	"strings"
 	"testing"
@@ -32,7 +31,7 @@ func TestFieldToZodComplexTypes(t *testing.T) {
 		},
 		{
 			name:  "record with concrete generic schema metadata",
-			field: typemap.Field{Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Ref{ID: "User"}}}}, Element: &typemap.ElementType{Tree: typemap.Ref{ID: "BoxUser"}}},
+			field: typemap.Field{Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Ref{ID: "Box", Args: []typemap.Type{typemap.Ref{ID: "User"}}, Zod: typemap.Ref{ID: "BoxUser"}}}},
 			style: typemap.ZodStandard,
 			want:  "z.record(z.string(), BoxUserSchema)",
 		},
@@ -44,7 +43,7 @@ func TestFieldToZodComplexTypes(t *testing.T) {
 		},
 		{
 			name: "array constraints mini",
-			field: typemap.Field{Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}}, Element: &typemap.ElementType{GoKind: "int"}, Validate: []typemap.ValidateRule{
+			field: typemap.Field{Tree: typemap.Array{Elem: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "int"}}, Go: &typemap.GoInfo{GoKind: "slice"}}, Validate: []typemap.ValidateRule{
 				{Tag: "min", Param: "1"},
 				{Tag: "max", Param: "3"},
 				{Tag: "len", Param: "2"},
@@ -54,7 +53,7 @@ func TestFieldToZodComplexTypes(t *testing.T) {
 		},
 		{
 			name: "array constraints normalize validator length params",
-			field: typemap.Field{Tree: typemap.Array{Elem: typemap.Prim{Name: "string"}}, Element: &typemap.ElementType{GoKind: "string"}, Validate: []typemap.ValidateRule{
+			field: typemap.Field{Tree: typemap.Array{Elem: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Go: &typemap.GoInfo{GoKind: "slice"}}, Validate: []typemap.ValidateRule{
 				{Tag: "min", Param: "0x10"},
 			}},
 			style: typemap.ZodStandard,
@@ -62,7 +61,7 @@ func TestFieldToZodComplexTypes(t *testing.T) {
 		},
 		{
 			name: "pointer string element required does not imply non-empty",
-			field: typemap.Field{Tree: typemap.Array{Elem: typemap.Prim{Name: "string"}}, Element: &typemap.ElementType{GoKind: "string", IsPointer: true}, ElementValidate: []typemap.ValidateRule{
+			field: typemap.Field{Tree: typemap.Array{Elem: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string", IsPointer: true}}, Go: &typemap.GoInfo{GoKind: "slice"}}, ElementValidate: []typemap.ValidateRule{
 				{Tag: "required"},
 			}},
 			style: typemap.ZodStandard,
@@ -84,8 +83,8 @@ func TestWriteZodAliasAndExtendedObjectPaths(t *testing.T) {
 	defs := []typemap.TypeDef{
 		{Name: "ID", Kind: typemap.TypeDefAlias, Alias: typemap.Prim{Name: "string"}},
 		{Name: "Base", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "id", Tree: typemap.Ref{ID: "ID"}}}},
-		{Name: "Audit", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "createdAt", Tree: typemap.Prim{Name: "string"}, GoKind: "string"}}},
-		{Name: "Child", Kind: typemap.TypeDefInterface, Bases: []typemap.Extend{{Base: typemap.Ref{ID: "Base"}}, {Base: typemap.Ref{ID: "Audit"}, Partial: true}}, Fields: []typemap.Field{{Name: "name", Tree: typemap.Prim{Name: "string"}, GoKind: "string"}}},
+		{Name: "Audit", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "createdAt"}}},
+		{Name: "Child", Kind: typemap.TypeDefInterface, Bases: []typemap.Extend{{Base: typemap.Ref{ID: "Base"}}, {Base: typemap.Ref{ID: "Audit"}, Partial: true}}, Fields: []typemap.Field{{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "name"}}},
 	}
 
 	var buf bytes.Buffer
@@ -112,8 +111,8 @@ func TestWriteZodCrossFieldUsesSafePropertyAccess(t *testing.T) {
 			Name: "Window",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "start-date", Tree: typemap.Prim{Name: "number"}, GoKind: "int"},
-				{Name: "end-date", Tree: typemap.Prim{Name: "number"}, GoKind: "int"},
+				{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "int"}}, Name: "start-date"},
+				{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "int"}}, Name: "end-date"},
 			},
 			Refinements: []typemap.Refinement{
 				{Field: "end-date", Op: ">=", OtherField: "start-date", Tag: "gtefield"},
@@ -194,9 +193,9 @@ func TestObjectUnknownFieldPolicyPreservesObjectAPI(t *testing.T) {
 		for _, allow := range []bool{false, true} {
 			t.Run(fmt.Sprintf("style%d/allow%v", style, allow), func(t *testing.T) {
 				def := typemap.TypeDef{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{
-					{Name: "value", Tree: typemap.Prim{Name: "string"}, GoKind: "string"},
-					{Name: "supplied", Tree: typemap.Prim{Name: "string"}, GoKind: "string", ZodOmit: true},
-					{Name: "nested", Tree: typemap.Object{Fields: []typemap.Field{{Name: "value", Tree: typemap.Prim{Name: "string"}}}}, GoKind: "struct", Inline: &typemap.TypeDef{Fields: []typemap.Field{{Name: "value", Tree: typemap.Prim{Name: "string"}, GoKind: "string"}}}},
+					{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "value"},
+					{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "supplied", ZodOmit: true},
+					{Tree: typemap.Object{Fields: []typemap.Field{{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "value"}}, Go: &typemap.GoInfo{GoKind: "struct"}}, Name: "nested"},
 				}}
 				var output bytes.Buffer
 				emitter := zodSchemaEmitter{style: style, allowUnknownFields: allow}
@@ -228,7 +227,7 @@ if (!InputSchema.shape.value) throw new Error('object shape API lost');
 
 func TestPublicGoConstantsRemainOpen(t *testing.T) {
 	for _, tc := range []struct{ kind, ts, literal string }{{"string", "string", `"known"`}, {"int8", "number", "1"}} {
-		def := typemap.TypeDef{Name: "Value", Kind: typemap.TypeDefUnion, UnionMembers: []string{tc.literal}, Underlying: &typemap.Field{Tree: typemap.Prim{Name: tc.ts}, GoKind: tc.kind}}
+		def := typemap.TypeDef{Name: "Value", Kind: typemap.TypeDefUnion, UnionMembers: []string{tc.literal}, Underlying: &typemap.Field{Tree: typemap.Prim{Name: tc.ts, Go: &typemap.GoInfo{GoKind: tc.kind}}}}
 		var output bytes.Buffer
 		writeTypeDef(newErrWriter(&output), def)
 		open := tc.ts
@@ -244,21 +243,21 @@ func TestPublicGoConstantsRemainOpen(t *testing.T) {
 
 func TestZodUnvalidatedTypesFollowValidatorTraversal(t *testing.T) {
 	profile := typemap.TypeDef{Name: "Profile", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{
-		{Name: "name", Tree: typemap.Prim{Name: "string"}, GoKind: "string", Validate: []typemap.ValidateRule{{Tag: "required"}}},
-		{Name: "address", Tree: typemap.Ref{ID: "Address"}, GoKind: "struct"},
+		{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "name", Validate: []typemap.ValidateRule{{Tag: "required"}}},
+		{Tree: typemap.Ref{ID: "Address", Go: &typemap.GoInfo{GoKind: "struct"}}, Name: "address"},
 	}}
-	address := typemap.TypeDef{Name: "Address", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "city", Tree: typemap.Prim{Name: "string"}, GoKind: "string"}}}
-	element := &typemap.ElementType{Tree: typemap.Ref{ID: "Profile"}, GoKind: "struct"}
+	address := typemap.TypeDef{Name: "Address", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "city"}}}
+	element := typemap.Ref{ID: "Profile", Go: &typemap.GoInfo{GoKind: "struct"}}
 	for _, tc := range []struct {
 		name  string
 		field typemap.Field
 		want  map[string]bool
 	}{
-		{name: "slice without dive", field: typemap.Field{Name: "items", Tree: typemap.Array{Elem: typemap.Ref{ID: "Profile"}}, GoKind: "slice", Element: element, Validate: []typemap.ValidateRule{{Tag: "min", Param: "1"}}}, want: map[string]bool{"Profile": true, "Address": true}},
-		{name: "slice with dive", field: typemap.Field{Name: "items", Tree: typemap.Array{Elem: typemap.Ref{ID: "Profile"}}, GoKind: "slice", Element: element, ElementValidate: []typemap.ValidateRule{}}, want: map[string]bool{}},
-		{name: "map without dive", field: typemap.Field{Name: "items", Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Ref{ID: "Profile"}}, GoKind: "map", Element: element, Key: &typemap.ElementType{Tree: typemap.Prim{Name: "string"}, GoKind: "string"}}, want: map[string]bool{"Profile": true, "Address": true}},
-		{name: "structonly field", field: typemap.Field{Name: "profile", Tree: typemap.Ref{ID: "Profile"}, GoKind: "struct", Validate: []typemap.ValidateRule{{Tag: "structonly"}}}, want: map[string]bool{"Profile": true, "Address": true}},
-		{name: "plain struct field", field: typemap.Field{Name: "profile", Tree: typemap.Ref{ID: "Profile"}, GoKind: "struct"}, want: map[string]bool{}},
+		{name: "slice without dive", field: typemap.Field{Tree: typemap.Array{Elem: element, Go: &typemap.GoInfo{GoKind: "slice"}}, Name: "items", Validate: []typemap.ValidateRule{{Tag: "min", Param: "1"}}}, want: map[string]bool{"Profile": true, "Address": true}},
+		{name: "slice with dive", field: typemap.Field{Tree: typemap.Array{Elem: element, Go: &typemap.GoInfo{GoKind: "slice"}}, Name: "items", ElementValidate: []typemap.ValidateRule{}}, want: map[string]bool{}},
+		{name: "map without dive", field: typemap.Field{Tree: typemap.Record{Key: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Value: element, Go: &typemap.GoInfo{GoKind: "map"}}, Name: "items"}, want: map[string]bool{"Profile": true, "Address": true}},
+		{name: "structonly field", field: typemap.Field{Tree: typemap.Ref{ID: "Profile", Go: &typemap.GoInfo{GoKind: "struct"}}, Name: "profile", Validate: []typemap.ValidateRule{{Tag: "structonly"}}}, want: map[string]bool{"Profile": true, "Address": true}},
+		{name: "plain struct field", field: typemap.Field{Tree: typemap.Ref{ID: "Profile", Go: &typemap.GoInfo{GoKind: "struct"}}, Name: "profile"}, want: map[string]bool{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defs := map[string]typemap.TypeDef{

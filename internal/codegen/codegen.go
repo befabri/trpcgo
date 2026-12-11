@@ -75,19 +75,19 @@ func Prepare(result *analysis.Result, metas map[string]typemap.TypeMeta, validat
 	for i := range procs {
 		p := &procs[i]
 		p.Input, p.Output = mapper.Resolve(p.Input), mapper.Resolve(p.Output)
-
 	}
 	gen := &GenerateResult{Procs: procs, Defs: mapper.Defs()}
 	declared := make(map[string]typemap.TypeDef, len(gen.Defs))
 	for _, def := range gen.Defs {
-		declared[def.Name] = def
+		declared[def.ID] = def
 	}
 	// Roots are kept by declaration: two packages may export the same name,
 	// and each gets the name the TypeScript output disambiguated it to.
 	for i, root := range result.ExportedTypes {
-		def, ok := declared[typemap.Print(mapper.Resolve(exported[i]))]
+		ref, named := exported[i].(typemap.Ref)
+		def, ok := declared[ref.ID]
 		switch {
-		case !ok:
+		case !named || len(ref.Args) > 0 || !ok:
 			gen.Skipped = append(gen.Skipped, SkippedType{Name: root.Name, Reason: "no TypeScript declaration"})
 		case slices.Contains(usedTypeParameters(def), true), schemaUsesTypeParameter(def):
 			gen.Skipped = append(gen.Skipped, SkippedType{Name: root.Name, Reason: "generic declaration; its instantiations get schemas", Declared: true})
@@ -559,15 +559,17 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 			}
 			result = n
 		case typemap.Array:
-			n.Elem = fieldType(n.Elem, zodElementField(field.Element), context || field.ArrayLen != nil)
+			n.Elem = fieldType(n.Elem, typemap.Field{Tree: field.Go().Element}, context || field.Go().ArrayLen != nil)
 			result = n
 		case typemap.Record:
-			n.Value = fieldType(n.Value, zodElementField(field.Element), context)
+			n.Value = fieldType(n.Value, typemap.Field{Tree: field.Go().Element}, context)
 			result = n
 		case typemap.Ref:
 			if n.Alias {
 				expanded := field
-				expanded.GoKind, expanded.IsPointer = "", false
+				info := expanded.Go()
+				info.GoKind, info.IsPointer = "", false
+				expanded.Tree = typemap.WithGo(expanded.Tree, info)
 				rhs := fieldType(n.Zod, expanded, context)
 				if !reflect.DeepEqual(rhs, n.Zod) {
 					result = rhs

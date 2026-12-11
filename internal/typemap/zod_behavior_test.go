@@ -79,11 +79,11 @@ if (failures.length > 0) throw new Error("\n" + failures.join("\n"));
 }
 
 func stringField(rules ...ValidateRule) Field {
-	return Field{Name: "value", Tree: Prim{Name: "string"}, GoKind: "string", Validate: rules}
+	return Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "string"}}, Name: "value", Validate: rules}
 }
 
 func kindField(tsType, goKind string, rules ...ValidateRule) Field {
-	return Field{Name: "value", Tree: Prim{Name: tsType}, GoKind: goKind, Validate: rules}
+	return Field{Tree: Prim{Name: tsType, Go: &GoInfo{GoKind: goKind}}, Name: "value", Validate: rules}
 }
 
 func issue(code string, fields ...string) string {
@@ -162,7 +162,7 @@ func TestZodStringRuleBehavior(t *testing.T) {
 		{name: "base zero parameter", field: stringField(ValidateRule{Tag: "min", Param: "0x10"}), accept: []string{`"` + strings.Repeat("a", 16) + `"`}, reject: map[string]string{`"` + strings.Repeat("a", 15) + `"`: issue("too_small", `"minimum":16`)}},
 		{name: "required rejects empty", field: stringField(ValidateRule{Tag: "required"}, ValidateRule{Tag: "max", Param: "100"}), accept: []string{`"a"`}, reject: map[string]string{`""`: issue("too_small", `"minimum":1`), zodMissing: issue("invalid_type")}},
 		{name: "required keeps a larger minimum", field: stringField(ValidateRule{Tag: "required"}, ValidateRule{Tag: "min", Param: "8"}, ValidateRule{Tag: "max", Param: "128"}), accept: []string{`"12345678"`}, reject: map[string]string{`"1234567"`: issue("too_small", `"minimum":8`)}},
-		{name: "required pointer accepts empty", field: Field{Name: "value", Tree: Prim{Name: "string"}, GoKind: "string", IsPointer: true, Validate: []ValidateRule{{Tag: "required"}, {Tag: "max", Param: "100"}}}, accept: []string{`""`}, reject: map[string]string{zodMissing: issue("invalid_type")}},
+		{name: "required pointer accepts empty", field: Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "string", IsPointer: true}}, Name: "value", Validate: []ValidateRule{{Tag: "required"}, {Tag: "max", Param: "100"}}}, accept: []string{`""`}, reject: map[string]string{zodMissing: issue("invalid_type")}},
 		{name: "hostname with a length", field: stringField(ValidateRule{Tag: "hostname"}, ValidateRule{Tag: "min", Param: "5"}), accept: []string{`"a.com"`}, reject: map[string]string{`"a.co"`: issue("too_small", `"minimum":5`), `"-bad.com"`: issue("invalid_format", `"format":"hostname"`)}},
 		{name: "ulid with a maximum", field: stringField(ValidateRule{Tag: "ulid"}, ValidateRule{Tag: "max", Param: "26"}), accept: []string{`"01ARZ3NDEKTSV4RRFFQ69G5FAV"`}, reject: map[string]string{`"01ARZ3NDEKTSV4RRFFQ69G5FAVX"`: issue("too_big", `"maximum":26`)}},
 		{name: "prefix, suffix and substring", field: stringField(ValidateRule{Tag: "startswith", Param: "https://"}, ValidateRule{Tag: "endswith", Param: ".json"}, ValidateRule{Tag: "contains", Param: "/api/"}),
@@ -173,8 +173,8 @@ func TestZodStringRuleBehavior(t *testing.T) {
 		{name: "ne names the rule", field: stringField(ValidateRule{Tag: "ne", Param: "abc"}), accept: []string{`"xyz"`}, reject: map[string]string{`"abc"`: issue("custom", `"params":{"rule":"ne=abc"}`)}},
 		{name: "excludesall names the rule", field: stringField(ValidateRule{Tag: "excludesall", Param: "!@"}), accept: []string{`"abc"`}, reject: map[string]string{`"a@b"`: issue("custom", `"params":{"rule":"excludesall=!@"}`)}},
 		{name: "OR names both branches", field: stringField(ValidateRule{Alternatives: []ValidateRule{{Tag: "email"}, {Tag: "url"}}}), accept: []string{`"a@b.co"`, `"https://b.co"`}, reject: map[string]string{`"neither"`: issue("custom", `"message":"Invalid input: must satisfy email or url"`, `"params":{"rule":"email|url"}`)}},
-		{name: "optional format checks the zero value when absent", field: Field{Name: "value", Tree: Prim{Name: "string"}, GoKind: "string", Optional: true, Validate: []ValidateRule{{Tag: "cidrv4"}}}, accept: []string{`"10.0.0.0/8"`}, reject: map[string]string{zodMissing: issue("invalid_type"), `"10.0.0.1/8"`: issue("invalid_format")}},
-		{name: "optional without rules", field: Field{Name: "value", Tree: Prim{Name: "string"}, GoKind: "string", Optional: true}, accept: []string{zodMissing, `""`}},
+		{name: "optional format checks the zero value when absent", field: Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "string"}}, Name: "value", Optional: true, Validate: []ValidateRule{{Tag: "cidrv4"}}}, accept: []string{`"10.0.0.0/8"`}, reject: map[string]string{zodMissing: issue("invalid_type"), `"10.0.0.1/8"`: issue("invalid_format")}},
+		{name: "optional without rules", field: Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "string"}}, Name: "value", Optional: true}, accept: []string{zodMissing, `""`}},
 	})
 }
 
@@ -212,8 +212,8 @@ func TestZodOneofBehavior(t *testing.T) {
 		{name: "floats are not enumerated", field: kindField("number", "float64", ValidateRule{Tag: "oneof", Param: "0.5 1.0"}), accept: []string{`0.7`}},
 		{name: "non-canonical ints are not enumerated", field: kindField("number", "int", ValidateRule{Tag: "oneof", Param: "01 2"}), accept: []string{`5`}},
 		// An absent key decodes to the zero value, which oneof rejects.
-		{name: "optional strings", field: Field{Name: "value", Tree: Prim{Name: "string"}, GoKind: "string", Optional: true, Validate: []ValidateRule{{Tag: "oneof", Param: "low high"}}}, accept: []string{`"low"`}, reject: map[string]string{zodMissing: issue("invalid_value"), `"mid"`: issue("invalid_value")}},
-		{name: "optional ints", field: Field{Name: "value", Tree: Prim{Name: "number"}, GoKind: "int", Optional: true, Validate: []ValidateRule{{Tag: "oneof", Param: "1 2 3"}}}, accept: []string{`2`}, reject: map[string]string{zodMissing: issue("invalid_value", `"values":[1,2,3]`)}},
+		{name: "optional strings", field: Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "string"}}, Name: "value", Optional: true, Validate: []ValidateRule{{Tag: "oneof", Param: "low high"}}}, accept: []string{`"low"`}, reject: map[string]string{zodMissing: issue("invalid_value"), `"mid"`: issue("invalid_value")}},
+		{name: "optional ints", field: Field{Tree: Prim{Name: "number", Go: &GoInfo{GoKind: "int"}}, Name: "value", Optional: true, Validate: []ValidateRule{{Tag: "oneof", Param: "1 2 3"}}}, accept: []string{`2`}, reject: map[string]string{zodMissing: issue("invalid_value", `"values":[1,2,3]`)}},
 	})
 }
 
@@ -232,7 +232,7 @@ func TestZodOmitemptyBehavior(t *testing.T) {
 		{name: "alone", field: stringField(omit), accept: []string{`""`, `"x"`}},
 		{name: "int exclusive minimum", field: kindField("number", "int", omit, ValidateRule{Tag: "gt", Param: "0"}), accept: []string{`0`, `5`}, reject: map[string]string{`-1`: issue("too_small", `"minimum":0`, `"inclusive":false`)}},
 		{name: "int inclusive minimum", field: kindField("number", "int", omit, ValidateRule{Tag: "gte", Param: "1"}), accept: []string{`0`, `1`}, reject: map[string]string{`-1`: issue("too_small", `"minimum":1`)}},
-		{name: "optional key", field: Field{Name: "value", Tree: Prim{Name: "string"}, GoKind: "string", Optional: true, ValidateOmitempty: true, Validate: []ValidateRule{omit, {Tag: "len", Param: "6"}}}, accept: []string{zodMissing, `""`, `"abcdef"`}, reject: map[string]string{`"abc"`: issue("too_small")}},
+		{name: "optional key", field: Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "string"}}, Name: "value", Optional: true, ValidateOmitempty: true, Validate: []ValidateRule{omit, {Tag: "len", Param: "6"}}}, accept: []string{zodMissing, `""`, `"abcdef"`}, reject: map[string]string{`"abc"`: issue("too_small")}},
 		{name: "oneof admits zero", field: kindField("number", "int", omit, ValidateRule{Tag: "oneof", Param: "1 2"}), accept: []string{`0`, `2`}, reject: map[string]string{`3`: issue("invalid_value", `"values":[0,1,2]`)}},
 		// Rules before an omission run on every value.
 		{name: "earlier rules still run", field: stringField(ValidateRule{Tag: "min", Param: "2"}, omit, ValidateRule{Tag: "max", Param: "3"}), accept: []string{`"abc"`}, reject: map[string]string{`""`: issue("too_small", `"minimum":2`), `"abcd"`: issue("too_big")}},

@@ -51,6 +51,31 @@ func TestReflectGoKindAndTypeScriptMapping(t *testing.T) {
 	}
 }
 
+// All three integer types print as number. A dive must still reach the
+// exact Go key and element kinds, array length, and pointer metadata.
+func TestNestedGoMetadataMatchesReflection(t *testing.T) {
+	for _, tc := range []struct {
+		typ   reflect.Type
+		basic types.BasicKind
+	}{
+		{reflect.TypeFor[map[int32][2][]*int8](), types.Int8},
+		{reflect.TypeFor[map[int32][2][]*int16](), types.Int16},
+	} {
+		st := types.NewMap(types.Typ[types.Int32], types.NewArray(types.NewSlice(types.NewPointer(types.Typ[tc.basic])), 2))
+		static := typemap.NewMapper(nil).Tree(st)
+		reflected := newReflectDefs(nil).tree(tc.typ)
+		if !reflect.DeepEqual(static, reflected) {
+			t.Errorf("metadata differs for %s: static %#v, reflection %#v", tc.typ, static, reflected)
+		}
+		m := typemap.Info(static)
+		a := typemap.Info(m.Element)
+		leaf := typemap.Info(typemap.Info(a.Element).Element)
+		if typemap.Info(m.Key).GoKind != "int32" || a.ArrayLen == nil || *a.ArrayLen != 2 || !leaf.IsPointer || leaf.GoKind != types.Typ[tc.basic].Name() {
+			t.Errorf("lost metadata for %s: key %+v array %+v element %+v", tc.typ, typemap.Info(m.Key), a, leaf)
+		}
+	}
+}
+
 func TestReflectedJSONFieldDominance(t *testing.T) {
 	for _, value := range embedding.Cases {
 		typ := reflect.TypeOf(value)
@@ -126,7 +151,7 @@ func TestReflectRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 			if got := typemap.Print(typemap.ResolveType(def.alias, display)); got != alias {
 				t.Fatalf("alias = %q, want %q", got, alias)
 			}
-			if field := reflectInlineField(t, def.underlying.Element, tc.field); field.Element != nil || field.Inline != nil {
+			if field := reflectInlineField(t, def.underlying.Go().Element, tc.field); field.Go().Element != nil || field.Go().Inline != nil {
 				t.Fatalf("recursive field was expanded past its named reference: %#v", field)
 			}
 		})
@@ -138,17 +163,17 @@ func TestReflectRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 	})
 }
 
-func reflectInlineField(t *testing.T, element *typemap.ElementType, name string) typemap.Field {
+func reflectInlineField(t *testing.T, element typemap.Type, name string) typemap.Field {
 	t.Helper()
-	if element == nil || element.Inline == nil {
+	if element == nil || typemap.Info(element).Inline == nil {
 		t.Fatalf("element %#v has no anonymous metadata", element)
 	}
-	for _, f := range element.Inline.Fields {
+	for _, f := range typemap.Info(element).Inline.Fields {
 		if f.Name == name {
 			return f
 		}
 	}
-	t.Fatalf("anonymous object %#v has no field %s", element.Inline, name)
+	t.Fatalf("anonymous object %#v has no field %s", typemap.Info(element).Inline, name)
 	return typemap.Field{}
 }
 

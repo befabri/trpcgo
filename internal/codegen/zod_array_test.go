@@ -13,7 +13,7 @@ import (
 
 func TestArrayOmissionPreservesWireChecksAndWidensLiterals(t *testing.T) {
 	length := int64(2)
-	field := typemap.Field{Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}}, GoKind: "array", ArrayLen: &length, Element: &typemap.ElementType{Tree: typemap.Prim{Name: "number"}, GoKind: "int"}, Validate: []typemap.ValidateRule{{Tag: "omitempty"}}}
+	field := typemap.Field{Tree: typemap.Array{Elem: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "int"}}, Go: &typemap.GoInfo{GoKind: "array", ArrayLen: &length}}, Validate: []typemap.ValidateRule{{Tag: "omitempty"}}}
 	for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
 		t.Run(fmt.Sprint(style), func(t *testing.T) {
 			var out bytes.Buffer
@@ -57,7 +57,7 @@ func TestArrayZeroValidationDiagnostics(t *testing.T) {
 		{reflect.TypeFor[[1]map[string]int](), ""},
 	} {
 		length := int64(1)
-		f := typemap.Field{GoKind: "array", ArrayLen: &length, Equality: typemap.DescribeReflectEquality(tc.typ), Validate: []typemap.ValidateRule{{Tag: "required"}}}
+		f := typemap.Field{Tree: typemap.Array{Go: &typemap.GoInfo{GoKind: "array", ArrayLen: &length, Equality: typemap.DescribeReflectEquality(tc.typ)}}, Validate: []typemap.ValidateRule{{Tag: "required"}}}
 		err := validateZodArrayRules(f)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("%s: %v; want %q", tc.typ, err, tc.want)

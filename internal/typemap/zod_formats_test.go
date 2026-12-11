@@ -202,7 +202,7 @@ func TestFormatHelperHoisting(t *testing.T) {
 		t.Fatal("hoisted body was not stable")
 	}
 
-	omitted := Field{Name: "value", Tree: Prim{Name: "string"}, GoKind: "string", Validate: []ValidateRule{{Tag: "omitempty"}, {Tag: "email"}}}
+	omitted := Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "string"}}, Name: "value", Validate: []ValidateRule{{Tag: "omitempty"}, {Tag: "email"}}}
 	_, body = HoistZodRuntimeHelpers(ApplyZodRules("z.string()", omitted, ZodStandard))
 	if want := `z.string().check($trpcgoEmail({ unless: (value) => value === "" }))`; body != want {
 		t.Errorf("format after an omission = %s, want %s", body, want)

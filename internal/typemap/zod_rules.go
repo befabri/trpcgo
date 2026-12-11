@@ -109,7 +109,7 @@ func ApplyZodRules(base string, f Field, style ZodStyle) string {
 // they keep it. Passing the returned base to ApplyZodRules selects the
 // enumeration; a named scalar's own schema would keep it a check.
 func ZodEnumKindBase(f Field) string {
-	kind := ZodBaseForTSType(f.Primitive(), f.GoKind)
+	kind := ZodBaseForTSType(f.Primitive(), f.Go().GoKind)
 	if kind == "" {
 		return ""
 	}
@@ -160,17 +160,18 @@ func zodProgramChecks(base string, f Field, omission zodOmission) (string, []zod
 // schema itself; otherwise each is an issue check that passes the skipped
 // value, and a oneof adds that value to the schema's enumeration.
 func zodSegmentChecks(base string, f Field, omission zodOmission) (string, []zodCheck) {
+	info := f.Go()
 	if omission.skip == "" {
 		return zodPlainChecks(base, f)
 	}
 	oneof := -1
 	var checks []zodCheck
-	if omission.zero != "" && base == ZodBaseForTSType(f.Primitive(), f.GoKind) {
+	if omission.zero != "" && base == ZodBaseForTSType(f.Primitive(), info.GoKind) {
 		for i, rule := range f.Validate {
-			if rule.Tag != "oneof" || f.GoKind == "json.Number" {
+			if rule.Tag != "oneof" || info.GoKind == "json.Number" {
 				continue
 			}
-			if enum := zodOneofBase(f.Primitive(), f.GoKind, rule, omission.zero); enum != "" {
+			if enum := zodOneofBase(f.Primitive(), info.GoKind, rule, omission.zero); enum != "" {
 				base, oneof = enum, i
 				checks = zodEnumWireChecks(base, f)
 			}
@@ -207,13 +208,14 @@ func OmissionZodTag(tag string) bool {
 // omitnil adds nothing here. Both test a time.Time with reflect.Value.IsZero,
 // so only the zero instant spelled with the Z designator is omitted.
 func zodOmittedValue(f Field, tag string) (skip, zero string) {
+	info := f.Go()
 	switch tag {
 	case "omitempty":
-		if f.IsPointer || f.GoKind == "[]byte" {
+		if info.IsPointer || info.GoKind == "[]byte" {
 			return "", ""
 		}
 	case "omitzero":
-		switch f.GoKind {
+		switch info.GoKind {
 		case "slice":
 			return "value.length === 0", ""
 		case "map":
@@ -226,28 +228,29 @@ func zodOmittedValue(f Field, tag string) (skip, zero string) {
 		return "", ""
 	}
 	switch {
-	case f.GoKind == "float32":
+	case info.GoKind == "float32":
 		return "Math.fround(value) === 0", "0"
-	case f.GoKind == "string" || f.GoKind == "" && f.Primitive() == "string":
+	case info.GoKind == "string" || info.GoKind == "" && f.Primitive() == "string":
 		return `value === ""`, `""`
 	case isNumericField(f):
 		return "value === 0", "0"
-	case f.GoKind == "bool" || f.Primitive() == "boolean":
+	case info.GoKind == "bool" || f.Primitive() == "boolean":
 		return "value === false", "false"
-	case f.GoKind == "time.Time":
+	case info.GoKind == "time.Time":
 		return ZodGoTimeIsZero("value"), ""
 	}
 	return "", ""
 }
 
 func zodPlainChecks(base string, f Field) (string, []zodCheck) {
+	info := f.Go()
 	selected := ""
-	if base == ZodBaseForTSType(f.Primitive(), f.GoKind) {
-		candidate := zodBaseFromKindAndType(f.Primitive(), f.GoKind, f.Validate)
+	if base == ZodBaseForTSType(f.Primitive(), info.GoKind) {
+		candidate := zodBaseFromKindAndType(f.Primitive(), info.GoKind, f.Validate)
 		if candidate != "" && candidate != base {
 			base = candidate
 			for _, rule := range f.Validate {
-				if one := zodBaseFromKindAndType(f.Primitive(), f.GoKind, []ValidateRule{rule}); one == base {
+				if one := zodBaseFromKindAndType(f.Primitive(), info.GoKind, []ValidateRule{rule}); one == base {
 					selected = rule.Tag
 					break
 				}
@@ -274,13 +277,13 @@ func zodEnumWireChecks(base string, f Field) []zodCheck {
 	if !isNumericField(f) || !strings.HasPrefix(base, "z.literal(") {
 		return nil
 	}
-	original := ZodBaseForTSType(f.Primitive(), f.GoKind)
+	original := ZodBaseForTSType(f.Primitive(), f.Go().GoKind)
 	for _, rule := range f.Validate {
 		if rule.Tag != "oneof" {
 			continue
 		}
 		for _, value := range parseOneofValues(rule.Param) {
-			if !numericOneofInRange(value, f.GoKind) {
+			if !numericOneofInRange(value, f.Go().GoKind) {
 				return []zodCheck{{function: "refine", args: ZodSchemaCheck(original)}}
 			}
 		}
@@ -291,13 +294,14 @@ func zodEnumWireChecks(base string, f Field) []zodCheck {
 // zodRequiredImplied reports a required rule that the other rules already
 // enforce by rejecting the zero value, so it would only repeat their issue.
 func zodRequiredImplied(f Field, rule ValidateRule) bool {
+	info := f.Go()
 	if rule.Tag != "required" {
 		return false
 	}
 	switch {
-	case f.GoKind == "string" || f.GoKind == "" && f.Primitive() == "string":
+	case info.GoKind == "string" || info.GoKind == "" && f.Primitive() == "string":
 		return zodRulesRequireNonempty(f.Validate)
-	case isNumericField(f) && !f.IsPointer:
+	case isNumericField(f) && !info.IsPointer:
 		return zodRulesExcludeZero(f)
 	}
 	return false
@@ -315,7 +319,7 @@ func zodRulesExcludeZero(f Field) bool {
 			}
 			continue
 		}
-		literal, ok := zodConstraintNumberLiteral(rule.Param, f.GoKind, false)
+		literal, ok := zodConstraintNumberLiteral(rule.Param, f.Go().GoKind, false)
 		if !ok {
 			continue
 		}
@@ -353,7 +357,8 @@ func zodRulesExcludeZero(f Field) bool {
 // see: numeric on a Go number, and required on a pointer, slice or map, whose
 // presence the caller's optionality and null policy decide.
 func zodRuleWithoutCheck(f Field, rule ValidateRule) bool {
-	if len(rule.Alternatives) > 0 || f.GoKind == "float32" {
+	info := f.Go()
+	if len(rule.Alternatives) > 0 || info.GoKind == "float32" {
 		return false
 	}
 	switch rule.Tag {
@@ -361,7 +366,7 @@ func zodRuleWithoutCheck(f Field, rule ValidateRule) bool {
 		return isNumericField(f)
 	case "required":
 		// A decoded []byte is never nil, so required only tests presence.
-		return f.IsPointer || f.GoKind == "slice" || f.GoKind == "map" || f.GoKind == "[]byte"
+		return info.IsPointer || info.GoKind == "slice" || info.GoKind == "map" || info.GoKind == "[]byte"
 	}
 	return false
 }
@@ -388,13 +393,14 @@ func zodRulesRequireNonempty(rules []ValidateRule) bool {
 }
 
 func zodRuleChecks(f Field, rule ValidateRule) []zodCheck {
-	if invalidZodRule(rule, f.GoKind) {
+	info := f.Go()
+	if invalidZodRule(rule, info.GoKind) {
 		return nil
 	}
-	isStr := f.GoKind == "string" || f.GoKind == "" && f.Primitive() == "string"
+	isStr := info.GoKind == "string" || info.GoKind == "" && f.Primitive() == "string"
 	// Native numeric checks compare the original JS number. Float32 rules must
 	// use predicates over the decoded Go value, including scalar OR branches.
-	if len(rule.Alternatives) == 0 && f.GoKind != "float32" {
+	if len(rule.Alternatives) == 0 && info.GoKind != "float32" {
 		if zodRuleWithoutCheck(f, rule) {
 			return nil
 		}
@@ -409,11 +415,11 @@ func zodRuleChecks(f Field, rule ValidateRule) []zodCheck {
 				return []zodCheck{{method: name, function: name, args: ZodStringLiteral(rule.Param)}}
 			}
 		case "min", "max", "len", "gt", "gte", "lt", "lte":
-			param, ok := zodConstraintNumberLiteral(rule.Param, f.GoKind, isStr)
+			param, ok := zodConstraintNumberLiteral(rule.Param, info.GoKind, isStr)
 			if !ok {
 				return nil
 			}
-			if isStr || f.GoKind == "slice" || f.GoKind == "array" {
+			if isStr || info.GoKind == "slice" || info.GoKind == "array" {
 				// Zod counts code points since 4.5, as validator counts runes, so
 				// string lengths share the native checks. Arrays may be unions or
 				// named references, so they always use checks.
@@ -459,6 +465,7 @@ func zodNativeLengthChecks(tag, param string, fluent bool) []zodCheck {
 // applications can translate it. A rule with no Zod counterpart raises a
 // custom issue that names the failed validator rule.
 func zodRuleIssueChecks(f Field, rule ValidateRule) []zodCheck {
+	info := f.Go()
 	predicate, ok := ZodRulePredicate(f, rule, "value")
 	if !ok || predicate == "true" {
 		return nil
@@ -479,7 +486,7 @@ func zodRuleIssueChecks(f Field, rule ValidateRule) []zodCheck {
 		}
 		return custom("Invalid input: must satisfy " + strings.Join(branches, " or "))
 	}
-	isStr := f.GoKind == "string" || f.GoKind == "json.Number" || f.GoKind == "" && f.Primitive() == "string"
+	isStr := info.GoKind == "string" || info.GoKind == "json.Number" || info.GoKind == "" && f.Primitive() == "string"
 	quoted := ZodStringLiteral(rule.Param)
 	if format, ok := zodFormats[rule.Tag]; ok && isStr {
 		if check := zodFormatCheck(format); check.args == predicate {
@@ -490,9 +497,9 @@ func zodRuleIssueChecks(f Field, rule ValidateRule) []zodCheck {
 	switch rule.Tag {
 	case "required":
 		switch {
-		case f.GoKind == "bool" || f.Primitive() == "boolean":
+		case info.GoKind == "bool" || f.Primitive() == "boolean":
 			return []zodCheck{zodIssueCheck(predicate, `{ code: "invalid_value", values: [true] }`)}
-		case f.GoKind == "string" || f.GoKind == "" && f.Primitive() == "string":
+		case info.GoKind == "string" || info.GoKind == "" && f.Primitive() == "string":
 			return []zodCheck{zodIssueCheck(predicate, `{ code: "too_small", origin: "string", minimum: 1, inclusive: true }`)}
 		}
 		return custom("Required")
@@ -539,7 +546,7 @@ func zodOneofIssueValues(f Field, param string) ([]string, bool) {
 	var values []string
 	for _, value := range parseOneofValues(param) {
 		if isNumericField(f) {
-			literal, ok := zodNumericOneofLiteral(value, f.GoKind)
+			literal, ok := zodNumericOneofLiteral(value, f.Go().GoKind)
 			if !ok {
 				return nil, false
 			}
@@ -559,7 +566,7 @@ func zodComparisonIssueChecks(f Field, rule ValidateRule, predicate string) ([]z
 	switch {
 	case rule.Tag == "ne":
 		return nil, false
-	case rule.Tag == "eq" && (f.GoKind == "bool" || f.Primitive() == "boolean"):
+	case rule.Tag == "eq" && (f.Go().GoKind == "bool" || f.Primitive() == "boolean"):
 		target, err := strconv.ParseBool(rule.Param)
 		if err != nil {
 			return nil, false
@@ -571,7 +578,7 @@ func zodComparisonIssueChecks(f Field, rule ValidateRule, predicate string) ([]z
 	case operand.left == "":
 		return nil, false
 	}
-	n, ok := zodConstraintNumberLiteral(rule.Param, f.GoKind, operand.origin == "string")
+	n, ok := zodConstraintNumberLiteral(rule.Param, f.Go().GoKind, operand.origin == "string")
 	if !ok {
 		return nil, false
 	}
@@ -612,27 +619,30 @@ type zodOperand struct {
 // zodRuleOperand prepares value for a rule on f and returns f with the kind
 // the rule sees: validator compares a json.Number as its decimal text.
 func zodRuleOperand(f Field, value string) (Field, zodOperand) {
-	if f.GoKind == "json.Number" {
-		f.GoKind = "string"
+	info := f.Go()
+	if info.GoKind == "json.Number" {
+		info.GoKind = "string"
+		f.Tree = WithGo(f.Tree, info)
 		value = "String(" + value + ")"
 	}
-	if f.GoKind == "float32" {
+	if info.GoKind == "float32" {
 		value = "Math.fround(" + value + ")"
 	}
 	return f, zodPreparedOperand(f, value)
 }
 
 func zodPreparedOperand(f Field, value string) zodOperand {
+	info := f.Go()
 	switch {
-	case f.GoKind == "string" || f.GoKind == "" && f.Primitive() == "string":
+	case info.GoKind == "string" || info.GoKind == "" && f.Primitive() == "string":
 		// A lone surrogate is one code point in JavaScript and one replacement
 		// rune in Go, so lengths agree on the raw value.
 		return zodOperand{value: ZodGoStringValue(value), left: "Array.from(" + value + ").length", origin: "string"}
-	case f.GoKind == "[]byte":
+	case info.GoKind == "[]byte":
 		return zodOperand{value: value, left: "atob(" + value + ").length", origin: "file", bytes: true}
-	case f.GoKind == "map":
+	case info.GoKind == "map":
 		return zodOperand{value: value, left: "Object.keys(" + value + ").length", origin: "map"}
-	case f.GoKind == "slice" || f.GoKind == "array":
+	case info.GoKind == "slice" || info.GoKind == "array":
 		return zodOperand{value: value, left: value + ".length", origin: "array"}
 	case isNumericField(f):
 		return zodOperand{value: value, left: value, origin: "number"}
@@ -654,14 +664,15 @@ func (o zodOperand) compare(op, n string) string {
 // OR branches and caller-owned refinements. Unsupported/invalid rules return
 // false so diagnostics can identify them rather than emit malformed code.
 func ZodRulePredicate(f Field, rule ValidateRule, value string) (string, bool) {
+	info := f.Go()
 	if rule.Custom != nil {
-		if rule.Custom.ServerOnly || invalidZodRule(rule, f.GoKind) {
+		if rule.Custom.ServerOnly || invalidZodRule(rule, info.GoKind) {
 			return "", false
 		}
-		if f.JSONString && (isSignedIntegerKind(f.GoKind) || isUnsignedIntegerKind(f.GoKind)) {
+		if f.JSONString && (isSignedIntegerKind(info.GoKind) || isUnsignedIntegerKind(info.GoKind)) {
 			value = "BigInt(" + value + ")"
 		}
-		switch f.GoKind {
+		switch info.GoKind {
 		case "string", "json.Number":
 			value = ZodGoStringValue(value)
 		case "float32":
@@ -669,8 +680,9 @@ func ZodRulePredicate(f Field, rule ValidateRule, value string) (string, bool) {
 		}
 		return ZodCustomPredicate(rule.Custom.Predicate, value, ZodStringLiteral(rule.Param)), true
 	}
-	if f.GoKind == "json.Number" {
-		f.GoKind = "string"
+	if info.GoKind == "json.Number" {
+		info.GoKind = "string"
+		f.Tree = WithGo(f.Tree, info)
 		value = "String(" + value + ")"
 	}
 	if len(rule.Alternatives) > 0 {
@@ -684,10 +696,10 @@ func ZodRulePredicate(f Field, rule ValidateRule, value string) (string, bool) {
 		}
 		return "(" + strings.Join(branches, " || ") + ")", true
 	}
-	if f.GoKind == "float32" {
+	if info.GoKind == "float32" {
 		value = "Math.fround(" + value + ")"
 	}
-	if invalidZodRule(rule, f.GoKind) {
+	if invalidZodRule(rule, info.GoKind) {
 		return "", false
 	}
 	operand := zodPreparedOperand(f, value)
@@ -699,7 +711,7 @@ func ZodRulePredicate(f Field, rule ValidateRule, value string) (string, bool) {
 	param := ZodStringLiteral(rule.Param)
 	switch rule.Tag {
 	case "required":
-		if f.IsPointer || f.GoKind == "map" || f.GoKind == "slice" || f.GoKind == "[]byte" {
+		if info.IsPointer || info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte" {
 			return value + " != null", true
 		}
 		if isStr {
@@ -708,10 +720,10 @@ func ZodRulePredicate(f Field, rule ValidateRule, value string) (string, bool) {
 		if isNumericField(f) {
 			return "Number(" + value + ") !== 0", true
 		}
-		if f.GoKind == "bool" || f.Primitive() == "boolean" {
+		if info.GoKind == "bool" || f.Primitive() == "boolean" {
 			return "Boolean(" + value + ")", true
 		}
-		if f.GoKind == "time.Time" {
+		if info.GoKind == "time.Time" {
 			return "!" + ZodGoTimeIsZero(value), true
 		}
 		return "", false
@@ -728,7 +740,7 @@ func ZodRulePredicate(f Field, rule ValidateRule, value string) (string, bool) {
 		lits := make([]string, len(values))
 		for i, v := range values {
 			if isNumericField(f) {
-				lit, ok := zodNumericOneofLiteral(v, f.GoKind)
+				lit, ok := zodNumericOneofLiteral(v, info.GoKind)
 				if !ok {
 					return "", false
 				}
@@ -739,7 +751,7 @@ func ZodRulePredicate(f Field, rule ValidateRule, value string) (string, bool) {
 		}
 		return "([" + strings.Join(lits, ", ") + "] as readonly unknown[]).includes(" + value + ")", true
 	case "min", "max", "len", "gt", "gte", "lt", "lte", "eq", "ne":
-		if (rule.Tag == "eq" || rule.Tag == "ne") && f.GoKind == "bool" {
+		if (rule.Tag == "eq" || rule.Tag == "ne") && info.GoKind == "bool" {
 			target, err := strconv.ParseBool(rule.Param)
 			if err != nil {
 				return "", false
@@ -757,7 +769,7 @@ func ZodRulePredicate(f Field, rule ValidateRule, value string) (string, bool) {
 			}
 			return value + op + param, true
 		}
-		n, ok := zodConstraintNumberLiteral(rule.Param, f.GoKind, isStr)
+		n, ok := zodConstraintNumberLiteral(rule.Param, info.GoKind, isStr)
 		if !ok || operand.left == "" {
 			return "", false
 		}
@@ -789,30 +801,31 @@ func ZodRulePredicate(f Field, rule ValidateRule, value string) (string, bool) {
 }
 
 func zodJSONString(f Field, inner string, style ZodStyle) string {
+	info := f.Go()
 	// Normalize only the refinement's local parameter. The schema still
 	// returns the original wire string, including the quoted null spelling.
 	nullPrefix := ""
-	if !f.MapKey && ZodQuotedNull(f.GoKind) {
-		if f.IsPointer {
+	if !f.MapKey && ZodQuotedNull(info.GoKind) {
+		if info.IsPointer {
 			nullPrefix = `if (value === "null") return ` + ZodMissingValuePredicate(f) + "; "
 		} else {
-			nullPrefix = `if (value === "null") value = ` + ZodStringLiteral(zodQuotedZero(f.GoKind)) + "; "
+			nullPrefix = `if (value === "null") value = ` + ZodStringLiteral(zodQuotedZero(info.GoKind)) + "; "
 		}
 	}
 	guard := ""
 	parsed := "JSON.parse(value)"
 	switch {
-	case isSignedIntegerKind(f.GoKind) || isUnsignedIntegerKind(f.GoKind):
+	case isSignedIntegerKind(info.GoKind) || isUnsignedIntegerKind(info.GoKind):
 		// A map key must be spelled as JavaScript writes the integer, as
 		// strict input requires. A quoted field takes strconv's syntax, with a
 		// leading plus sign unless the decoder requires a minus sign or digit.
 		var pattern string
 		switch {
-		case f.MapKey && isUnsignedIntegerKind(f.GoKind):
+		case f.MapKey && isUnsignedIntegerKind(info.GoKind):
 			pattern = `/^(?:0|[1-9][0-9]*)$(?![\s\S])/`
 		case f.MapKey:
 			pattern = `/^(?:0|-?[1-9][0-9]*)$(?![\s\S])/`
-		case isUnsignedIntegerKind(f.GoKind):
+		case isUnsignedIntegerKind(info.GoKind):
 			pattern = `/^[0-9]+$(?![\s\S])/`
 		case gojson.QuotedNumberPrefix:
 			pattern = `/^-?[0-9]+$(?![\s\S])/`
@@ -820,10 +833,10 @@ func zodJSONString(f Field, inner string, style ZodStyle) string {
 			pattern = `/^[+-]?[0-9]+$(?![\s\S])/`
 		}
 		lo, hi := "-9223372036854775808", "9223372036854775807"
-		if isUnsignedIntegerKind(f.GoKind) {
+		if isUnsignedIntegerKind(info.GoKind) {
 			lo, hi = "0", "18446744073709551615"
 		}
-		switch f.GoKind {
+		switch info.GoKind {
 		case "int8":
 			lo, hi = "-128", "127"
 		case "int16":
@@ -839,9 +852,9 @@ func zodJSONString(f Field, inner string, style ZodStyle) string {
 		}
 		guard = "if (!" + pattern + ".test(value)) return false; const integer = BigInt(value); if (integer < " + lo + "n || integer > " + hi + "n) return false; "
 		return "z.string().check(z.refine((value) => { try { " + nullPrefix + guard + "return " + integerWireRules(f, f.Validate) + "; } catch { return false; } }))"
-	case f.GoKind == "bool":
+	case info.GoKind == "bool":
 		guard = `if (value !== "true" && value !== "false") return false; `
-	case f.GoKind == "string":
+	case info.GoKind == "string":
 		guard = `if (!value.startsWith('"') || !value.endsWith('"')) return false; `
 		if !gojson.ReplacesQuotedSurrogates {
 			// Go replaces an unpaired surrogate in the outer string with
@@ -849,7 +862,7 @@ func zodJSONString(f Field, inner string, style ZodStyle) string {
 			// parsing came from an escape in that literal, which is an error.
 			guard += `if (/\p{Surrogate}/u.test(JSON.parse(value.replace(/\p{Surrogate}/gu, "\uFFFD")))) return false; `
 		}
-	case f.GoKind == "json.Number":
+	case info.GoKind == "json.Number":
 		inner = ApplyZodRules("z.string()", f, style)
 		parsed = "value"
 		if !gojson.LenientQuotedNumber {
@@ -861,17 +874,17 @@ func zodJSONString(f Field, inner string, style ZodStyle) string {
 		// Number's text without checking the rest, unquotes a nested string
 		// literal that must then be a valid JSON number, and leaves the quoted
 		// null spelling as the zero Number. The rules see that text.
-		if !f.IsPointer {
+		if !info.IsPointer {
 			nullPrefix = `if (value === "null") return valid(""); `
 		}
 		guard = `if (value.startsWith('"')) { if (!value.endsWith('"')) return false; value = JSON.parse(value); if (typeof value !== "string" || !/^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$(?![\s\S])/.test(value)) return false; } else if (!/^[-0-9]/.test(value)) return false; `
-	case f.GoKind == "float32" || f.GoKind == "float64":
+	case info.GoKind == "float32" || info.GoKind == "float64":
 		// The decoder enforces the destination's range and throws on what Go
 		// rejects. Quoted infinities, and NaN where the decoder takes strconv's
 		// syntax, are valid Go input, so rules must not add z.number's finite
 		// policy.
 		inner = ApplyZodRules("z.custom<number>()", f, style)
-		guard = "const decoded = " + ZodQuotedFloatValue("value", f.GoKind) + "; "
+		guard = "const decoded = " + ZodQuotedFloatValue("value", info.GoKind) + "; "
 		parsed = "decoded"
 	}
 	return "z.string().check(z.refine(" + zodBoundCheck(inner, "try { "+nullPrefix+guard+"return valid("+parsed+"); } catch { return false; }") + "))"
@@ -890,10 +903,11 @@ func slicesContainReplacementRune(values []string) bool {
 // through Number before validation loses exactly the precision this wire
 // representation exists to preserve, so comparisons use BigInt throughout.
 func integerWireRules(f Field, rules []ValidateRule) string {
+	info := f.Go()
 	var clauses []string
 	for i, rule := range rules {
 		if rule.Tag == "omitempty" || rule.Tag == "omitzero" {
-			if f.IsPointer && rule.Tag == "omitempty" {
+			if info.IsPointer && rule.Tag == "omitempty" {
 				clauses = append(clauses, integerWireRules(f, rules[i+1:]))
 			} else {
 				clauses = append(clauses, "(integer === 0n || ("+integerWireRules(f, rules[i+1:])+"))")
@@ -904,7 +918,7 @@ func integerWireRules(f Field, rules []ValidateRule) string {
 			continue
 		}
 		if rule.Custom != nil {
-			if !rule.Custom.ServerOnly && !invalidZodRule(rule, f.GoKind) {
+			if !rule.Custom.ServerOnly && !invalidZodRule(rule, info.GoKind) {
 				clauses = append(clauses, ZodCustomPredicate(rule.Custom.Predicate, "integer", ZodStringLiteral(rule.Param)))
 			}
 			continue
@@ -919,11 +933,11 @@ func integerWireRules(f Field, rules []ValidateRule) string {
 		}
 		switch rule.Tag {
 		case "required":
-			if !f.IsPointer {
+			if !info.IsPointer {
 				clauses = append(clauses, "integer !== 0n")
 			}
 		case "min", "max", "len", "gt", "gte", "lt", "lte", "eq", "ne":
-			n, ok := zodConstraintNumberLiteral(rule.Param, f.GoKind, false)
+			n, ok := zodConstraintNumberLiteral(rule.Param, info.GoKind, false)
 			if !ok {
 				continue
 			}
@@ -932,7 +946,7 @@ func integerWireRules(f Field, rules []ValidateRule) string {
 		case "oneof":
 			var values []string
 			for _, value := range parseOneofValues(rule.Param) {
-				n, ok := zodNumericOneofLiteral(value, f.GoKind)
+				n, ok := zodNumericOneofLiteral(value, info.GoKind)
 				if ok {
 					values = append(values, n+"n")
 				}
@@ -984,6 +998,7 @@ func HasCustomZodRule(rules []ValidateRule) bool {
 }
 
 func zodMissingRulePredicate(f Field, rule ValidateRule, zero string) (string, bool) {
+	info := f.Go()
 	if len(rule.Alternatives) > 0 {
 		var alternatives []string
 		for _, branch := range rule.Alternatives {
@@ -998,7 +1013,7 @@ func zodMissingRulePredicate(f Field, rule ValidateRule, zero string) (string, b
 	// Built-in collection checks use an empty representation to measure a nil
 	// collection. Explicit predicates receive null so they can distinguish nil
 	// from an allocated empty collection, as the Go callback can.
-	if rule.Custom != nil && (f.GoKind == "map" || f.GoKind == "slice" || f.GoKind == "[]byte") {
+	if rule.Custom != nil && (info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte") {
 		zero = "null"
 	}
 	return ZodRulePredicate(f, rule, zero)

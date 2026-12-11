@@ -388,16 +388,17 @@ func TestZodDiveArrayStructElement(t *testing.T) {
 			Name: "CreateOrderInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{
-					Name:   "items",
-					Tree:   typemap.Array{Elem: typemap.Ref{ID: "ItemInput"}},
-					GoKind: "slice",
+				{Tree: typemap.Array{Elem: typemap.Ref{ID: "ItemInput", Go: &typemap.GoInfo{GoKind: "struct"}},
+
+					Go: &typemap.GoInfo{GoKind: "slice"}},
+
+					Name: "items",
+
 					Validate: []typemap.ValidateRule{
 						{Tag: "required"},
 						{Tag: "min", Param: "1"},
 					},
 					ElementValidate: []typemap.ValidateRule{},
-					Element:         &typemap.ElementType{GoKind: "struct"},
 				},
 			},
 		},
@@ -405,7 +406,7 @@ func TestZodDiveArrayStructElement(t *testing.T) {
 			Name: "ItemInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "sku", Tree: typemap.Prim{Name: "string"}, GoKind: "string"},
+				{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "sku"},
 			},
 		},
 	}
@@ -439,13 +440,14 @@ func TestZodDiveArrayNoElementRules(t *testing.T) {
 			Name: "Input",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{
-					Name:            "ids",
-					Tree:            typemap.Array{Elem: typemap.Prim{Name: "string"}},
-					GoKind:          "slice",
+				{Tree: typemap.Array{Elem: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}},
+
+					Go: &typemap.GoInfo{GoKind: "slice"}},
+
+					Name: "ids",
+
 					Validate:        []typemap.ValidateRule{{Tag: "required"}},
 					ElementValidate: nil,
-					Element:         &typemap.ElementType{GoKind: "string"},
 				},
 			},
 		},
@@ -472,7 +474,7 @@ func TestZodIntegerUnion(t *testing.T) {
 			Name: "TaskInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "priority", Tree: typemap.Ref{ID: "Priority"}, GoKind: ""},
+				{Tree: typemap.Ref{ID: "Priority", Go: &typemap.GoInfo{GoKind: ""}}, Name: "priority"},
 			},
 		},
 		{
@@ -507,7 +509,7 @@ func TestZodStringConstantsKeepInputsOpen(t *testing.T) {
 			Name: "UserInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "status", Tree: typemap.Ref{ID: "Status"}, GoKind: ""},
+				{Tree: typemap.Ref{ID: "Status", Go: &typemap.GoInfo{GoKind: ""}}, Name: "status"},
 			},
 		},
 		{
@@ -538,8 +540,8 @@ func TestZodCyclicLazy(t *testing.T) {
 			Name: "TreeNode",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "label", Tree: typemap.Prim{Name: "string"}, GoKind: "string"},
-				{Name: "children", Tree: typemap.Array{Elem: typemap.Ref{ID: "TreeNode"}}, GoKind: "slice"},
+				{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "label"},
+				{Tree: typemap.Array{Elem: typemap.Ref{ID: "TreeNode"}, Go: &typemap.GoInfo{GoKind: "slice"}}, Name: "children", Validate: []typemap.ValidateRule{{Tag: "dive"}}},
 			},
 		},
 	}
@@ -571,7 +573,7 @@ func TestZodNonCyclicUnchanged(t *testing.T) {
 			Name: "UserInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "name", Tree: typemap.Prim{Name: "string"}, GoKind: "string"},
+				{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "name"},
 			},
 		},
 	}
@@ -599,14 +601,14 @@ func TestZodMutualCycle(t *testing.T) {
 			Name: "NodeA",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "b", Tree: typemap.Ref{ID: "NodeB"}, GoKind: ""},
+				{Tree: typemap.Ref{ID: "NodeB", Go: &typemap.GoInfo{GoKind: ""}}, Name: "b"},
 			},
 		},
 		{
 			Name: "NodeB",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "a", Tree: typemap.Ref{ID: "NodeA"}, GoKind: ""},
+				{Tree: typemap.Ref{ID: "NodeA", Go: &typemap.GoInfo{GoKind: ""}}, Name: "a"},
 			},
 		},
 	}
@@ -841,10 +843,10 @@ func TestPropertyQuotingInInterface(t *testing.T) {
 			Name: "Item",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "normal_name", Tree: typemap.Prim{Name: "string"}, GoKind: "string"},
-				{Name: "hyphen-name", Tree: typemap.Prim{Name: "string"}, GoKind: "string"},
-				{Name: "123start", Tree: typemap.Prim{Name: "number"}, GoKind: "int"},
-				{Name: "has space", Tree: typemap.Prim{Name: "string"}, GoKind: "string"},
+				{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "normal_name"},
+				{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "hyphen-name"},
+				{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "int"}}, Name: "123start"},
+				{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "has space"},
 			},
 		},
 	}
@@ -918,11 +920,11 @@ func TestZodUnsupportedComment(t *testing.T) {
 			Name: "RangeInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "minVal", Tree: typemap.Prim{Name: "number"}, GoKind: "float64",
+				{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "float64"}}, Name: "minVal",
 					Validate: []typemap.ValidateRule{{Tag: "required"}, {Tag: "gte", Param: "0"}}},
-				{Name: "maxVal", Tree: typemap.Prim{Name: "number"}, GoKind: "float64",
+				{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "float64"}}, Name: "maxVal",
 					Validate: []typemap.ValidateRule{{Tag: "required"}, {Tag: "gte", Param: "0"}}},
-				{Name: "label", Tree: typemap.Prim{Name: "string"}, GoKind: "string",
+				{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "label",
 					Validate:       []typemap.ValidateRule{{Tag: "required"}, {Tag: "custom_check"}},
 					UnsupportedZod: []typemap.ValidateRule{{Tag: "custom_check"}}},
 			},
@@ -968,10 +970,8 @@ func TestZodInvalidParamComment(t *testing.T) {
 			Name: "Input",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{
-					Name:       "count",
-					Tree:       typemap.Prim{Name: "number"},
-					GoKind:     "int",
+				{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "int"}}, Name: "count",
+
 					Validate:   []typemap.ValidateRule{{Tag: "min", Param: "1); evil() */ alert(1)"}},
 					InvalidZod: []typemap.ValidateRule{{Tag: "min", Param: "1); evil() */ alert(1)"}},
 				},
@@ -1006,9 +1006,9 @@ func TestZodOmitField(t *testing.T) {
 			Name: "UpdateInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "id", Tree: typemap.Prim{Name: "string"}, GoKind: "string", ZodOmit: true},
-				{Name: "name", Tree: typemap.Prim{Name: "string"}, GoKind: "string"},
-				{Name: "active", Tree: typemap.Prim{Name: "boolean"}, GoKind: "bool"},
+				{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "id", ZodOmit: true},
+				{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "name"},
+				{Tree: typemap.Prim{Name: "boolean", Go: &typemap.GoInfo{GoKind: "bool"}}, Name: "active"},
 			},
 		},
 	}
@@ -1041,9 +1041,9 @@ func TestZodOmitSkipsRefinement(t *testing.T) {
 			Name: "RangeInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "id", Tree: typemap.Prim{Name: "string"}, GoKind: "string", ZodOmit: true},
-				{Name: "min_val", Tree: typemap.Prim{Name: "number"}, GoKind: "int32"},
-				{Name: "max_val", Tree: typemap.Prim{Name: "number"}, GoKind: "int32"},
+				{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "id", ZodOmit: true},
+				{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "int32"}}, Name: "min_val"},
+				{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "int32"}}, Name: "max_val"},
 			},
 			Refinements: []typemap.Refinement{
 				{Field: "max_val", Op: ">=", OtherField: "min_val", Tag: "gtefield"},
@@ -1124,8 +1124,8 @@ func TestZodOmitE2E(t *testing.T) {
 
 func TestWritersRejectDuplicateTypeNames(t *testing.T) {
 	defs := []typemap.TypeDef{
-		{ID: "a/models.User", Name: "User", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "name", Tree: typemap.Prim{Name: "string"}, GoKind: "string"}}},
-		{ID: "b/models.User", Name: "User", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "email", Tree: typemap.Prim{Name: "string"}, GoKind: "string"}}},
+		{ID: "a/models.User", Name: "User", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "name"}}},
+		{ID: "b/models.User", Name: "User", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "email"}}},
 	}
 	procs := []codegen.ProcEntry{{Path: "get", ProcType: "query", Input: typemap.Ref{ID: "User"}, Output: typemap.Prim{Name: "string"}}}
 	if err := codegen.WriteAppRouter(io.Discard, procs, defs); err == nil {

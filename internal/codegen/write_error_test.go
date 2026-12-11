@@ -96,7 +96,7 @@ func TestWriteZodSchemasPropagatesEveryWriteError(t *testing.T) {
 			Name: "Base",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "id", Tree: typemap.Prim{Name: "string"}, GoKind: "string"},
+				{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "id"},
 			},
 		},
 		{
@@ -104,8 +104,8 @@ func TestWriteZodSchemasPropagatesEveryWriteError(t *testing.T) {
 			Kind:  typemap.TypeDefInterface,
 			Bases: []typemap.Extend{{Base: typemap.Ref{ID: "Base"}}},
 			Fields: []typemap.Field{
-				{Name: "start", Tree: typemap.Prim{Name: "number"}, GoKind: "int", Comment: "Start value."},
-				{Name: "end", Tree: typemap.Prim{Name: "number"}, GoKind: "int"},
+				{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "int"}}, Name: "start", Comment: "Start value."},
+				{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "int"}}, Name: "end"},
 			},
 			Refinements: []typemap.Refinement{
 				{Field: "end", Op: ">", OtherField: "start"},

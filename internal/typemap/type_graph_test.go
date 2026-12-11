@@ -36,7 +36,7 @@ func TestRecursiveNamedContainersRetainIdentity(t *testing.T) {
 	defs := mapper.Defs()
 	expected := map[string]string{"Tree": "Record<string, Tree>", "List": "List[]", "Nodes": "Record<string, Edges>", "Edges": "Nodes[]"}
 	for _, def := range defs {
-		if def.Kind != TypeDefAlias || Print(def.Alias) != expected[def.Name] || def.Underlying == nil || def.Underlying.Element == nil {
+		if def.Kind != TypeDefAlias || Print(def.Alias) != expected[def.Name] || def.Underlying == nil || def.Underlying.Go().Element == nil {
 			t.Errorf("recursive definition lost metadata: %#v", def)
 		}
 	}
@@ -63,7 +63,7 @@ func TestConcreteGenericMetadataPreservesKindsAndDeclarations(t *testing.T) {
 			}
 			for _, instance := range def.Specializations {
 				boxes++
-				if len(instance.TypeParams) != 0 || instance.Fields[0].GoKind != "string" && instance.Fields[0].GoKind != "int8" {
+				if len(instance.TypeParams) != 0 || instance.Fields[0].Go().GoKind != "string" && instance.Fields[0].Go().GoKind != "int8" {
 					t.Fatalf("invalid concrete schema metadata: %#v", instance)
 				}
 			}
@@ -71,7 +71,7 @@ func TestConcreteGenericMetadataPreservesKindsAndDeclarations(t *testing.T) {
 		if def.Name == "Values" {
 			for _, instance := range def.Specializations {
 				values++
-				if instance.Underlying == nil || instance.Underlying.Element.GoKind != "int8" {
+				if instance.Underlying == nil || Info(instance.Underlying.Go().Element).GoKind != "int8" {
 					t.Fatalf("generic container lost element kind: %#v", instance)
 				}
 			}
@@ -87,15 +87,15 @@ func TestAnonymousFieldMetadataAndNameResolution(t *testing.T) {
 	mapper := NewMapper(nil)
 	mapper.Tree(pkg.Scope().Lookup("Node").Type())
 	first := mapper.Defs()[0]
-	inline := first.Fields[0].Inline
-	if inline == nil || inline.Fields[0].GoKind != "int8" || len(inline.Fields[0].Validate) != 1 || !inline.Fields[1].ZodOmit || Print(inline.Fields[2].Tree) != "Node" {
+	inline := first.Fields[0].Go().Inline
+	if inline == nil || inline.Fields[0].Go().GoKind != "int8" || len(inline.Fields[0].Validate) != 1 || !inline.Fields[1].ZodOmit || Print(inline.Fields[2].Tree) != "Node" {
 		t.Fatalf("anonymous metadata lost: %#v", inline)
 	}
-	if first.Fields[1].Element.Inline == nil || len(first.Fields[1].Element.Inline.Fields[0].Validate) != 1 {
+	if Info(first.Fields[1].Go().Element).Inline == nil || len(Info(first.Fields[1].Go().Element).Inline.Fields[0].Validate) != 1 {
 		t.Fatalf("element metadata lost: %#v", first.Fields[1])
 	}
-	first.Fields[0].Inline.Fields[0].Tree = Prim{Name: "corrupted"}
-	if got := Print(mapper.Defs()[0].Fields[0].Inline.Fields[0].Tree); got != "number" {
+	first.Fields[0].Go().Inline.Fields[0].Tree = Prim{Name: "corrupted"}
+	if got := Print(mapper.Defs()[0].Fields[0].Go().Inline.Fields[0].Tree); got != "number" {
 		t.Fatalf("Defs mutated mapper metadata: %s", got)
 	}
 }
@@ -108,7 +108,7 @@ func TestEnumMapKeysAreSparse(t *testing.T) {
 		if def.Name != "Input" {
 			continue
 		}
-		if Print(def.Fields[0].Tree) != "State" || Print(def.Fields[1].Tree) != "Partial<Record<State, number>>" || Print(def.Fields[1].Key.Tree) != "State" {
+		if Print(def.Fields[0].Tree) != "State" || Print(def.Fields[1].Tree) != "Partial<Record<State, number>>" || Print(def.Fields[1].Go().Key) != "State" {
 			t.Fatalf("enum references or sparse map type lost: %#v", def.Fields)
 		}
 	}
@@ -127,13 +127,13 @@ func TestPointerAliasesAndNamedBytesPreserveWireKinds(t *testing.T) {
 	if len(input.Fields) != 3 {
 		t.Fatalf("unexpected fields: %#v", input.Fields)
 	}
-	if f := input.Fields[0]; f.GoKind != "int8" || !f.IsPointer || !f.Optional {
+	if f := input.Fields[0]; f.Go().GoKind != "int8" || !f.Go().IsPointer || !f.Optional {
 		t.Fatalf("pointer alias metadata lost: %#v", f)
 	}
-	if f := input.Fields[1]; f.GoKind != "[]byte" || Print(f.Tree) != "string" {
+	if f := input.Fields[1]; f.Go().GoKind != "[]byte" || Print(f.Tree) != "string" {
 		t.Fatalf("named byte slice should use base64 wire representation: %#v", f)
 	}
-	if f := input.Fields[2]; Print(f.Tree) != "number" || PrintZod(f.Tree) != "number" || f.GoKind != "int8" {
+	if f := input.Fields[2]; Print(f.Tree) != "number" || PrintZod(f.Tree) != "number" || f.Go().GoKind != "int8" {
 		t.Fatalf("phantom generic scalar should retain its underlying kind: %#v", f)
 	}
 }
@@ -146,7 +146,7 @@ func TestGenericAliasUsesConcreteSchemaType(t *testing.T) {
 		switch def.Name {
 		case "Input":
 			f := def.Fields[0]
-			if Print(f.Tree) != "Numeric<string>" || PrintZod(f.Tree) != "number" || f.GoKind != "int8" {
+			if Print(f.Tree) != "Numeric<string>" || PrintZod(f.Tree) != "number" || f.Go().GoKind != "int8" {
 				t.Fatalf("generic alias lost scalar schema: %#v", f)
 			}
 		case "Numeric":
@@ -186,8 +186,8 @@ func TestRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 			if Print(def.Alias) != tc.alias || def.Underlying == nil {
 				t.Fatalf("recursive definition = %#v, want alias %s", def, tc.alias)
 			}
-			field := inlineField(t, def.Underlying.Element, tc.field)
-			if !strings.HasPrefix(Print(field.Tree), tc.def) || field.Element != nil || field.Inline != nil {
+			field := inlineField(t, def.Underlying.Go().Element, tc.field)
+			if !strings.HasPrefix(Print(field.Tree), tc.def) || field.Go().Element != nil || field.Go().Inline != nil {
 				t.Fatalf("recursive field was expanded past its named reference: %#v", field)
 			}
 		})
@@ -206,17 +206,17 @@ func TestRecursiveNamedPointerIsUntyped(t *testing.T) {
 	}
 }
 
-func inlineField(t *testing.T, element *ElementType, name string) Field {
+func inlineField(t *testing.T, element Type, name string) Field {
 	t.Helper()
-	if element == nil || element.Inline == nil {
+	if element == nil || Info(element).Inline == nil {
 		t.Fatalf("element %#v has no anonymous metadata", element)
 	}
-	for _, f := range element.Inline.Fields {
+	for _, f := range Info(element).Inline.Fields {
 		if f.Name == name {
 			return f
 		}
 	}
-	t.Fatalf("anonymous object %#v has no field %s", element.Inline, name)
+	t.Fatalf("anonymous object %#v has no field %s", Info(element).Inline, name)
 	return Field{}
 }
 
@@ -397,7 +397,7 @@ func TestNamedPointerField(t *testing.T) {
 	m := NewMapper(nil)
 	m.Tree(pkg.Scope().Lookup("Input").Type())
 	f := m.Defs()[0].Fields[0]
-	if !f.IsPointer || !f.Optional || f.GoKind != "struct" || Print(f.Tree) != "Leaf" {
+	if !f.Go().IsPointer || !f.Optional || f.Go().GoKind != "struct" || Print(f.Tree) != "Leaf" {
 		t.Errorf("named pointer lost its target: %+v", f)
 	}
 }

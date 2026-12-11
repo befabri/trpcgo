@@ -52,7 +52,7 @@ func TestPresenceFollowsOmissionOrder(t *testing.T) {
 // which line breaks alone leave at zero and a malformed payload cannot have.
 func TestByteSliceOmissionUsesDecodedSlice(t *testing.T) {
 	bytes := func(tag string) Field {
-		f := Field{Name: "data", Tree: Prim{Name: "string"}, GoKind: "[]byte"}
+		f := Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "[]byte"}}, Name: "data"}
 		ApplyValidateRules(&f, "validate:"+strconv.Quote(tag))
 		return f
 	}
@@ -91,7 +91,7 @@ func TestRulesAreTypeChecked(t *testing.T) {
 		if len(InvalidZodRules(rules, kind)) != 0 {
 			t.Errorf("numeric on %s diagnosed as invalid", kind)
 		}
-		f := Field{Tree: Prim{Name: "number"}, GoKind: kind, Validate: rules}
+		f := Field{Tree: Prim{Name: "number", Go: &GoInfo{GoKind: kind}}, Validate: rules}
 		if strings.Contains(ZodType(f, ZodStandard), "regex") {
 			t.Errorf("numeric on %s emitted a regex", kind)
 		}
@@ -106,7 +106,7 @@ func TestJavaScriptStringLiteralRoundTripsControlCharacters(t *testing.T) {
 
 func TestUniqueRequiresComparableScalarMetadata(t *testing.T) {
 	for _, kind := range []string{"struct", "array", "slice", "map", "time.Time", "json.Number", ""} {
-		field := Field{GoKind: "slice", Element: &ElementType{GoKind: kind}, Validate: []ValidateRule{{Tag: "unique"}}}
+		field := Field{Tree: Array{Elem: Prim{Go: &GoInfo{GoKind: kind}}, Go: &GoInfo{GoKind: "slice"}}, Validate: []ValidateRule{{Tag: "unique"}}}
 		if err := ValidateZodFieldRules(field); err == nil {
 			t.Errorf("unique on %s element needs a diagnostic", kind)
 		}
@@ -116,7 +116,7 @@ func TestUniqueRequiresComparableScalarMetadata(t *testing.T) {
 	}
 	for _, kind := range []string{"string", "int", "uint64", "float64", "bool"} {
 		for _, pointer := range []bool{false, true} {
-			field := Field{GoKind: "slice", Element: &ElementType{GoKind: kind, IsPointer: pointer}, Validate: []ValidateRule{{Tag: "unique"}}}
+			field := Field{Tree: Array{Elem: Prim{Go: &GoInfo{GoKind: kind, IsPointer: pointer, Equality: &GoEqualityType{Kind: kind, Pointer: pointer}}}, Go: &GoInfo{GoKind: "slice"}}, Validate: []ValidateRule{{Tag: "unique"}}}
 			if err := ValidateZodFieldRules(field); err != nil {
 				t.Errorf("unique on %s pointer=%v: %v", kind, pointer, err)
 			}

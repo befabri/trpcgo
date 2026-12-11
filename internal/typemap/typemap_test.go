@@ -187,12 +187,12 @@ func TestContainerElementType(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := NewMapper(nil).typeField(tt.typ).Element
+			got := NewMapper(nil).typeField(tt.typ).Go().Element
 			if tt.want == "" {
 				if got != nil {
 					t.Errorf("non-container has element metadata: %#v", got)
 				}
-			} else if got == nil || got.GoKind != tt.want {
+			} else if got == nil || Info(got).GoKind != tt.want {
 				t.Errorf("containerElementType(%v) = %#v, want kind %q", tt.typ, got, tt.want)
 			}
 		})
@@ -205,8 +205,8 @@ func TestContainerElementTypeStruct(t *testing.T) {
 	st := types.NewStruct([]*types.Var{nameField}, []string{`json:"name"`})
 	item := types.NewNamed(types.NewTypeName(0, pkg, "Item", nil), st, nil)
 
-	got := NewMapper(nil).typeField(types.NewSlice(item)).Element
-	if got == nil || got.GoKind != "struct" {
+	got := NewMapper(nil).typeField(types.NewSlice(item)).Go().Element
+	if got == nil || Info(got).GoKind != "struct" {
 		t.Errorf("containerElementType([]Item) = %#v, want struct element", got)
 	}
 }
@@ -253,7 +253,7 @@ func TestValidatorKindPreservesTimeConversion(t *testing.T) {
 	named := types.NewNamed(types.NewTypeName(token.NoPos, types.NewPackage("fixture", "fixture"), "Clock", nil), timeType.Underlying(), nil)
 	for _, typ := range []types.Type{timeType, named, types.NewPointer(named), types.NewPointer(types.NewPointer(named))} {
 		m := NewMapper(nil)
-		if kind := m.describeType(typ).ValidatorKind; kind != "time.Time" {
+		if kind := Info(m.Tree(typ)).ValidatorKind; kind != "time.Time" {
 			t.Errorf("validator kind of %s = %q, want time.Time", typ, kind)
 		}
 	}
@@ -278,7 +278,7 @@ func TestValidatorKindPreservesNonJSONKinds(t *testing.T) {
 		{types.NewChan(types.SendRecv, types.Typ[types.Int]), "chan"},
 		{types.NewSignatureType(nil, nil, nil, nil, nil, false), "func"},
 	} {
-		if kind := NewMapper(nil).describeType(tc.typ).ValidatorKind; kind != tc.want {
+		if kind := Info(NewMapper(nil).Tree(tc.typ)).ValidatorKind; kind != tc.want {
 			t.Errorf("validator kind of %s = %q, want %s", tc.typ, kind, tc.want)
 		}
 	}

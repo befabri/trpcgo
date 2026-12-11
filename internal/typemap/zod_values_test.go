@@ -145,7 +145,7 @@ func TestUniqueSelectsQuotedJSONNumberOnly(t *testing.T) {
 		{"wire number", reflect.TypeFor[plain](), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			field := Field{GoKind: "slice", Element: &ElementType{GoKind: "struct", Equality: DescribeReflectEquality(tc.element)}}
+			field := Field{Tree: Array{Elem: Object{Go: &GoInfo{GoKind: "struct", Equality: DescribeReflectEquality(tc.element)}}, Go: &GoInfo{GoKind: "slice"}}}
 			_, selected, err := zodUniqueType(field, "Amount")
 			if (err == nil) != tc.ok {
 				t.Fatalf("unique=Amount error = %v, want ok=%v", err, tc.ok)

@@ -262,6 +262,11 @@ var reflectKindNames = map[reflect.Kind]string{
 
 // tree maps a reflected type to the type of its JSON representation.
 func (d *reflectDefs) tree(t reflect.Type) typemap.Type {
+	tree := d.shape(t)
+	return typemap.WithGo(tree, d.goInfo(t, tree))
+}
+
+func (d *reflectDefs) shape(t reflect.Type) typemap.Type {
 	for t.Kind() == reflect.Pointer {
 		if t.Name() != "" {
 			if d.converting[t] {
@@ -292,8 +297,8 @@ func (d *reflectDefs) tree(t reflect.Type) typemap.Type {
 			return typemap.Prim{Name: "string"}
 		}
 		if t.Name() == "" {
-			fields, _, _, _ := typemap.CollectJSONFields(t, reflectFieldAdapter(d), false)
-			return typemap.Object{Fields: fields}
+			fields, _, _, refs := typemap.CollectJSONFields(t, reflectFieldAdapter(d), false)
+			return typemap.Object{Fields: fields, Refinements: refs}
 		}
 		if d.byKey[key] == nil {
 			resolveStructDefTS(t, reflectTypeName(t), key, d)
@@ -354,9 +359,10 @@ func resolveAliasDefTS(t reflect.Type, key string, defs *reflectDefs) {
 	d := &reflectDef{name: reflectTypeName(t), pkgPath: reflectPkgPath(t), kind: typemap.TypeDefAlias}
 	defs.byKey[key] = d
 	defer defs.definitionScope()()
-	d.alias = defs.container(t)
-	d.underlying = descriptorField(reflectDescribeType(t, defs))
-	d.underlying.Tree = d.alias
+	defs.describing[t] = true
+	body := defs.container(t)
+	d.alias = typemap.WithGo(body, defs.goInfo(t, body))
+	d.underlying = &typemap.Field{Tree: d.alias}
 }
 
 func reflectFieldAdapter(defs *reflectDefs) typemap.FieldAdapter[reflect.Type] {
@@ -380,10 +386,12 @@ func reflectFieldAdapter(defs *reflectDefs) typemap.FieldAdapter[reflect.Type] {
 		Lookup: func(t reflect.Type, name string) ([]int, bool) { f, ok := t.FieldByName(name); return f.Index, ok },
 		Describe: func(t reflect.Type, index int) typemap.Field {
 			f := t.Field(index)
-			field := typemap.Field{GoKind: reflectGoKind(f.Type), IsPointer: f.Type.Kind() == reflect.Pointer, GoType: f.Type.String()}
+			field := typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: reflectGoKind(f.Type), IsPointer: f.Type.Kind() == reflect.Pointer, GoType: f.Type.String()}}}
 			if f.Type.Kind() == reflect.Array {
 				n := int64(f.Type.Len())
-				field.ArrayLen = &n
+				info := field.Go()
+				info.ArrayLen = &n
+				field.Tree = typemap.WithGo(field.Tree, info)
 			}
 			return field
 		},
@@ -398,13 +406,11 @@ func collectFieldsTS(t reflect.Type, defs *reflectDefs) ([]typemap.Field, []type
 }
 
 func reflectMappedField(f reflect.StructField, defs *reflectDefs, jsonName string, omitempty bool, tstag typemap.TSTypeTag, hasTSTag bool) typemap.Field {
-	// The descriptor already carries the field's TypeScript type and kind.
-	descriptor := reflectDescribeType(f.Type, defs)
-	field := *descriptorField(descriptor)
+	field := typemap.Field{Tree: defs.tree(f.Type)}
 	field.Name, field.GoName, field.Optional = jsonName, f.Name, omitempty || f.Type.Kind() == reflect.Pointer
-	field.JSONString = typemap.JSONStringOption(string(f.Tag), field.GoKind)
+	field.JSONString = typemap.JSONStringOption(string(f.Tag), field.Go().GoKind)
 	if field.JSONString {
-		field.Tree = typemap.Prim{Name: "string"}
+		field.Tree = typemap.WithGo(typemap.Prim{Name: "string"}, field.Go())
 	}
 	typemap.ApplyValidation(&field, string(f.Tag), defs.validation)
 
@@ -543,61 +549,35 @@ func reflectTypeID(pkgPath, name, mainPath string) string {
 	return id.String()
 }
 
-func descriptorField(d *typemap.ElementType) *typemap.Field {
-	return &typemap.Field{Tree: d.Tree, Equality: d.Equality, ArrayLen: d.ArrayLen, GoKind: d.GoKind, ValidatorKind: d.ValidatorKind, GoType: d.GoType, IsPointer: d.IsPointer, Inline: d.Inline, Element: d.Element, Key: d.Key}
-}
-
-// reflectDescribeType records the element chain and anonymous objects of t.
-// A named type already being described within the current definition,
-// reached again through an anonymous struct's field, keeps only its name,
-// like a reference to a named struct. Every Go type cycle passes through a
-// named type, and stopping there keeps the anonymous levels above it fully
-// described.
-func reflectDescribeType(t reflect.Type, defs *reflectDefs) *typemap.ElementType {
-	d := &typemap.ElementType{Tree: defs.tree(t), Equality: typemap.DescribeReflectEquality(t), GoKind: reflectGoKind(t), ValidatorKind: typemap.ReflectValidatorKind(t), IsPointer: t.Kind() == reflect.Pointer}
-	for {
-		// Named pointers are dereferenced here, so they are tracked too.
+func (d *reflectDefs) goInfo(t reflect.Type, tree typemap.Type) typemap.GoInfo {
+	info := typemap.GoInfo{Equality: typemap.DescribeReflectEquality(t), GoKind: reflectGoKind(t), ValidatorKind: typemap.ReflectValidatorKind(t), IsPointer: t.Kind() == reflect.Pointer}
+	for t.Kind() == reflect.Pointer {
 		if t.Name() != "" {
-			if defs.describing[t] {
-				d.GoType = t.String()
-				return d
+			if d.describing[t] || d.converting[t] {
+				return info
 			}
-			defs.describing[t] = true
-			defer delete(defs.describing, t)
-		}
-		if t.Kind() != reflect.Pointer {
-			break
-		}
-		// Keep a recursive anonymous object at the same depth in its
-		// metadata as in the type written for it.
-		if t.Name() != "" {
-			if defs.converting[t] {
-				d.GoType = t.String()
-				return d
-			}
-			defs.converting[t] = true
-			defer delete(defs.converting, t)
+			d.describing[t] = true
+			defer delete(d.describing, t)
 		}
 		t = t.Elem()
 	}
-	d.GoType = t.String()
-	switch t.Kind() {
-	case reflect.Slice, reflect.Array:
-		if t.Kind() == reflect.Array {
-			length := int64(t.Len())
-			d.ArrayLen = &length
-		}
-		if d.GoKind != "[]byte" {
-			d.Element = reflectDescribeType(t.Elem(), defs)
-		}
-	case reflect.Map:
-		d.Key = reflectDescribeType(t.Key(), defs)
-		d.Element = reflectDescribeType(t.Elem(), defs)
-	case reflect.Struct:
-		if t.Name() == "" {
-			fields, _, _, refs := typemap.CollectJSONFields(t, reflectFieldAdapter(defs), false)
-			d.Inline = &typemap.TypeDef{Kind: typemap.TypeDefInterface, Fields: fields, Refinements: refs}
+	info.GoType = t.String()
+	if t.Kind() == reflect.Array {
+		n := int64(t.Len())
+		info.ArrayLen = &n
+	}
+	if _, named := tree.(typemap.Ref); named && !d.describing[t] {
+		d.describing[t] = true
+		defer delete(d.describing, t)
+		switch t.Kind() {
+		case reflect.Map:
+			info.Key = d.tree(t.Key())
+			info.Element = d.tree(t.Elem())
+		case reflect.Array, reflect.Slice:
+			if info.GoKind != "[]byte" {
+				info.Element = d.tree(t.Elem())
+			}
 		}
 	}
-	return d
+	return info
 }

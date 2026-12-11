@@ -19,7 +19,7 @@ func TestRefinementUsesGoComparisonSemantics(t *testing.T) {
 		{"float32 decoding", "===", "float32", "Math.fround(data.b) === Math.fround(data.a)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fields := map[string]typemap.Field{"a": {GoKind: tc.kind}, "b": {GoKind: tc.kind}}
+			fields := map[string]typemap.Field{"a": {Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: tc.kind}}}, "b": {Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: tc.kind}}}}
 			got := zodRefinementPredicate(typemap.Refinement{Field: "b", OtherField: "a", Op: tc.op}, fields, newZodSchemaChecks())
 			if got != tc.want {
 				t.Fatalf("got %q, want %q", got, tc.want)
@@ -30,8 +30,8 @@ func TestRefinementUsesGoComparisonSemantics(t *testing.T) {
 
 func TestRefinementOmissionRespectsTagOrder(t *testing.T) {
 	fields := map[string]typemap.Field{
-		"a": {GoKind: "int"},
-		"b": {GoKind: "int", Optional: true, ValidateOmitempty: true, Validate: []typemap.ValidateRule{
+		"a": {Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int"}}},
+		"b": {Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int"}}, Optional: true, ValidateOmitempty: true, Validate: []typemap.ValidateRule{
 			{Tag: "gtfield", Param: "A"}, {Tag: "omitempty"}, {Tag: "gtfield", Param: "A"},
 		}},
 	}
@@ -46,7 +46,7 @@ func TestRefinementOmissionRespectsTagOrder(t *testing.T) {
 }
 
 func TestRefinementMissingTargetDoesNotBindJSONNames(t *testing.T) {
-	fields := map[string]typemap.Field{"a": {GoKind: "int"}, "b": {GoKind: "int"}}
+	fields := map[string]typemap.Field{"a": {Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int"}}}, "b": {Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int"}}}}
 	for _, op := range []string{"===", "!==", ">", ">=", "<", "<="} {
 		ref := typemap.Refinement{Field: "b", OtherField: "a", Op: op, MissingTarget: true}
 		want := "false"
@@ -60,7 +60,7 @@ func TestRefinementMissingTargetDoesNotBindJSONNames(t *testing.T) {
 }
 
 func TestRefinementGroupKeepsSinglePredicateAndInheritedScope(t *testing.T) {
-	fields := map[string]typemap.Field{"a": {GoKind: "int", Optional: true}, "b": {GoKind: "int", Optional: true}}
+	fields := map[string]typemap.Field{"a": {Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int"}}, Optional: true}, "b": {Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int"}}, Optional: true}}
 	ref := typemap.Refinement{Field: "b", WhenAnyPresent: []string{"a", "b"}, Alternatives: []typemap.Refinement{
 		{Field: "b", OtherField: "a", Op: "==="},
 		{Field: "b", ScalarRule: &typemap.ValidateRule{Tag: "eq", Param: "0"}},
@@ -75,7 +75,7 @@ func TestRefinementGroupKeepsSinglePredicateAndInheritedScope(t *testing.T) {
 }
 
 func TestRefinementJSONStringUsesPreciseGuardedBigInt(t *testing.T) {
-	fields := map[string]typemap.Field{"a": {GoKind: "int64", JSONString: true}, "b": {GoKind: "int64", JSONString: true}}
+	fields := map[string]typemap.Field{"a": {Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int64"}}, JSONString: true}, "b": {Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int64"}}, JSONString: true}}
 	got := zodRefinementPredicate(typemap.Refinement{Field: "b", OtherField: "a", Op: "==="}, fields, newZodSchemaChecks())
 	if !strings.Contains(got, `BigInt((data.b === "null" ? "0" : data.b)) === BigInt((data.a === "null" ? "0" : data.a))`) || !strings.Contains(got, "catch { return false; }") {
 		t.Fatalf("comparison must preserve precision and never throw for malformed wire values: %s", got)
@@ -92,11 +92,11 @@ func TestRefinementWrapsOnlyThrowingOperands(t *testing.T) {
 		left, right typemap.Field
 		want        bool
 	}{
-		{"plain integers", typemap.Field{GoKind: "int"}, typemap.Field{GoKind: "int"}, false},
-		{"quoted integer decodes with BigInt", typemap.Field{GoKind: "int64", JSONString: true}, typemap.Field{GoKind: "int64", JSONString: true}, true},
-		{"plain integer converted to meet a quoted one", typemap.Field{GoKind: "int64"}, typemap.Field{GoKind: "int64", JSONString: true}, true},
-		{"quoted string decodes with JSON.parse", typemap.Field{GoKind: "string", JSONString: true}, typemap.Field{GoKind: "string", JSONString: true}, true},
-		{"quoted float decoder throws on invalid syntax", typemap.Field{GoKind: "float64", JSONString: true}, typemap.Field{GoKind: "float64", JSONString: true}, true},
+		{"plain integers", typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int"}}}, typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int"}}}, false},
+		{"quoted integer decodes with BigInt", typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int64"}}, JSONString: true}, typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int64"}}, JSONString: true}, true},
+		{"plain integer converted to meet a quoted one", typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int64"}}}, typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int64"}}, JSONString: true}, true},
+		{"quoted string decodes with JSON.parse", typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "string"}}, JSONString: true}, typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "string"}}, JSONString: true}, true},
+		{"quoted float decoder throws on invalid syntax", typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "float64"}}, JSONString: true}, typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "float64"}}, JSONString: true}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fields := map[string]typemap.Field{"a": tc.right, "b": tc.left}
@@ -108,7 +108,7 @@ func TestRefinementWrapsOnlyThrowingOperands(t *testing.T) {
 	}
 	// A skipped quoted pointer decodes its value for the zero test, so the
 	// omission alone needs the wrapper.
-	quoted := typemap.Field{GoKind: "int64", JSONString: true, IsPointer: true, Optional: true, Validate: []typemap.ValidateRule{{Tag: "omitzero"}, {Tag: "required"}}}
+	quoted := typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int64", IsPointer: true}}, JSONString: true, Optional: true, Validate: []typemap.ValidateRule{{Tag: "omitzero"}, {Tag: "required"}}}
 	fields := map[string]typemap.Field{"b": quoted}
 	got := zodRefinementPredicate(typemap.Refinement{RuleIndex: 2, Field: "b", ScalarRule: &typemap.ValidateRule{Tag: "required"}}, fields, newZodSchemaChecks())
 	if !wrapped(got) {
@@ -125,12 +125,12 @@ func TestRefinementOmitzeroDereferencesPointers(t *testing.T) {
 		field typemap.Field
 		want  string
 	}{
-		{"quoted integer compares as bigint", typemap.Field{GoKind: "int64", JSONString: true, IsPointer: true}, `data.b == null || data.b === "null" || BigInt((data.b === "null" ? "0" : data.b)) === 0n`},
-		{"fixed array tests every element", typemap.Field{GoKind: "array", Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}}, ArrayLen: &two, IsPointer: true}, "data.b == null || ((value: unknown) => { try { return "},
-		{"slice tests its length", typemap.Field{GoKind: "slice", Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}}, IsPointer: true}, "data.b == null || (data.b?.length ?? 0) === 0"},
-		{"map tests its size", typemap.Field{GoKind: "map", Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Prim{Name: "number"}}, IsPointer: true}, "data.b == null || Object.keys(data.b ?? {}).length === 0"},
-		{"time tests Go's zero spelling", typemap.Field{GoKind: "time.Time", IsPointer: true}, `text.endsWith("Z")`},
-		{"string compares with its zero", typemap.Field{GoKind: "string", IsPointer: true}, `data.b == null || data.b === ""`},
+		{"quoted integer compares as bigint", typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "int64", IsPointer: true}}, JSONString: true}, `data.b == null || data.b === "null" || BigInt((data.b === "null" ? "0" : data.b)) === 0n`},
+		{"fixed array tests every element", typemap.Field{Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}, Go: &typemap.GoInfo{GoKind: "array", ArrayLen: &two, IsPointer: true}}}, "data.b == null || ((value: unknown) => { try { return "},
+		{"slice tests its length", typemap.Field{Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}, Go: &typemap.GoInfo{GoKind: "slice", IsPointer: true}}}, "data.b == null || (data.b?.length ?? 0) === 0"},
+		{"map tests its size", typemap.Field{Tree: typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Prim{Name: "number"}, Go: &typemap.GoInfo{GoKind: "map", IsPointer: true}}}, "data.b == null || Object.keys(data.b ?? {}).length === 0"},
+		{"time tests Go's zero spelling", typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "time.Time", IsPointer: true}}}, `text.endsWith("Z")`},
+		{"string compares with its zero", typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "string", IsPointer: true}}}, `data.b == null || data.b === ""`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			field := tc.field
@@ -152,7 +152,7 @@ func TestRefinementOmitzeroDereferencesPointers(t *testing.T) {
 	}
 	// A non-pointer time is zero only in Go's zero UTC spelling; an equal
 	// instant with an explicit offset records a Location and is validated.
-	field := typemap.Field{GoKind: "time.Time", Validate: []typemap.ValidateRule{{Tag: "omitempty"}, {Tag: "eqfield", Param: "A"}}}
+	field := typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: "time.Time"}}, Validate: []typemap.ValidateRule{{Tag: "omitempty"}, {Tag: "eqfield", Param: "A"}}}
 	got := zodRefinementSkip(typemap.Refinement{RuleIndex: 2, Field: "b"}, field, "data.b")
 	if strings.Contains(got, "$goTimeCompare") || !strings.Contains(got, `text.endsWith("Z")`) {
 		t.Fatalf("time omission must test reflect's zero, not the instant: %s", got)

@@ -2,13 +2,11 @@ package typemap
 
 import (
 	"cmp"
-
 	"go/types"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
-
 	"time"
 
 	"golang.org/x/tools/go/types/typeutil"
@@ -68,44 +66,20 @@ type Refinement struct {
 	OtherWhenAnyPresent []string      // the same set for OtherField when it comes from a different embedded pointer
 }
 
-// ElementType describes one level of a slice, array, or map element chain.
-// The chain stops at a struct element, which has its own TypeDef.
-type ElementType struct {
-	ValidatorKind string          // Dereferenced validator kind, independent of JSON/Zod mapping.
-	Equality      *GoEqualityType // Go comparable-value shape, independent of schema aliases.
-	ArrayLen      *int64          // Fixed Go array length; nil for slices and legacy metadata.
-	EnumValues    []string        // Declared constant union values, formatted as TypeScript literals.
-	GoType        string          // Go type display for validator fallback comparisons.
-
-	Tree      Type
-	Inline    *TypeDef // Anonymous struct metadata.
-	Key       *ElementType
-	GoKind    string
-	IsPointer bool
-	Element   *ElementType
-}
-
 // Field represents a field in a TypeScript interface.
 type Field struct {
-	ValidatorKind string // Dereferenced validator kind, independent of JSON/Zod mapping.
-	Equality      *GoEqualityType
-	GoName        string // Original Go field name, before JSON renaming/promotion.
+	GoName string // Original Go field name, before JSON renaming/promotion.
 
-	ValidationError string   // Configuration/tag errors reported before schema output.
-	ArrayLen        *int64   // Fixed Go array length, including zero-length arrays.
-	WhenAnyPresent  []string // JSON siblings that instantiate the same embedded pointer.
-	EnumValues      []string // Declared constant union values, retained across JSON string encoding.
-	GoType          string   // Go type display for validator fallback comparisons.
-	Inline          *TypeDef // Anonymous struct metadata.
-	Key             *ElementType
-	MapKey          bool // Value is a JSON object key.
-	JSONString      bool // encoding/json string option for supported scalar kinds.
-	Name            string
+	ValidationError string // Configuration/tag errors reported before schema output.
+
+	WhenAnyPresent []string // JSON siblings that instantiate the same embedded pointer.
+
+	MapKey     bool // Value is a JSON object key.
+	JSONString bool // encoding/json string option for supported scalar kinds.
+	Name       string
 
 	Tree Type // Public type, including its schema substitutions.
 
-	GoKind            string // Go kind for Zod: "string", "int", "int32", "float64", etc.
-	IsPointer         bool   // original Go field was a pointer; affects validate:"required" semantics
 	Optional          bool
 	Readonly          bool           // from tstype:",readonly"
 	Required          bool           // from tstype:",required" (overrides optional)
@@ -113,10 +87,10 @@ type Field struct {
 	Comment           string         // field doc comment → JSDoc
 	Validate          []ValidateRule // parsed validate tag rules (before dive)
 	ElementValidate   []ValidateRule // parsed validate tag rules after dive (for container elements)
-	Element           *ElementType
-	UnsupportedZod    []ValidateRule // validate rules with no Zod equivalent
-	InvalidZod        []ValidateRule // validate rules that cannot be emitted safely
-	ZodOmit           bool           // zod_omit:"true" — exclude from Zod schema
+
+	UnsupportedZod []ValidateRule // validate rules with no Zod equivalent
+	InvalidZod     []ValidateRule // validate rules that cannot be emitted safely
+	ZodOmit        bool           // zod_omit:"true" — exclude from Zod schema
 }
 
 // Mapper maps Go types to TypeScript types and collects interface definitions.
@@ -283,6 +257,11 @@ func trackedEventPayload(t types.Type) (types.Type, bool) {
 
 // Tree maps t to its public and schema types and collects the declarations it references.
 func (m *Mapper) Tree(t types.Type) Type {
+	tree := m.shape(t)
+	return WithGo(tree, m.goInfo(t, tree))
+}
+
+func (m *Mapper) shape(t types.Type) Type {
 	switch t := t.(type) {
 	case *types.Named:
 		return m.namedTree(t)
@@ -291,7 +270,7 @@ func (m *Mapper) Tree(t types.Type) Type {
 	case *types.TypeParam:
 		return Param{Name: typeScriptIdentifier(t.Obj().Name())}
 	case *types.Pointer:
-		return m.Tree(t.Elem())
+		return m.shape(t.Elem())
 	case *types.Slice:
 		if basic, ok := types.Unalias(t.Elem()).Underlying().(*types.Basic); ok && basic.Kind() == types.Byte {
 			return Prim{Name: "string"}
@@ -309,8 +288,8 @@ func (m *Mapper) Tree(t types.Type) Type {
 		return Prim{Name: basicToTS(t)}
 	case *types.Struct:
 		var fields []Field
-		m.collectFields(t, &fields, nil, nil)
-		return Object{Fields: fields}
+		refs := m.collectFields(t, &fields, nil, nil)
+		return Object{Fields: fields, Refinements: refs}
 	}
 	return Prim{Name: "unknown"}
 }
@@ -358,7 +337,7 @@ func (m *Mapper) namedTree(t *types.Named) Type {
 	}
 	m.converting.Set(t, true)
 	defer m.converting.Delete(t)
-	return m.Tree(underlying)
+	return m.shape(underlying)
 }
 
 // A generic alias has no concrete schema of its own. Validate its right-hand side.
@@ -478,9 +457,8 @@ func (m *Mapper) registerAlias(id, name string, underlying types.Type, meta Type
 	params, bounds := declarationTypeParams(obj, underlying)
 	alias := m.Tree(underlying)
 	m.defs[id] = TypeDef{ID: id, PkgPath: pkgPath(obj), PkgName: pkgName(obj), Name: name, Kind: TypeDefAlias, Alias: alias,
-		Comment: meta.Comment,
-
-		Underlying: m.typeField(underlying),
+		Comment:    meta.Comment,
+		Underlying: &Field{Tree: alias},
 		TypeParams: params,
 		Bounds:     bounds,
 	}
@@ -573,25 +551,11 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends 
 }
 
 func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty bool, tstag TSTypeTag, hasTSTag bool, fieldComments map[int]string, index int) Field {
-	descriptor := m.describeType(field.Type())
-	f := Field{
-		GoName:        field.Name(),
-		Name:          jsonName,
-		Tree:          descriptor.Tree,
-		GoKind:        descriptor.GoKind,
-		ValidatorKind: descriptor.ValidatorKind,
-		IsPointer:     isPointer(field.Type()),
-		Optional:      omitempty || isPointer(field.Type()),
-	}
-	f.Inline, f.Element, f.Key = descriptor.Inline, descriptor.Element, descriptor.Key
-	f.ArrayLen = descriptor.ArrayLen
-	f.Equality = descriptor.Equality
-	f.GoType = descriptor.GoType
-	f.EnumValues = descriptor.EnumValues
-	f.JSONString = JSONStringOption(tag, f.GoKind)
+	f := Field{Tree: m.Tree(field.Type()), Name: jsonName, GoName: field.Name(), Optional: omitempty || isPointer(field.Type())}
+	f.JSONString = JSONStringOption(tag, f.Go().GoKind)
 	if f.JSONString {
 
-		f.Tree = Prim{Name: "string"}
+		f.Tree = WithGo(Prim{Name: "string"}, f.Go())
 	}
 	ApplyValidation(&f, tag, m.validation)
 	applyTSTypeTag(&f, tstag, hasTSTag)
@@ -811,11 +775,13 @@ func structPackage(t types.Type) *types.Package {
 // describeHiddenField records the kind metadata cross-field comparisons need
 // for a field JSON never sets, without mapping its type to TypeScript.
 func describeHiddenField(t types.Type) Field {
-	f := Field{GoKind: goKind(t), IsPointer: isPointer(t), GoType: types.TypeString(t, func(p *types.Package) string { return p.Name() })}
+	f := Field{Tree: Prim{Go: &GoInfo{GoKind: goKind(t), IsPointer: isPointer(t), GoType: types.TypeString(t, func(p *types.Package) string { return p.Name() })}}}
 	// Named arrays keep their length, as reflect.Kind reports Array for them.
 	if array, ok := t.Underlying().(*types.Array); ok {
 		n := array.Len()
-		f.ArrayLen = &n
+		info := f.Go()
+		info.ArrayLen = &n
+		f.Tree = WithGo(f.Tree, info)
 	}
 	return f
 }

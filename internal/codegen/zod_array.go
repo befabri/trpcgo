@@ -16,7 +16,8 @@ func zodNeedsFixedArrays(defs map[string]typemap.TypeDef, reachable map[string]b
 		if f.ZodOmit {
 			return false
 		}
-		return f.ArrayLen != nil || f.Inline != nil && definition(*f.Inline) || f.Element != nil && field(zodElementField(f.Element))
+		info := f.Go()
+		return info.ArrayLen != nil || info.Inline != nil && definition(*info.Inline) || info.Element != nil && field(typemap.Field{Tree: info.Element})
 	}
 	definition = func(d typemap.TypeDef) bool {
 		for _, f := range d.Fields {
@@ -124,12 +125,13 @@ func zodZeroObjectForValue(def typemap.TypeDef, value string) string {
 }
 
 func zodZeroValue(field typemap.Field) string {
-	if field.IsPointer {
+	info := field.Go()
+	if info.IsPointer {
 		return "null"
 	}
 	if field.JSONString {
 		zero := "0"
-		switch field.GoKind {
+		switch info.GoKind {
 		case "string":
 			zero = `""`
 		case "bool":
@@ -139,19 +141,19 @@ func zodZeroValue(field typemap.Field) string {
 			// only has to decode: the quoted null on a lenient decoder, any
 			// number on a strict one, which has no spelling for empty text.
 			zero = "null"
-			if !typemap.ZodQuotedNull(field.GoKind) {
+			if !typemap.ZodQuotedNull(info.GoKind) {
 				zero = "0"
 			}
 		}
 		return typemap.ZodStringLiteral(zero)
 	}
-	if field.ArrayLen != nil {
-		return "Array.from({length: " + strconv.FormatInt(*field.ArrayLen, 10) + "}, () => " + zodZeroValue(zodElementField(field.Element)) + ")"
+	if info.ArrayLen != nil {
+		return "Array.from({length: " + strconv.FormatInt(*info.ArrayLen, 10) + "}, () => " + zodZeroValue(typemap.Field{Tree: info.Element}) + ")"
 	}
-	if field.Inline != nil {
-		return zodZeroObject(*field.Inline)
+	if info.Inline != nil {
+		return zodZeroObject(*info.Inline)
 	}
-	switch field.GoKind {
+	switch info.GoKind {
 	case "map", "slice", "[]byte", "unknown", "json.RawMessage":
 		return "null"
 	case "string":
@@ -163,7 +165,7 @@ func zodZeroValue(field typemap.Field) string {
 	case "json.Number":
 		return "0"
 	}
-	if zodNumericKind(field.GoKind) {
+	if zodNumericKind(info.GoKind) {
 		return "0"
 	}
 	ts := scalarName(field.Tree)
@@ -181,11 +183,11 @@ func zodZeroValue(field typemap.Field) string {
 }
 
 func zodWrapFixedArray(schema string, field, element typemap.Field) string {
-	if field.ArrayLen == nil {
+	if field.Go().ArrayLen == nil {
 		return schema
 	}
 	merge := zodMergePredicate(element, "value", "previous")
-	return "$goFixedArray(" + schema + ", " + strconv.FormatInt(*field.ArrayLen, 10) + ", () => " + zodZeroValue(element) + ", " + typemap.ZodParameters([]string{"value", "previous"}, merge) + " => " + merge + ")"
+	return "$goFixedArray(" + schema + ", " + strconv.FormatInt(*field.Go().ArrayLen, 10) + ", () => " + zodZeroValue(element) + ", " + typemap.ZodParameters([]string{"value", "previous"}, merge) + " => " + merge + ")"
 }
 
 // zodArrayContexts returns the types reached through a fixed array. Go fills
@@ -206,16 +208,16 @@ func zodArrayContexts(defs map[string]typemap.TypeDef, reachable map[string]bool
 		}
 	}
 	visitField = func(field typemap.Field, context bool) {
-		if field.Inline != nil {
-			visitDefinition(*field.Inline, context)
+		if field.Go().Inline != nil {
+			visitDefinition(*field.Go().Inline, context)
 			return
 		}
 		ts := schemaName(field.Tree)
-		if field.Element != nil {
-			if _, array := typemap.Schema(field.Tree).(typemap.Array); field.ArrayLen != nil || array {
-				visitField(zodElementField(field.Element), context || field.ArrayLen != nil)
+		if field.Go().Element != nil {
+			if _, array := typemap.Schema(field.Tree).(typemap.Array); field.Go().ArrayLen != nil || array {
+				visitField(typemap.Field{Tree: field.Go().Element}, context || field.Go().ArrayLen != nil)
 			} else if _, ok := typemap.Schema(field.Tree).(typemap.Record); ok {
-				visitField(zodElementField(field.Element), context)
+				visitField(typemap.Field{Tree: field.Go().Element}, context)
 			}
 		}
 		if context {
@@ -254,7 +256,8 @@ func zodArrayNilPredicate(field typemap.Field) string {
 // goArrayNilEligible reports whether the Go zero of field is nil, which both
 // the public types and the schema variants of array elements admit.
 func goArrayNilEligible(field typemap.Field) bool {
-	return field.IsPointer || field.GoKind == "map" || field.GoKind == "slice" || field.GoKind == "[]byte" || field.GoKind == "unknown" || field.GoKind == "json.RawMessage"
+	info := field.Go()
+	return info.IsPointer || info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte" || info.GoKind == "unknown" || info.GoKind == "json.RawMessage"
 }
 
 func (e zodSchemaEmitter) arrayContextNullable(schema string, field typemap.Field) string {
@@ -308,12 +311,12 @@ func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, con
 	case typemap.Object:
 		shape = shapeFields(n.Fields, context, wireOnly, variants)
 	case typemap.Array:
-		elem := zodChild(n.Elem, field.Element)
-		n.Elem = zodArrayScopedShape(elem, childScope, context || field.ArrayLen != nil, wireOnly || scope.Element == nil, variants)
+		elem := typemap.Field{Tree: n.Elem}
+		n.Elem = zodArrayScopedShape(elem, childScope, context || field.Go().ArrayLen != nil, wireOnly || scope.Element == nil, variants)
 		shape = n
 	case typemap.Record:
-		n.Key = zodArrayScopedShape(zodChild(n.Key, field.Key), typemap.ValidationScope{}, false, wireOnly, variants)
-		n.Value = zodArrayScopedShape(zodChild(n.Value, field.Element), childScope, context, wireOnly || scope.Element == nil, variants)
+		n.Key = zodArrayScopedShape(typemap.Field{Tree: n.Key}, typemap.ValidationScope{}, false, wireOnly, variants)
+		n.Value = zodArrayScopedShape(typemap.Field{Tree: n.Value}, childScope, context, wireOnly || scope.Element == nil, variants)
 		shape = n
 	case typemap.Ref:
 		name := n.DisplayName()
@@ -343,14 +346,14 @@ func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, con
 // and omitempty test reflect.Value.IsZero: the array is zero only when every
 // element is, and a non-nil empty collection or pointer inside it is nonzero.
 func applyZodArrayRules(base string, field typemap.Field, style typemap.ZodStyle, checks *zodSchemaChecks, zeroSchema string) string {
-	if field.ArrayLen == nil {
+	if field.Go().ArrayLen == nil {
 		return typemap.ApplyZodRules(base, field, style)
 	}
 	zero := zodArrayIsZero(field, "value")
 	predicate := zodArrayRuleProgram(field, field.Validate, "value", zero)
 	omitted := ""
 	for _, rule := range field.Validate {
-		if rule.Tag == "omitempty" && !field.IsPointer || rule.Tag == "omitzero" {
+		if rule.Tag == "omitempty" && !field.Go().IsPointer || rule.Tag == "omitzero" {
 			omitted = rule.Tag
 			break
 		}
@@ -379,7 +382,7 @@ func zodArrayRuleProgram(field typemap.Field, rules []typemap.ValidateRule, valu
 	for i, rule := range rules {
 		if rule.Tag == "omitempty" || rule.Tag == "omitzero" {
 			test := zodArrayOmissionZero(field, rule.Tag, value)
-			if rule.Tag == "omitempty" && !field.IsPointer {
+			if rule.Tag == "omitempty" && !field.Go().IsPointer {
 				test = zero
 			}
 			parts = append(parts, "("+test+" || ("+zodArrayRuleProgram(field, rules[i+1:], value, zero)+"))")
@@ -395,7 +398,7 @@ func zodArrayRuleProgram(field typemap.Field, rules []typemap.ValidateRule, valu
 			}
 			parts = append(parts, "("+strings.Join(alternatives, " || ")+")")
 		} else if rule.Tag == "required" {
-			if field.IsPointer {
+			if field.Go().IsPointer {
 				parts = append(parts, value+" != null")
 			} else {
 				parts = append(parts, "!("+zero+")")
@@ -469,30 +472,31 @@ func zodArrayIsZero(field typemap.Field, value string) string {
 }
 
 func zodArrayZeroExpr(field typemap.Field, value string) string {
-	if field.IsPointer {
-		if field.JSONString && typemap.ZodQuotedNull(field.GoKind) {
+	info := field.Go()
+	if info.IsPointer {
+		if field.JSONString && typemap.ZodQuotedNull(info.GoKind) {
 			return "(" + value + " == null || " + value + " === \"null\")"
 		}
 		return "(" + value + " == null)"
 	}
 	if field.JSONString {
-		decoded := typemap.ZodQuotedScalarValue("String(value)", field.GoKind)
+		decoded := typemap.ZodQuotedScalarValue("String(value)", info.GoKind)
 		plain := field
 		plain.JSONString = false
 		null := "value == null"
-		if typemap.ZodQuotedNull(field.GoKind) {
+		if typemap.ZodQuotedNull(info.GoKind) {
 			null += " || value === \"null\""
 		}
 		return "((value: unknown) => " + null + " || " + zodArrayIsZero(plain, decoded) + ")(" + value + ")"
 	}
-	if field.ArrayLen != nil {
-		child := zodChild(nil, field.Element)
-		return "((value: unknown) => value == null || (Array.isArray(value) && value.slice(0, " + strconv.FormatInt(*field.ArrayLen, 10) + ").every((item: unknown) => " + zodArrayIsZero(child, "item") + ")))(" + value + ")"
+	if info.ArrayLen != nil {
+		child := typemap.Field{Tree: info.Element}
+		return "((value: unknown) => value == null || (Array.isArray(value) && value.slice(0, " + strconv.FormatInt(*info.ArrayLen, 10) + ").every((item: unknown) => " + zodArrayIsZero(child, "item") + ")))(" + value + ")"
 	}
-	if field.Inline != nil {
-		return zodArrayStructIsZero(*field.Inline, value)
+	if info.Inline != nil {
+		return zodArrayStructIsZero(*info.Inline, value)
 	}
-	switch field.GoKind {
+	switch info.GoKind {
 	case "map", "slice", "[]byte", "interface", "unknown", "json.RawMessage":
 		return "(" + value + " == null)"
 	case "time.Time":
@@ -508,13 +512,13 @@ func zodArrayZeroExpr(field typemap.Field, value string) string {
 		return "(" + value + " == null || " + value + " === false)"
 	}
 	ts := scalarName(field.Tree)
-	if zodNumericKind(field.GoKind) || ts == "number" {
+	if zodNumericKind(info.GoKind) || ts == "number" {
 		return "(" + value + " == null || " + value + " === 0 || " + value + " === 0n)"
 	}
-	if field.GoKind == "string" || ts == "string" {
+	if info.GoKind == "string" || ts == "string" {
 		return "(" + value + " == null || " + value + " === \"\")"
 	}
-	if field.GoKind == "bool" || ts == "boolean" {
+	if info.GoKind == "bool" || ts == "boolean" {
 		return "(" + value + " == null || " + value + " === false)"
 	}
 	if ts == "unknown" {
@@ -524,7 +528,8 @@ func zodArrayZeroExpr(field typemap.Field, value string) string {
 }
 
 func validateZodArrayRules(field typemap.Field) error {
-	if field.ArrayLen == nil || field.IsPointer {
+	info := field.Go()
+	if info.ArrayLen == nil || info.IsPointer {
 		return nil
 	}
 	var needsZero func([]typemap.ValidateRule) bool
@@ -566,17 +571,19 @@ func validateZodArrayRules(field typemap.Field) error {
 		}
 		return nil
 	}
-	return check(field.Equality)
+	return check(info.Equality)
 }
 
 // zodArrayOmissionZero is the value test an omission tag applies to a fixed
 // array field. omitempty only dereferences a pointer, so a pointer to a zero
 // array still runs later rules; omitzero tests the dereferenced array itself.
 func zodArrayOmissionZero(field typemap.Field, tag, value string) string {
-	if field.IsPointer && tag == "omitempty" {
+	if field.Go().IsPointer && tag == "omitempty" {
 		return value + " == null"
 	}
 	plain := field
-	plain.IsPointer = false
+	info := plain.Go()
+	info.IsPointer = false
+	plain.Tree = typemap.WithGo(plain.Tree, info)
 	return zodArrayIsZero(plain, value)
 }

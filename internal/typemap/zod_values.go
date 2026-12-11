@@ -256,23 +256,20 @@ func uniqueParam(param string) string {
 }
 
 func zodUniqueType(f Field, param string) (*GoEqualityType, *GoEqualityField, error) {
-	if f.GoKind != "slice" && f.GoKind != "array" && f.GoKind != "map" {
+	info := f.Go()
+	if info.GoKind != "slice" && info.GoKind != "array" && info.GoKind != "map" {
 		return nil, nil, fmt.Errorf("requires an array, slice or map")
 	}
-	if f.Element == nil {
+	if info.Element == nil {
 		return nil, nil, fmt.Errorf("requires concrete Go comparable-value metadata")
 	}
-	d := f.Element.Equality
+	element := Info(info.Element)
+	d := element.Equality
 	if d == nil {
-		// Compatibility for manually supplied scalar metadata.
-		if f.Element.GoKind == "string" || f.Element.GoKind == "bool" || isNumericKind(f.Element.GoKind) {
-			d = &GoEqualityType{Kind: f.Element.GoKind, Pointer: f.Element.IsPointer}
-		} else {
-			return nil, nil, fmt.Errorf("requires concrete Go comparable-value metadata for %s", f.Element.GoKind)
-		}
+		return nil, nil, fmt.Errorf("requires concrete Go comparable-value metadata for %s", element.GoKind)
 	}
 	// The backend ignores the parameter on map values.
-	if param != "" && f.GoKind != "map" {
+	if param != "" && info.GoKind != "map" {
 		if d.Kind != "struct" {
 			return nil, nil, fmt.Errorf("field selection requires Go struct elements")
 		}
@@ -305,7 +302,7 @@ func zodUniquePredicate(f Field, param, value string) (string, bool) {
 		return "", false
 	}
 	values := value
-	if f.GoKind == "map" {
+	if f.Go().GoKind == "map" {
 		values = "Object.values(" + value + ")"
 	}
 	var key string

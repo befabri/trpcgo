@@ -126,10 +126,10 @@ func TestBoundFieldReferencesPreserveMixedAlternatives(t *testing.T) {
 func TestResolveFieldsBindsHiddenTargets(t *testing.T) {
 	refs := BindFieldReferences([]ValidateRule{{Tag: "gtefield", Param: "max"}}, "", func(name string) ([]int, bool) { return []int{1}, name == "max" })
 	_, _, _, resolved := ResolveFields([]FieldCandidate{
-		{Field: Field{Name: "count", GoKind: "int"}, Path: "0", References: refs},
-		{Field: Field{GoName: "max", GoKind: "int"}, Path: "1", Hidden: true},
+		{Field: Field{Tree: Prim{Go: &GoInfo{GoKind: "int"}}, Name: "count"}, Path: "0", References: refs},
+		{Field: Field{Tree: Prim{Go: &GoInfo{GoKind: "int"}}, GoName: "max"}, Path: "1", Hidden: true},
 	}, nil, false)
-	if len(resolved) != 1 || resolved[0].OtherHidden == nil || resolved[0].OtherHidden.GoKind != "int" || resolved[0].OtherField != "max" || resolved[0].MissingTarget {
+	if len(resolved) != 1 || resolved[0].OtherHidden == nil || resolved[0].OtherHidden.Go().GoKind != "int" || resolved[0].OtherField != "max" || resolved[0].MissingTarget {
 		t.Fatalf("hidden target was not bound: %#v", resolved)
 	}
 }

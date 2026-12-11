@@ -577,10 +577,10 @@ func enumUnderlyingField(def typemap.TypeDef) typemap.Field {
 		return *def.Underlying
 	}
 	if def.IsStringUnion() {
-		return typemap.Field{Tree: typemap.Prim{Name: "string"}, GoKind: "string"}
+		return typemap.Field{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}}
 	}
 	if len(def.UnionMembers) > 0 && (def.UnionMembers[0] == "true" || def.UnionMembers[0] == "false") {
-		return typemap.Field{Tree: typemap.Prim{Name: "boolean"}, GoKind: "bool"}
+		return typemap.Field{Tree: typemap.Prim{Name: "boolean", Go: &typemap.GoInfo{GoKind: "bool"}}}
 	}
 	return typemap.Field{Tree: typemap.Prim{Name: "number"}}
 }
@@ -595,7 +595,7 @@ func (e zodSchemaEmitter) writeAlias(ew *errWriter, def typemap.TypeDef, cycles 
 	if e.rootCollections[def.Name] && !e.arrayContext && !e.skipValidation {
 		// The exported schema validates the collection as a procedure input,
 		// the way StructValidator validates every struct its elements reach.
-		zodStr = e.scopedFieldToZod(underlying, zodRootScope(underlying.Element))
+		zodStr = e.scopedFieldToZod(underlying, zodRootScope(underlying.Go().Element))
 	}
 	if len(cycles[def.Name]) > 0 {
 		annotation := "z.ZodType"
@@ -625,12 +625,12 @@ func (e zodSchemaEmitter) fieldToZod(f typemap.Field) string {
 }
 
 func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.ValidationScope) string {
+	info := f.Go()
 	if e.skipValidation {
 		scope = typemap.ValidationScope{}
 		f.ValidateOmitempty = false
 	}
 	style := e.style
-	f.Tree = typemap.Schema(f.Tree)
 
 	f.Validate = scope.Rules
 	f.ElementValidate = nil
@@ -666,21 +666,21 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 	}
 	var base string
 	switch {
-	case f.Inline != nil:
+	case info.Inline != nil:
 		var out strings.Builder
 		ew := newErrWriter(&out)
-		nested.writeObjectExpression(ew, *f.Inline, nil)
+		nested.writeObjectExpression(ew, *info.Inline, nil)
 		base = out.String()
 	case f.JSONString:
 		return wrap(typemap.ZodType(f, style))
-	case f.GoKind == "[]byte" && scope.Element != nil:
-		child := typemap.Field{Tree: typemap.Prim{Name: "number"}, GoKind: "uint8"}
+	case info.GoKind == "[]byte" && scope.Element != nil:
+		child := typemap.Field{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "uint8"}}}
 		bytes := "z.array(" + e.scopedFieldToZod(child, *scope.Element) + ")"
 		base = typemap.ZodBaseForTSType("string", "[]byte") + ".check(z.refine((value) => { try { return " + e.checks.call(bytes, "Array.from(atob(value), (byte) => byte.charCodeAt(0))") + "; } catch { return false; } }))"
 	default:
 		switch n := t.(type) {
 		case typemap.Array:
-			child := zodChild(n.Elem, f.Element)
+			child := typemap.Field{Tree: n.Elem}
 			childScope := typemap.ValidationScope{}
 			if scope.Element != nil {
 				childScope = *scope.Element
@@ -688,27 +688,25 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			// Element rules run only after dive; without it validator never
 			// enters element structs either.
 			childEmitter := e
-			childEmitter.arrayContext = e.arrayContext || f.ArrayLen != nil
+			childEmitter.arrayContext = e.arrayContext || info.ArrayLen != nil
 			childEmitter.skipValidation = e.skipValidation || scope.Element == nil
 			childEmitter.unvalidated = e.unvalidated || childEmitter.skipValidation && !childEmitter.arrayContext
 			base = "z.array(" + childEmitter.scopedFieldToZod(child, childScope) + ")"
-			if f.GoKind == "" {
-				f.GoKind = "slice"
-			}
+
 		case typemap.Record:
-			keyField := zodChild(n.Key, f.Key)
+			keyField := typemap.Field{Tree: n.Key}
 			keyScope := typemap.ValidationScope{}
 			if scope.Keys != nil {
 				keyScope = *scope.Keys
 			}
 			// Object keys are strings, so an integer key is checked as the
 			// quoted integer it spells, and key rules see its value.
-			if zodIntegerKind(keyField.GoKind) {
-				keyField.Tree = typemap.Prim{Name: "string"}
+			if zodIntegerKind(keyField.Go().GoKind) {
+				keyField.Tree = typemap.WithGo(typemap.Prim{Name: "string"}, keyField.Go())
 				keyField.JSONString, keyField.MapKey = true, true
 			}
 			keyZod := e.scopedFieldToZod(keyField, keyScope)
-			child := zodChild(n.Value, f.Element)
+			child := typemap.Field{Tree: n.Value}
 			childScope := typemap.ValidationScope{}
 			if scope.Element != nil {
 				childScope = *scope.Element
@@ -721,13 +719,11 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			// Zod requires a record to hold every key its key schema
 			// enumerates, and Go maps are always sparse. A key type with
 			// constants is typed sparse as well, as the TypeScript type is.
-			if len(keyField.EnumValues) > 0 || typemap.ZodEnumerates(keyZod) {
+			if len(keyField.Go().EnumValues) > 0 || typemap.ZodEnumerates(keyZod) {
 				constructor = "z.partialRecord"
 			}
 			base = constructor + "(" + keyZod + ", " + valueZod + ")"
-			if f.GoKind == "" {
-				f.GoKind = "map"
-			}
+
 		case typemap.Object:
 			var out strings.Builder
 			nested.writeObjectExpression(newErrWriter(&out), typemap.TypeDef{Fields: n.Fields}, nil)
@@ -758,9 +754,9 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		}
 	}
 	zeroSchema := ""
-	if f.ArrayLen != nil && !e.skipValidation {
+	if info.ArrayLen != nil && !e.skipValidation {
 		for _, rule := range f.Validate {
-			if rule.Tag == "omitempty" && !f.IsPointer || rule.Tag == "omitzero" {
+			if rule.Tag == "omitempty" && !info.IsPointer || rule.Tag == "omitzero" {
 				wireEmitter := e
 				wireEmitter.skipValidation = true
 				wireField := f
@@ -772,52 +768,27 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		}
 	}
 	base = applyZodArrayRules(base, f, style, e.checks, zeroSchema)
-	if a, ok := t.(typemap.Array); ok && f.ArrayLen != nil {
-		child := zodChild(a.Elem, f.Element)
+	if a, ok := t.(typemap.Array); ok && info.ArrayLen != nil {
+		child := typemap.Field{Tree: a.Elem}
 		base = zodWrapFixedArray(base, f, child)
 	}
 	return wrap(base)
 }
 
 func schemaContainer(f typemap.Field, scope typemap.ValidationScope) typemap.Type {
+	info := f.Go()
 	t := typemap.Schema(f.Tree)
-	if _, named := t.(typemap.Ref); named && scope.Element != nil && f.Element != nil {
-		switch f.GoKind {
+	if _, named := t.(typemap.Ref); named && scope.Element != nil && info.Element != nil {
+		switch info.GoKind {
 		case "array", "slice":
-			return typemap.Array{Elem: f.Element.Tree}
+			return typemap.Array{Elem: info.Element}
 		case "map":
-			if f.Key != nil {
-				return typemap.Record{Key: f.Key.Tree, Value: f.Element.Tree, Partial: len(f.Key.EnumValues) > 0}
+			if info.Key != nil {
+				return typemap.Record{Key: info.Key, Value: info.Element, Partial: len(typemap.Info(info.Key).EnumValues) > 0}
 			}
 		}
 	}
 	return t
-}
-
-func zodChild(t typemap.Type, element *typemap.ElementType) typemap.Field {
-	f := zodElementField(element)
-	if f.Tree == nil {
-		f.Tree = t
-	}
-	return f
-}
-
-func zodElementField(element *typemap.ElementType) typemap.Field {
-	field := typemap.Field{}
-	if element != nil {
-		field.Tree = element.Tree
-		field.GoKind = element.GoKind
-		field.ValidatorKind = element.ValidatorKind
-		field.ArrayLen = element.ArrayLen
-		field.Equality = element.Equality
-		field.GoType = element.GoType
-		field.EnumValues = element.EnumValues
-		field.IsPointer = element.IsPointer
-		field.Inline = element.Inline
-		field.Element = element.Element
-		field.Key = element.Key
-	}
-	return field
 }
 
 func zodNumericKind(kind string) bool {

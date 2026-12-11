@@ -175,7 +175,7 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 				if def.Underlying != nil {
 					scope, _ := typemap.FieldValidationScope(*def.Underlying)
 					if variants.collections[name] && !context && !wireOnly {
-						scope = zodRootScope(def.Underlying.Element)
+						scope = zodRootScope(def.Underlying.Go().Element)
 					}
 					t = zodArrayScopedShape(*def.Underlying, scope, context, wireOnly, variants)
 				}
@@ -277,7 +277,7 @@ func zodRootCollections(defs map[string]typemap.TypeDef, reachable map[string]bo
 	collections := make(map[string]bool)
 	var reachesStruct func(typemap.Field, map[string]bool) bool
 	reachesStruct = func(field typemap.Field, visiting map[string]bool) bool {
-		if field.Inline != nil {
+		if field.Go().Inline != nil {
 			return true
 		}
 		ts := schemaName(field.Tree)
@@ -291,12 +291,12 @@ func zodRootCollections(defs map[string]typemap.TypeDef, reachable map[string]bo
 			visiting[ts] = true
 			field = *def.Underlying
 		}
-		return field.Element != nil && reachesStruct(zodElementField(field.Element), visiting)
+		return field.Go().Element != nil && reachesStruct(typemap.Field{Tree: field.Go().Element}, visiting)
 	}
 	for name := range reachable {
 		def := defs[name]
-		if def.Kind == typemap.TypeDefAlias && def.Underlying != nil && def.Underlying.Element != nil &&
-			reachesStruct(zodElementField(def.Underlying.Element), map[string]bool{name: true}) {
+		if def.Kind == typemap.TypeDefAlias && def.Underlying != nil && def.Underlying.Go().Element != nil &&
+			reachesStruct(typemap.Field{Tree: def.Underlying.Go().Element}, map[string]bool{name: true}) {
 			collections[name] = true
 		}
 	}
@@ -305,11 +305,11 @@ func zodRootCollections(defs map[string]typemap.TypeDef, reachable map[string]bo
 
 // zodRootScope dives into every element level below a collection input, the
 // values StructValidator walks. Map keys are never validated.
-func zodRootScope(element *typemap.ElementType) typemap.ValidationScope {
+func zodRootScope(element typemap.Type) typemap.ValidationScope {
 	if element == nil {
 		return typemap.ValidationScope{}
 	}
-	inner := zodRootScope(element.Element)
+	inner := zodRootScope(typemap.Info(element).Element)
 	return typemap.ValidationScope{Element: &inner}
 }
 
@@ -338,20 +338,20 @@ func zodUnvalidatedTypes(defs map[string]typemap.TypeDef, reachable, collections
 	}
 	visitField = func(field typemap.Field, scope typemap.ValidationScope, skip bool) {
 		skip = skip || zodStructOnlyScope(scope.Rules)
-		if field.Inline != nil {
-			visitDefinition(*field.Inline, skip)
+		if field.Go().Inline != nil {
+			visitDefinition(*field.Go().Inline, skip)
 			return
 		}
 		ts := schemaName(field.Tree)
-		if field.Element != nil {
+		if field.Go().Element != nil {
 			_, record := typemap.Schema(field.Tree).(typemap.Record)
 			_, array := typemap.Schema(field.Tree).(typemap.Array)
-			if field.ArrayLen != nil || array || record {
+			if field.Go().ArrayLen != nil || array || record {
 				child := typemap.ValidationScope{}
 				if scope.Element != nil {
 					child = *scope.Element
 				}
-				visitField(zodElementField(field.Element), child, skip || scope.Element == nil && field.ArrayLen == nil)
+				visitField(typemap.Field{Tree: field.Go().Element}, child, skip || scope.Element == nil && field.Go().ArrayLen == nil)
 			}
 		}
 		if !skip && (!collections[ts] || scope.Element != nil) {

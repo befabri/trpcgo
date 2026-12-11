@@ -140,12 +140,16 @@ func TestZodDiveArrayBehavior(t *testing.T) {
 		Name: "CreateItemInput",
 		Kind: typemap.TypeDefInterface,
 		Fields: []typemap.Field{
-			{Name: "name", Tree: typemap.Prim{Name: "string"}, GoKind: "string", Validate: []typemap.ValidateRule{{Tag: "required"}, {Tag: "min", Param: "1"}, {Tag: "max", Param: "100"}}},
-			{Name: "tags", Tree: typemap.Array{Elem: typemap.Prim{Name: "string"}}, GoKind: "slice",
+			{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "name", Validate: []typemap.ValidateRule{{Tag: "required"}, {Tag: "min", Param: "1"}, {Tag: "max", Param: "100"}}},
+			{Tree: typemap.Array{Elem: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}},
+
+				Go: &typemap.GoInfo{GoKind: "slice"}},
+
+				Name:            "tags",
 				Validate:        []typemap.ValidateRule{{Tag: "required"}, {Tag: "min", Param: "1"}, {Tag: "max", Param: "10"}},
 				ElementValidate: []typemap.ValidateRule{{Tag: "min", Param: "2"}, {Tag: "max", Param: "64"}},
-				Element:         &typemap.ElementType{GoKind: "string"}},
-			{Name: "labels", Tree: typemap.Array{Elem: typemap.Prim{Name: "string"}}, GoKind: "slice", Element: &typemap.ElementType{GoKind: "string"}},
+			},
+			{Tree: typemap.Array{Elem: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Go: &typemap.GoInfo{GoKind: "slice"}}, Name: "labels"},
 		},
 	}}
 	checkZodModule(t, procs, defs, codegen.ZodOptions{}, []zodModuleBehavior{{

@@ -5,18 +5,25 @@ package typemap
 type Type interface{ isType() }
 
 // Prim is a type TypeScript names itself, such as string, unknown or null.
-type Prim struct{ Name string }
+type Prim struct {
+	Name string
+	Go   *GoInfo
+}
 
 // Lit is a literal type. Value is the literal as TypeScript writes it,
 // quotes included.
 type Lit struct{ Value string }
 
 // Param is a type parameter of the declaration the type stands in.
-type Param struct{ Name string }
+type Param struct {
+	Name string
+	Go   *GoInfo
+}
 
 // Ref refers to a generated declaration. The printer chooses the name ID is
 // written with.
 type Ref struct {
+	Go   *GoInfo
 	ID   string
 	Name string // Display name assigned after collecting all declarations.
 	Args []Type
@@ -29,18 +36,26 @@ type Ref struct {
 }
 
 // Array is a slice or an array of Elem.
-type Array struct{ Elem Type }
+type Array struct {
+	Elem Type
+	Go   *GoInfo
+}
 
 // Record is a map from Key to Value. A Partial record may leave keys out:
 // its key type lists the keys.
 type Record struct {
+	Go         *GoInfo
 	Key, Value Type
 	Partial    bool
 }
 
 // Object is the type of an anonymous struct. The Tree of each field is its
 // type.
-type Object struct{ Fields []Field }
+type Object struct {
+	Fields      []Field
+	Refinements []Refinement
+	Go          *GoInfo
+}
 
 // Union is one of Members.
 type Union struct{ Members []Type }

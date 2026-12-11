@@ -298,25 +298,21 @@ func applyValidateRules(f *Field, rules []ValidateRule) {
 		f.ValidationError = err.Error()
 		return
 	}
-	root := &ElementType{GoKind: f.GoKind, Element: f.Element, Key: f.Key}
-	var collect func(ValidationScope, *ElementType)
-	collect = func(scope ValidationScope, typ *ElementType) {
-		if typ == nil {
-			typ = &ElementType{}
-		}
-		f.InvalidZod = append(f.InvalidZod, InvalidZodRules(scope.Rules, typ.GoKind)...)
+	var collect func(ValidationScope, Type)
+	collect = func(scope ValidationScope, typ Type) {
+		f.InvalidZod = append(f.InvalidZod, InvalidZodRules(scope.Rules, Info(typ).GoKind)...)
 		if scope.Keys != nil {
-			collect(*scope.Keys, typ.Key)
+			collect(*scope.Keys, Info(typ).Key)
 		}
 		if scope.Element != nil {
-			element := typ.Element
-			if typ.GoKind == "[]byte" {
-				element = &ElementType{GoKind: "uint8"}
+			element := Info(typ).Element
+			if Info(typ).GoKind == "[]byte" {
+				element = Prim{Go: &GoInfo{GoKind: "uint8"}}
 			}
 			collect(*scope.Element, element)
 		}
 	}
-	collect(scope, root)
+	collect(scope, f.Tree)
 }
 
 // ZodFieldOptional centralizes the schema's structural optionality. A key is

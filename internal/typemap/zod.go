@@ -61,7 +61,7 @@ const (
 
 // ZodType converts a field to a schema while preserving its JSON wire value.
 func ZodType(f Field, style ZodStyle) string {
-	base := ZodBaseForTSType(f.Primitive(), f.GoKind)
+	base := ZodBaseForTSType(f.Primitive(), f.Go().GoKind)
 	if base == "" {
 		return ""
 	}
@@ -106,24 +106,25 @@ func ZodOptionalField(base string, f Field, style ZodStyle) string {
 // zero value of an absent JSON property. It intentionally ignores contextual
 // embedded-pointer presence; object emitters apply that context around it.
 func ZodMissingValuePredicate(f Field) string {
+	info := f.Go()
 	if f.Required {
 		return "false"
 	}
 	zero := ""
 	switch {
-	case f.IsPointer:
+	case info.IsPointer:
 		zero = "null"
-	case f.GoKind == "string" || f.GoKind == "[]byte" || f.GoKind == "json.Number":
+	case info.GoKind == "string" || info.GoKind == "[]byte" || info.GoKind == "json.Number":
 		zero = `""`
 	case isNumericField(f):
 		zero = "0"
-	case f.GoKind == "bool":
+	case info.GoKind == "bool":
 		zero = "false"
-	case f.GoKind == "map":
+	case info.GoKind == "map":
 		zero = "{}"
-	case f.GoKind == "slice":
+	case info.GoKind == "slice":
 		zero = "[]"
-	case f.GoKind == "time.Time":
+	case info.GoKind == "time.Time":
 		zero = `"0001-01-01T00:00:00Z"`
 	}
 	if zero == "" {
@@ -137,13 +138,13 @@ func ZodMissingValuePredicate(f Field) string {
 		if rule.Tag == "dive" {
 			// A nil pointer fails on dive itself; a nil slice or map has no
 			// elements to validate.
-			if f.IsPointer {
+			if info.IsPointer {
 				clauses = append(clauses, "false")
 			}
 			break
 		}
 		if rule.Tag == "omitnil" {
-			if f.IsPointer || f.GoKind == "map" || f.GoKind == "slice" || f.GoKind == "[]byte" {
+			if info.IsPointer || info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte" {
 				break
 			}
 			// A missing scalar decodes to zero, which is not nil. Its following
@@ -153,14 +154,14 @@ func ZodMissingValuePredicate(f Field) string {
 		if _, cross := CrossFieldOp(rule.Tag); cross {
 			continue
 		}
-		if len(UnsupportedZodRules([]ValidateRule{rule})) > 0 || invalidZodRule(rule, f.GoKind) {
+		if len(UnsupportedZodRules([]ValidateRule{rule})) > 0 || invalidZodRule(rule, info.GoKind) {
 			continue
 		}
-		if f.IsPointer {
+		if info.IsPointer {
 			clauses = append(clauses, "false")
 			break
 		}
-		if rule.Tag == "required" && (f.GoKind == "map" || f.GoKind == "slice" || f.GoKind == "[]byte") {
+		if rule.Tag == "required" && (info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte") {
 			clauses = append(clauses, "false")
 			break
 		}
@@ -169,7 +170,7 @@ func ZodMissingValuePredicate(f Field) string {
 			clauses = append(clauses, "("+predicate+")")
 		}
 	}
-	if f.IsPointer && f.ElementValidate != nil && !zodRulesOmitBeforeDive(f.Validate) {
+	if info.IsPointer && f.ElementValidate != nil && !zodRulesOmitBeforeDive(f.Validate) {
 		// Legacy metadata keeps dive implicit at the ElementValidate boundary.
 		clauses = append(clauses, "false")
 	}
@@ -704,7 +705,7 @@ func isUnsignedIntegerKind(goKind string) bool {
 }
 
 func isNumericField(f Field) bool {
-	return isNumericKind(f.GoKind) || (f.GoKind == "" && f.Primitive() == "number")
+	return isNumericKind(f.Go().GoKind) || (f.Go().GoKind == "" && f.Primitive() == "number")
 }
 
 // isNumericKind reports whether a Go kind string represents a numeric type.
