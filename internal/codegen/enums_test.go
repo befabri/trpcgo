@@ -134,7 +134,7 @@ func TestWriteEnumsSkipsNumericUnion(t *testing.T) {
 func TestWriteEnumsSkipsNonUnion(t *testing.T) {
 	defs := []typemap.TypeDef{
 		{Name: "User", Kind: typemap.TypeDefInterface},
-		{Name: "Email", Kind: typemap.TypeDefAlias, AliasOf: "string"},
+		{Name: "Email", Kind: typemap.TypeDefAlias, Alias: typemap.Prim{Name: "string"}, AliasOf: "string"},
 	}
 	output := writeEnums(t, defs)
 
@@ -179,7 +179,7 @@ func TestWriteEnumsMixedDefs(t *testing.T) {
 	defs := []typemap.TypeDef{
 		{Name: "User", Kind: typemap.TypeDefInterface},
 		{Name: "Role", Kind: typemap.TypeDefUnion, UnionMembers: []string{`"admin"`, `"viewer"`}},
-		{Name: "Email", Kind: typemap.TypeDefAlias, AliasOf: "string"},
+		{Name: "Email", Kind: typemap.TypeDefAlias, Alias: typemap.Prim{Name: "string"}, AliasOf: "string"},
 		{Name: "Priority", Kind: typemap.TypeDefUnion, UnionMembers: []string{"1", "2"}},
 	}
 	output := writeEnums(t, defs)

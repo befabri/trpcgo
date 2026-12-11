@@ -24,7 +24,8 @@ type Ref struct {
 	// specialization of a generic instance, the bare origin of an instance
 	// over a basic type, or what an alias stands for. Nil means the
 	// declaration itself.
-	Zod Type
+	Zod   Type
+	Alias bool // A generic alias instance can expand to its right-hand side.
 }
 
 // Array is a slice or an array of Elem.
@@ -79,3 +80,23 @@ func (Object) isType() {}
 func (Union) isType()  {}
 func (Opaque) isType() {}
 func (Extend) isType() {}
+
+// DisplayName returns the name assigned to r, or its ID before resolution.
+func (r Ref) DisplayName() string {
+	if r.Name != "" {
+		return r.Name
+	}
+	return r.ID
+}
+
+// Schema follows schema substitutions at the root of t. Children retain
+// their public types so omitted fields can still refer to them.
+func Schema(t Type) Type {
+	for {
+		r, ok := Validated(t).(Ref)
+		if !ok || r.Zod == nil {
+			return Validated(t)
+		}
+		t = r.Zod
+	}
+}

@@ -342,7 +342,7 @@ func writeStaticValidationContract(t *testing.T, pkg *types.Package, cases []val
 		if obj == nil {
 			t.Fatalf("missing static fixture type %q", tc.Type)
 		}
-		procs = append(procs, codegen.ProcEntry{Path: tc.Type, ProcType: "query", Input: m.Tree(obj.Type()), OutputTS: "string"})
+		procs = append(procs, codegen.ProcEntry{Path: tc.Type, ProcType: "query", Input: m.Tree(obj.Type()), Output: typemap.Prim{Name: "string"}, OutputTS: "string"})
 	}
 	for i := range procs {
 		procs[i].Input = m.Resolve(procs[i].Input)
@@ -406,7 +406,7 @@ func generateTypeGraphContract(t *testing.T, mini, static bool, names []string, 
 		var procs []codegen.ProcEntry
 		for _, name := range names {
 			typ := pkg.Scope().Lookup(name).Type()
-			procs = append(procs, codegen.ProcEntry{Path: name, ProcType: "query", Input: mapper.Tree(typ), OutputTS: "string"})
+			procs = append(procs, codegen.ProcEntry{Path: name, ProcType: "query", Input: mapper.Tree(typ), Output: typemap.Prim{Name: "string"}, OutputTS: "string"})
 		}
 		for i := range procs {
 			procs[i].Input = mapper.Resolve(procs[i].Input)

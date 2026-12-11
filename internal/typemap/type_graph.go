@@ -86,7 +86,7 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	}
 	if d.Underlying != nil {
 		f := ResolveField(*d.Underlying, display)
-		if f.Tree != nil {
+		if display != nil && f.Tree != nil {
 			f.Type = PrintZod(f.Tree)
 		}
 		d.Underlying = &f
@@ -111,7 +111,7 @@ func ResolveField(f Field, display map[string]string) Field {
 	f.UnsupportedZod = cloneValidationRules(f.UnsupportedZod)
 	f.InvalidZod = cloneValidationRules(f.InvalidZod)
 	f.EnumValues = slices.Clone(f.EnumValues)
-	if f.Tree != nil {
+	if display != nil && f.Tree != nil {
 		f.Tree = ResolveType(f.Tree, display)
 		f.Type = Print(f.Tree)
 		f.ZodType = PrintZod(f.Tree)
@@ -136,7 +136,7 @@ func resolveElement(e *ElementType, display map[string]string) *ElementType {
 		resolved.ArrayLen = &length
 	}
 	resolved.EnumValues = slices.Clone(e.EnumValues)
-	if e.Tree != nil {
+	if display != nil && e.Tree != nil {
 		resolved.Tree = ResolveType(e.Tree, display)
 		resolved.Type = PrintZod(resolved.Tree)
 	}

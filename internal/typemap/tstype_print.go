@@ -32,10 +32,7 @@ func (p Printer) Print(t Type) string {
 			// The declaration itself, with the arguments it is written with.
 			p.Zod = false
 		}
-		name := t.Name
-		if name == "" {
-			name = t.ID
-		}
+		name := t.DisplayName()
 		if p.Name != nil {
 			name = p.Name(t)
 		}
@@ -93,3 +90,24 @@ func (p Printer) list(types []Type, separator string) string {
 func Print(t Type) string { return Printer{}.Print(t) }
 
 func PrintZod(t Type) string { return Printer{Zod: true}.Print(Validated(t)) }
+
+// Alias writes a record as a direct object type at a declaration boundary.
+// TypeScript rejects a recursive alias that instantiates Record with itself.
+func (p Printer) Alias(t Type) string {
+	r, ok := t.(Record)
+	if !ok {
+		return p.Print(t)
+	}
+	key, value := p.Print(r.Key), p.Print(r.Value)
+	if k, ok := r.Key.(Prim); ok && !r.Partial && (k.Name == "string" || k.Name == "number") {
+		return "{ [key: " + key + "]: " + value + " }"
+	}
+	optional := ""
+	if r.Partial {
+		optional = "?"
+	}
+	return "{ [key in " + key + "]" + optional + ": " + value + " }"
+}
+
+// Property prints one member of a declaration.
+func (p Printer) Property(f Field) string { return propertyDeclaration(f, p.Print(f.Tree)) }

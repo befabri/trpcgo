@@ -381,7 +381,7 @@ func TestZodMiniOutput(t *testing.T) {
 
 func TestZodDiveArrayStructElement(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "orders.create", ProcType: "mutation", InputTS: "CreateOrderInput", OutputTS: "Order"},
+		{Path: "orders.create", ProcType: "mutation", Input: typemap.Ref{ID: "CreateOrderInput"}, InputTS: "CreateOrderInput", Output: typemap.Ref{ID: "Order"}, OutputTS: "Order"},
 	}
 	defs := []typemap.TypeDef{
 		{
@@ -389,8 +389,8 @@ func TestZodDiveArrayStructElement(t *testing.T) {
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
 				{
-					Name:   "items",
-					Type:   "ItemInput[]",
+					Name: "items",
+					Tree: typemap.Array{Elem: typemap.Ref{ID: "ItemInput"}}, Type: "ItemInput[]",
 					GoKind: "slice",
 					Validate: []typemap.ValidateRule{
 						{Tag: "required"},
@@ -405,7 +405,7 @@ func TestZodDiveArrayStructElement(t *testing.T) {
 			Name: "ItemInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "sku", Type: "string", GoKind: "string"},
+				{Name: "sku", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"},
 			},
 		},
 	}
@@ -432,7 +432,7 @@ func TestZodDiveArrayStructElement(t *testing.T) {
 
 func TestZodDiveArrayNoElementRules(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "items.create", ProcType: "mutation", InputTS: "Input", OutputTS: "Output"},
+		{Path: "items.create", ProcType: "mutation", Input: typemap.Ref{ID: "Input"}, InputTS: "Input", Output: typemap.Ref{ID: "Output"}, OutputTS: "Output"},
 	}
 	defs := []typemap.TypeDef{
 		{
@@ -440,8 +440,8 @@ func TestZodDiveArrayNoElementRules(t *testing.T) {
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
 				{
-					Name:            "ids",
-					Type:            "string[]",
+					Name: "ids",
+					Tree: typemap.Array{Elem: typemap.Prim{Name: "string"}}, Type: "string[]",
 					GoKind:          "slice",
 					Validate:        []typemap.ValidateRule{{Tag: "required"}},
 					ElementValidate: nil,
@@ -465,14 +465,14 @@ func TestZodDiveArrayNoElementRules(t *testing.T) {
 func TestZodIntegerUnion(t *testing.T) {
 	// Constants of a numeric type leave its schema open to every number.
 	procs := []codegen.ProcEntry{
-		{Path: "task.create", ProcType: "mutation", InputTS: "TaskInput", OutputTS: "void"},
+		{Path: "task.create", ProcType: "mutation", Input: typemap.Ref{ID: "TaskInput"}, InputTS: "TaskInput", Output: typemap.Prim{Name: "void"}, OutputTS: "void"},
 	}
 	defs := []typemap.TypeDef{
 		{
 			Name: "TaskInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "priority", Type: "Priority", GoKind: ""},
+				{Name: "priority", Tree: typemap.Ref{ID: "Priority"}, Type: "Priority", GoKind: ""},
 			},
 		},
 		{
@@ -500,14 +500,14 @@ func TestZodIntegerUnion(t *testing.T) {
 
 func TestZodStringConstantsKeepInputsOpen(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "user.create", ProcType: "mutation", InputTS: "UserInput", OutputTS: "void"},
+		{Path: "user.create", ProcType: "mutation", Input: typemap.Ref{ID: "UserInput"}, InputTS: "UserInput", Output: typemap.Prim{Name: "void"}, OutputTS: "void"},
 	}
 	defs := []typemap.TypeDef{
 		{
 			Name: "UserInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "status", Type: "Status", GoKind: ""},
+				{Name: "status", Tree: typemap.Ref{ID: "Status"}, Type: "Status", GoKind: ""},
 			},
 		},
 		{
@@ -531,15 +531,15 @@ func TestZodStringConstantsKeepInputsOpen(t *testing.T) {
 
 func TestZodCyclicLazy(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "tree.create", ProcType: "mutation", InputTS: "TreeNode", OutputTS: "void"},
+		{Path: "tree.create", ProcType: "mutation", Input: typemap.Ref{ID: "TreeNode"}, InputTS: "TreeNode", Output: typemap.Prim{Name: "void"}, OutputTS: "void"},
 	}
 	defs := []typemap.TypeDef{
 		{
 			Name: "TreeNode",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "label", Type: "string", GoKind: "string"},
-				{Name: "children", Type: "TreeNode[]", GoKind: "slice"},
+				{Name: "label", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"},
+				{Name: "children", Tree: typemap.Array{Elem: typemap.Ref{ID: "TreeNode"}}, Type: "TreeNode[]", GoKind: "slice"},
 			},
 		},
 	}
@@ -564,14 +564,14 @@ func TestZodCyclicLazy(t *testing.T) {
 
 func TestZodNonCyclicUnchanged(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "user.create", ProcType: "mutation", InputTS: "UserInput", OutputTS: "void"},
+		{Path: "user.create", ProcType: "mutation", Input: typemap.Ref{ID: "UserInput"}, InputTS: "UserInput", Output: typemap.Prim{Name: "void"}, OutputTS: "void"},
 	}
 	defs := []typemap.TypeDef{
 		{
 			Name: "UserInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "name", Type: "string", GoKind: "string"},
+				{Name: "name", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"},
 			},
 		},
 	}
@@ -592,21 +592,21 @@ func TestZodNonCyclicUnchanged(t *testing.T) {
 
 func TestZodMutualCycle(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "item.create", ProcType: "mutation", InputTS: "NodeA", OutputTS: "void"},
+		{Path: "item.create", ProcType: "mutation", Input: typemap.Ref{ID: "NodeA"}, InputTS: "NodeA", Output: typemap.Prim{Name: "void"}, OutputTS: "void"},
 	}
 	defs := []typemap.TypeDef{
 		{
 			Name: "NodeA",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "b", Type: "NodeB", GoKind: ""},
+				{Name: "b", Tree: typemap.Ref{ID: "NodeB"}, Type: "NodeB", GoKind: ""},
 			},
 		},
 		{
 			Name: "NodeB",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "a", Type: "NodeA", GoKind: ""},
+				{Name: "a", Tree: typemap.Ref{ID: "NodeA"}, Type: "NodeA", GoKind: ""},
 			},
 		},
 	}
@@ -752,7 +752,7 @@ func TestAppRouterHelperTypes(t *testing.T) {
 
 func TestWriteAppRouterSubscriptionOnly(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "events.onMessage", ProcType: "subscription", InputTS: "void", OutputTS: "Message"},
+		{Path: "events.onMessage", ProcType: "subscription", Input: typemap.Prim{Name: "void"}, InputTS: "void", Output: typemap.Ref{ID: "Message"}, OutputTS: "Message"},
 	}
 	var buf bytes.Buffer
 	if err := codegen.WriteAppRouter(&buf, procs, nil); err != nil {
@@ -807,7 +807,7 @@ func TestWriteAppRouterNoProcs(t *testing.T) {
 
 func TestWriteAppRouterOnlyEmitsUsedProcTypes(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "user.get", ProcType: "query", InputTS: "string", OutputTS: "User"},
+		{Path: "user.get", ProcType: "query", Input: typemap.Prim{Name: "string"}, InputTS: "string", Output: typemap.Ref{ID: "User"}, OutputTS: "User"},
 	}
 	var buf bytes.Buffer
 	if err := codegen.WriteAppRouter(&buf, procs, nil); err != nil {
@@ -834,17 +834,17 @@ func TestWriteAppRouterOnlyEmitsUsedProcTypes(t *testing.T) {
 
 func TestPropertyQuotingInInterface(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "item.get", ProcType: "query", InputTS: "void", OutputTS: "Item"},
+		{Path: "item.get", ProcType: "query", Input: typemap.Prim{Name: "void"}, InputTS: "void", Output: typemap.Ref{ID: "Item"}, OutputTS: "Item"},
 	}
 	defs := []typemap.TypeDef{
 		{
 			Name: "Item",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "normal_name", Type: "string", GoKind: "string"},
-				{Name: "hyphen-name", Type: "string", GoKind: "string"},
-				{Name: "123start", Type: "number", GoKind: "int"},
-				{Name: "has space", Type: "string", GoKind: "string"},
+				{Name: "normal_name", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"},
+				{Name: "hyphen-name", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"},
+				{Name: "123start", Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "int"},
+				{Name: "has space", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"},
 			},
 		},
 	}
@@ -874,7 +874,7 @@ func TestPropertyQuotingInInterface(t *testing.T) {
 
 func TestPropertyQuotingInTreeNodes(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "my-ns.get", ProcType: "query", InputTS: "void", OutputTS: "string"},
+		{Path: "my-ns.get", ProcType: "query", Input: typemap.Prim{Name: "void"}, InputTS: "void", Output: typemap.Prim{Name: "string"}, OutputTS: "string"},
 	}
 
 	var buf bytes.Buffer
@@ -890,8 +890,8 @@ func TestPropertyQuotingInTreeNodes(t *testing.T) {
 
 func TestLeafAndNamespaceCollision(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "user", ProcType: "mutation", InputTS: "string", OutputTS: "string"},
-		{Path: "user.get", ProcType: "query", InputTS: "void", OutputTS: "User"},
+		{Path: "user", ProcType: "mutation", Input: typemap.Prim{Name: "string"}, InputTS: "string", Output: typemap.Prim{Name: "string"}, OutputTS: "string"},
+		{Path: "user.get", ProcType: "query", Input: typemap.Prim{Name: "void"}, InputTS: "void", Output: typemap.Ref{ID: "User"}, OutputTS: "User"},
 	}
 
 	var buf bytes.Buffer
@@ -911,18 +911,18 @@ func TestLeafAndNamespaceCollision(t *testing.T) {
 
 func TestZodUnsupportedComment(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "create", ProcType: "mutation", InputTS: "RangeInput", OutputTS: "string"},
+		{Path: "create", ProcType: "mutation", Input: typemap.Ref{ID: "RangeInput"}, InputTS: "RangeInput", Output: typemap.Prim{Name: "string"}, OutputTS: "string"},
 	}
 	defs := []typemap.TypeDef{
 		{
 			Name: "RangeInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "minVal", Type: "number", GoKind: "float64",
+				{Name: "minVal", Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "float64",
 					Validate: []typemap.ValidateRule{{Tag: "required"}, {Tag: "gte", Param: "0"}}},
-				{Name: "maxVal", Type: "number", GoKind: "float64",
+				{Name: "maxVal", Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "float64",
 					Validate: []typemap.ValidateRule{{Tag: "required"}, {Tag: "gte", Param: "0"}}},
-				{Name: "label", Type: "string", GoKind: "string",
+				{Name: "label", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string",
 					Validate:       []typemap.ValidateRule{{Tag: "required"}, {Tag: "custom_check"}},
 					UnsupportedZod: []typemap.ValidateRule{{Tag: "custom_check"}}},
 			},
@@ -961,7 +961,7 @@ func TestZodUnsupportedComment(t *testing.T) {
 
 func TestZodInvalidParamComment(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "create", ProcType: "mutation", InputTS: "Input", OutputTS: "string"},
+		{Path: "create", ProcType: "mutation", Input: typemap.Ref{ID: "Input"}, InputTS: "Input", Output: typemap.Prim{Name: "string"}, OutputTS: "string"},
 	}
 	defs := []typemap.TypeDef{
 		{
@@ -969,8 +969,8 @@ func TestZodInvalidParamComment(t *testing.T) {
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
 				{
-					Name:       "count",
-					Type:       "number",
+					Name: "count",
+					Tree: typemap.Prim{Name: "number"}, Type: "number",
 					GoKind:     "int",
 					Validate:   []typemap.ValidateRule{{Tag: "min", Param: "1); evil() */ alert(1)"}},
 					InvalidZod: []typemap.ValidateRule{{Tag: "min", Param: "1); evil() */ alert(1)"}},
@@ -999,16 +999,16 @@ func TestZodInvalidParamComment(t *testing.T) {
 
 func TestZodOmitField(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "update", ProcType: "mutation", InputTS: "UpdateInput", OutputTS: "string"},
+		{Path: "update", ProcType: "mutation", Input: typemap.Ref{ID: "UpdateInput"}, InputTS: "UpdateInput", Output: typemap.Prim{Name: "string"}, OutputTS: "string"},
 	}
 	defs := []typemap.TypeDef{
 		{
 			Name: "UpdateInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "id", Type: "string", GoKind: "string", ZodOmit: true},
-				{Name: "name", Type: "string", GoKind: "string"},
-				{Name: "active", Type: "boolean", GoKind: "bool"},
+				{Name: "id", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string", ZodOmit: true},
+				{Name: "name", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"},
+				{Name: "active", Tree: typemap.Prim{Name: "boolean"}, Type: "boolean", GoKind: "bool"},
 			},
 		},
 	}
@@ -1034,16 +1034,16 @@ func TestZodOmitField(t *testing.T) {
 
 func TestZodOmitSkipsRefinement(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "update", ProcType: "mutation", InputTS: "RangeInput", OutputTS: "string"},
+		{Path: "update", ProcType: "mutation", Input: typemap.Ref{ID: "RangeInput"}, InputTS: "RangeInput", Output: typemap.Prim{Name: "string"}, OutputTS: "string"},
 	}
 	defs := []typemap.TypeDef{
 		{
 			Name: "RangeInput",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "id", Type: "string", GoKind: "string", ZodOmit: true},
-				{Name: "min_val", Type: "number", GoKind: "int32"},
-				{Name: "max_val", Type: "number", GoKind: "int32"},
+				{Name: "id", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string", ZodOmit: true},
+				{Name: "min_val", Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "int32"},
+				{Name: "max_val", Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "int32"},
 			},
 			Refinements: []typemap.Refinement{
 				{Field: "max_val", Op: ">=", OtherField: "min_val", Tag: "gtefield"},
@@ -1124,10 +1124,10 @@ func TestZodOmitE2E(t *testing.T) {
 
 func TestWritersRejectDuplicateTypeNames(t *testing.T) {
 	defs := []typemap.TypeDef{
-		{ID: "a/models.User", Name: "User", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "name", Type: "string", GoKind: "string"}}},
-		{ID: "b/models.User", Name: "User", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "email", Type: "string", GoKind: "string"}}},
+		{ID: "a/models.User", Name: "User", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "name", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"}}},
+		{ID: "b/models.User", Name: "User", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "email", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"}}},
 	}
-	procs := []codegen.ProcEntry{{Path: "get", ProcType: "query", InputTS: "User", OutputTS: "string"}}
+	procs := []codegen.ProcEntry{{Path: "get", ProcType: "query", Input: typemap.Ref{ID: "User"}, InputTS: "User", Output: typemap.Prim{Name: "string"}, OutputTS: "string"}}
 	if err := codegen.WriteAppRouter(io.Discard, procs, defs); err == nil {
 		t.Fatal("WriteAppRouter accepted two definitions named User")
 	}
@@ -1140,9 +1140,9 @@ func TestWritersRejectDuplicateTypeNames(t *testing.T) {
 // mapped-type key stays assignable to string | number.
 func TestWriteAppRouterGenericTypeParameterBounds(t *testing.T) {
 	defs := []typemap.TypeDef{
-		{Name: "Dict", Kind: typemap.TypeDefAlias, TypeParams: []string{"K", "V"}, TypeParamBounds: []string{"string", ""}, AliasOf: "Record<K, V>"},
-		{Name: "Box", Kind: typemap.TypeDefInterface, TypeParams: []string{"K", "T"}, TypeParamBounds: []string{"string | number", ""}, Fields: []typemap.Field{{Name: "byKey", Type: "Record<K, T>"}}},
-		{Name: "Bag", Kind: typemap.TypeDefAlias, TypeParams: []string{"T"}, AliasOf: "T[]"},
+		{Name: "Dict", Kind: typemap.TypeDefAlias, TypeParams: []string{"K", "V"}, Bounds: []typemap.Type{typemap.Prim{Name: "string"}, nil}, TypeParamBounds: []string{"string", ""}, Alias: typemap.Record{Key: typemap.Param{Name: "K"}, Value: typemap.Param{Name: "V"}}, AliasOf: "Record<K, V>"},
+		{Name: "Box", Kind: typemap.TypeDefInterface, TypeParams: []string{"K", "T"}, Bounds: []typemap.Type{typemap.Union{Members: []typemap.Type{typemap.Prim{Name: "string"}, typemap.Prim{Name: "number"}}}, nil}, TypeParamBounds: []string{"string | number", ""}, Fields: []typemap.Field{{Name: "byKey", Tree: typemap.Record{Key: typemap.Param{Name: "K"}, Value: typemap.Param{Name: "T"}}, Type: "Record<K, T>"}}},
+		{Name: "Bag", Kind: typemap.TypeDefAlias, TypeParams: []string{"T"}, Alias: typemap.Array{Elem: typemap.Param{Name: "T"}}, AliasOf: "T[]"},
 	}
 	var buf bytes.Buffer
 	if err := codegen.WriteAppRouter(&buf, nil, defs); err != nil {
@@ -1208,7 +1208,7 @@ func TestJSDocKeepsCommentsInert(t *testing.T) {
 	defs := []typemap.TypeDef{
 		{Name: "Kind", Kind: typemap.TypeDefUnion, Comment: injected, UnionMembers: []string{`"a"`}},
 		{Name: "Item", Kind: typemap.TypeDefInterface, Comment: "Item.\n" + injected, Fields: []typemap.Field{
-			{Name: "kind", Type: "Kind", Comment: injected},
+			{Name: "kind", Tree: typemap.Ref{ID: "Kind"}, Type: "Kind", Comment: injected},
 		}},
 	}
 	var types, enums bytes.Buffer
@@ -1323,7 +1323,7 @@ func TestGeneratedDeclarationsAreReserved(t *testing.T) {
 		t.Fatal(err)
 	}
 	gen := codegen.Prepare(result, result.TypeMetas, nil)
-	procs := append(slices.Clone(gen.Procs), codegen.ProcEntry{Path: "events", ProcType: "subscription", InputTS: "void", OutputTS: "string"})
+	procs := append(slices.Clone(gen.Procs), codegen.ProcEntry{Path: "events", ProcType: "subscription", Input: typemap.Prim{Name: "void"}, InputTS: "void", Output: typemap.Prim{Name: "string"}, OutputTS: "string"})
 	var router, schemas bytes.Buffer
 	if err := codegen.WriteAppRouter(&router, procs, gen.Defs); err != nil {
 		t.Fatal(err)
@@ -1435,24 +1435,24 @@ for (const invalid of [{ ...record, id: "" }, { ...record, errors: [{ message: "
 // and property names that merely spell a parameter do not count as a use.
 func TestTypeParametersMarkUnusedParameters(t *testing.T) {
 	defs := []typemap.TypeDef{
-		{Name: "Kind", Kind: typemap.TypeDefUnion, TypeParams: []string{"P"}, UnionMembers: []string{`"queued"`, `"P"`}, Underlying: &typemap.Field{Type: "string"}},
-		{Name: "ID", Kind: typemap.TypeDefAlias, TypeParams: []string{"T"}, AliasOf: "string"},
-		{Name: "List", Kind: typemap.TypeDefAlias, TypeParams: []string{"T"}, AliasOf: "T[]"},
+		{Name: "Kind", Kind: typemap.TypeDefUnion, TypeParams: []string{"P"}, UnionMembers: []string{`"queued"`, `"P"`}, Underlying: &typemap.Field{Tree: typemap.Prim{Name: "string"}, Type: "string"}},
+		{Name: "ID", Kind: typemap.TypeDefAlias, TypeParams: []string{"T"}, Alias: typemap.Prim{Name: "string"}, AliasOf: "string"},
+		{Name: "List", Kind: typemap.TypeDefAlias, TypeParams: []string{"T"}, Alias: typemap.Array{Elem: typemap.Param{Name: "T"}}, AliasOf: "T[]"},
 		{Name: "Box", Kind: typemap.TypeDefInterface, TypeParams: []string{"T", "U"}, Fields: []typemap.Field{
-			{Name: "value", Type: "U", Comment: "T is not stored."},
-			{Name: "label", Type: `"T"`},
+			{Name: "value", Tree: typemap.Param{Name: "U"}, Type: "U", Comment: "T is not stored."},
+			{Name: "label", Tree: typemap.Lit{Value: `"T"`}, Type: `"T"`},
 		}},
-		{Name: "Keyed", Kind: typemap.TypeDefAlias, TypeParams: []string{"K", "V"}, TypeParamBounds: []string{"string", "K"}, AliasOf: "string"},
-		{Name: "Taken", Kind: typemap.TypeDefAlias, TypeParams: []string{"T", "_T"}, AliasOf: "number"},
+		{Name: "Keyed", Kind: typemap.TypeDefAlias, TypeParams: []string{"K", "V"}, Bounds: []typemap.Type{typemap.Prim{Name: "string"}, typemap.Param{Name: "K"}}, TypeParamBounds: []string{"string", "K"}, Alias: typemap.Prim{Name: "string"}, AliasOf: "string"},
+		{Name: "Taken", Kind: typemap.TypeDefAlias, TypeParams: []string{"T", "_T"}, Alias: typemap.Prim{Name: "number"}, AliasOf: "number"},
 		// A property named as a parameter does not use it.
 		{Name: "Envelope", Kind: typemap.TypeDefInterface, TypeParams: []string{"P", "Q"}, Fields: []typemap.Field{
-			{Name: "P", Type: "string"},
-			{Name: "payload", Type: "Q"},
+			{Name: "P", Tree: typemap.Prim{Name: "string"}, Type: "string"},
+			{Name: "payload", Tree: typemap.Param{Name: "Q"}, Type: "Q"},
 		}},
 		// Nor does one of an object nested in a field's type.
 		{Name: "Inline", Kind: typemap.TypeDefInterface, TypeParams: []string{"T", "U"}, Fields: []typemap.Field{
-			{Name: "inner", Type: "{ T: string; U?: U }"},
-			{Name: "list", Type: "{ T: number }[]"},
+			{Name: "inner", Tree: typemap.Object{Fields: []typemap.Field{{Name: "T", Tree: typemap.Prim{Name: "string"}}, {Name: "U", Optional: true, Tree: typemap.Param{Name: "U"}}}}, Type: "{ T: string; U?: U }"},
+			{Name: "list", Tree: typemap.Array{Elem: typemap.Object{Fields: []typemap.Field{{Name: "T", Tree: typemap.Prim{Name: "number"}}}}}, Type: "{ T: number }[]"},
 		}},
 	}
 	var buf bytes.Buffer

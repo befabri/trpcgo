@@ -139,7 +139,7 @@ func TestZodDecodedNamedEnumContract(t *testing.T) {
 			pkg.Path() + ".NarrowChoice": {ConstValues: []string{"0.1", "1.0000001192092896"}},
 		})
 		input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("DecodedEnumInput").Type())))
-		procs := []codegen.ProcEntry{{Path: "input", ProcType: "query", InputTS: input, OutputTS: "string"}}
+		procs := []codegen.ProcEntry{{Path: "input", ProcType: "query", Input: typemap.Ref{ID: input}, InputTS: input, Output: typemap.Prim{Name: "string"}, OutputTS: "string"}}
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
 		writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{})
@@ -179,7 +179,7 @@ func TestZodOneofNarrowsNamedScalars(t *testing.T) {
 			pkg.Path() + ".OneofLevel": {ConstValues: []string{"1", "2"}},
 		})
 		input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("OneofNamedInput").Type())))
-		procs := []codegen.ProcEntry{{Path: "input", ProcType: "query", InputTS: input, OutputTS: "string"}}
+		procs := []codegen.ProcEntry{{Path: "input", ProcType: "query", Input: typemap.Ref{ID: input}, InputTS: input, Output: typemap.Prim{Name: "string"}, OutputTS: "string"}}
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
 		writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{})
@@ -585,7 +585,7 @@ func TestZodEnumReferencesAndSparseKeysContract(t *testing.T) {
 			pkg.Path() + ".Ratio":    {ConstValues: []string{"0.125", "1"}},
 		})
 		input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("EnumInput").Type())))
-		procs := []codegen.ProcEntry{{Path: "enum", ProcType: "query", InputTS: input, OutputTS: "string"}}
+		procs := []codegen.ProcEntry{{Path: "enum", ProcType: "query", Input: typemap.Ref{ID: input}, InputTS: input, Output: typemap.Prim{Name: "string"}, OutputTS: "string"}}
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
 		writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{})
@@ -627,7 +627,7 @@ func TestZodNamedConstantWireKinds(t *testing.T) {
 			pkg.Path() + ".Level": {ConstValues: []string{"1", "2"}},
 		})
 		input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("FlagInput").Type())))
-		procs := []codegen.ProcEntry{{Path: "flag", ProcType: "query", InputTS: input, OutputTS: "string"}}
+		procs := []codegen.ProcEntry{{Path: "flag", ProcType: "query", Input: typemap.Ref{ID: input}, InputTS: input, Output: typemap.Prim{Name: "string"}, OutputTS: "string"}}
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
 		writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{})
@@ -654,7 +654,7 @@ func TestZodGenericProcedureInputIdentity(t *testing.T) {
 		var procs []codegen.ProcEntry
 		for _, name := range []string{"NarrowInput", "WideInput"} {
 			typ := pkg.Scope().Lookup(name).Type()
-			procs = append(procs, codegen.ProcEntry{Path: name, ProcType: "query", Input: mapper.Tree(typ), OutputTS: "string"})
+			procs = append(procs, codegen.ProcEntry{Path: name, ProcType: "query", Input: mapper.Tree(typ), Output: typemap.Prim{Name: "string"}, OutputTS: "string"})
 		}
 		for i := range procs {
 			procs[i].Input = mapper.Resolve(procs[i].Input)
@@ -768,7 +768,7 @@ func TestZodValidationDiagnosticsAgreeAcrossMappers(t *testing.T) {
 		mapper := typemap.NewMapper(nil)
 		input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("DiagnosticInput").Type())))
 		var static bytes.Buffer
-		if err := codegen.WriteZodSchemas(&static, []codegen.ProcEntry{{InputTS: input}}, mapper.Defs(), zodStyle(mini), codegen.ZodOptions{}); err != nil {
+		if err := codegen.WriteZodSchemas(&static, []codegen.ProcEntry{{Input: typemap.Ref{ID: input}, InputTS: input}}, mapper.Defs(), zodStyle(mini), codegen.ZodOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))

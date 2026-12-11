@@ -237,7 +237,7 @@ func TestZodKeepsSafeUntranslatedKinds(t *testing.T) {
 			}
 			field := reflectMappedField(reflect.StructField{Name: "Value", Type: reflect.TypeOf(tc.value), Tag: reflect.StructTag("validate:" + strconv.Quote(tc.tag))}, newReflectDefs(program), "value", false, typemap.TSTypeTag{}, false)
 			var out bytes.Buffer
-			err = codegen.WriteZodSchemas(&out, []codegen.ProcEntry{{InputTS: "Input"}}, []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{field}}}, typemap.ZodStandard, codegen.ZodOptions{Validation: program})
+			err = codegen.WriteZodSchemas(&out, []codegen.ProcEntry{{Input: typemap.Ref{ID: "Input"}, InputTS: "Input"}}, []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{field}}}, typemap.ZodStandard, codegen.ZodOptions{Validation: program})
 			if strict {
 				if err == nil || !strings.Contains(err.Error(), "cannot validate Go kind") || out.Len() != 0 {
 					t.Errorf("strict %s on %T: error=%v, output length=%d", tc.tag, tc.value, err, out.Len())
@@ -250,7 +250,7 @@ func TestZodKeepsSafeUntranslatedKinds(t *testing.T) {
 	for _, value := range []any{1, "1", json.Number("1")} {
 		field := reflectMappedField(reflect.StructField{Name: "Value", Type: reflect.TypeOf(value), Tag: `validate:"oneof=1 2"`}, newReflectDefs(nil), "value", false, typemap.TSTypeTag{}, false)
 		var out bytes.Buffer
-		if err := codegen.WriteZodSchemas(&out, []codegen.ProcEntry{{InputTS: "Input"}}, []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{field}}}, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
+		if err := codegen.WriteZodSchemas(&out, []codegen.ProcEntry{{Input: typemap.Ref{ID: "Input"}, InputTS: "Input"}}, []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{field}}}, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
 			t.Errorf("valid oneof on %T: %v", value, err)
 		}
 	}
@@ -304,7 +304,7 @@ func testValidatorKindGeneration(t *testing.T, rt reflect.Type, st types.Type, t
 		for _, defs := range [][]typemap.TypeDef{reflected, m.Defs()} {
 			for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
 				var out bytes.Buffer
-				err := codegen.WriteZodSchemas(&out, []codegen.ProcEntry{{InputTS: "Input"}}, defs, style, codegen.ZodOptions{Validation: program})
+				err := codegen.WriteZodSchemas(&out, []codegen.ProcEntry{{Input: typemap.Ref{ID: "Input"}, InputTS: "Input"}}, defs, style, codegen.ZodOptions{Validation: program})
 				if err == nil || !strings.Contains(err.Error(), want) {
 					t.Fatalf("strict=%v style=%v: error=%v, want %q", strict, style, err, want)
 				}

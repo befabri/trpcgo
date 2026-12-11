@@ -13,7 +13,7 @@ import (
 
 func TestArrayOmissionPreservesWireChecksAndWidensLiterals(t *testing.T) {
 	length := int64(2)
-	field := typemap.Field{Type: "number[]", GoKind: "array", ArrayLen: &length, Element: &typemap.ElementType{Type: "number", GoKind: "int"}, Validate: []typemap.ValidateRule{{Tag: "omitempty"}}}
+	field := typemap.Field{Tree: typemap.Array{Elem: typemap.Prim{Name: "number"}}, Type: "number[]", GoKind: "array", ArrayLen: &length, Element: &typemap.ElementType{Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "int"}, Validate: []typemap.ValidateRule{{Tag: "omitempty"}}}
 	for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
 		t.Run(fmt.Sprint(style), func(t *testing.T) {
 			var out bytes.Buffer

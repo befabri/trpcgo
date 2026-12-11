@@ -135,7 +135,6 @@ type Mapper struct {
 	metas           map[string]TypeMeta // AST metadata keyed by TypeID
 	resolved        map[string]string   // cached: TypeID → display name
 	specializations map[string]TypeDef  // Fully qualified instantiated type → concrete schema definition.
-	expansions      []Ref
 
 	// Types being converted or described within the current definition.
 	// Recursion through an anonymous struct re-enters them without passing a
@@ -254,15 +253,6 @@ func (m *Mapper) Defs() []TypeDef {
 			d.Name = name
 		}
 		d = ResolveTypeDef(d, display)
-		for _, raw := range m.expansions {
-			if raw.ID == d.ID {
-				if d.Expansions == nil {
-					d.Expansions = map[string]string{}
-				}
-				ref := m.Resolve(raw).(Ref)
-				d.Expansions[Print(ref)] = Print(ref.Zod)
-			}
-		}
 		for _, instance := range m.specializations {
 			if strings.HasPrefix(instance.ID, d.ID+"[") {
 				d.Specializations = append(d.Specializations, ResolveTypeDef(instance, display))
@@ -392,8 +382,8 @@ func (m *Mapper) aliasTree(t *types.Alias) Type {
 			args = append(args, m.Tree(arg))
 		}
 		ref := m.ref(id, name, args...)
+		ref.Alias = true
 		ref.Zod = m.Tree(t.Rhs())
-		m.expansions = append(m.expansions, ref)
 		return ref
 	}
 	m.registerAlias(id, name, t.Rhs(), meta, obj)

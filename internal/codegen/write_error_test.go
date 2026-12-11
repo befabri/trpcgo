@@ -59,10 +59,10 @@ func requireEveryWriteErrorPropagates(t *testing.T, write func(io.Writer) error)
 
 func TestWriteAppRouterPropagatesEveryWriteError(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "user", ProcType: "query", InputTS: "void", OutputTS: "User"},
-		{Path: "user.get", ProcType: "query", InputTS: "GetUserInput", OutputTS: "User"},
-		{Path: "user.create", ProcType: "mutation", InputTS: "CreateUserInput", OutputTS: "User"},
-		{Path: "user.events", ProcType: "subscription", InputTS: "void", OutputTS: "User"},
+		{Path: "user", ProcType: "query", Input: typemap.Prim{Name: "void"}, InputTS: "void", Output: typemap.Ref{ID: "User"}, OutputTS: "User"},
+		{Path: "user.get", ProcType: "query", Input: typemap.Ref{ID: "GetUserInput"}, InputTS: "GetUserInput", Output: typemap.Ref{ID: "User"}, OutputTS: "User"},
+		{Path: "user.create", ProcType: "mutation", Input: typemap.Ref{ID: "CreateUserInput"}, InputTS: "CreateUserInput", Output: typemap.Ref{ID: "User"}, OutputTS: "User"},
+		{Path: "user.events", ProcType: "subscription", Input: typemap.Prim{Name: "void"}, InputTS: "void", Output: typemap.Ref{ID: "User"}, OutputTS: "User"},
 	}
 	defs := []typemap.TypeDef{
 		{
@@ -70,11 +70,11 @@ func TestWriteAppRouterPropagatesEveryWriteError(t *testing.T) {
 			Kind:    typemap.TypeDefInterface,
 			Comment: "A user.\nIncludes profile data.",
 			Fields: []typemap.Field{
-				{Name: "id", Type: "string", Readonly: true, Comment: "Stable ID.\nNever reused."},
+				{Name: "id", Tree: typemap.Prim{Name: "string"}, Type: "string", Readonly: true, Comment: "Stable ID.\nNever reused."},
 			},
 		},
 		{Name: "Role", Kind: typemap.TypeDefUnion, UnionMembers: []string{`"admin"`, `"user"`}},
-		{Name: "UserID", Kind: typemap.TypeDefAlias, AliasOf: "string"},
+		{Name: "UserID", Kind: typemap.TypeDefAlias, Alias: typemap.Prim{Name: "string"}, AliasOf: "string"},
 	}
 
 	requireEveryWriteErrorPropagates(t, func(w io.Writer) error {
@@ -84,28 +84,28 @@ func TestWriteAppRouterPropagatesEveryWriteError(t *testing.T) {
 
 func TestWriteZodSchemasPropagatesEveryWriteError(t *testing.T) {
 	procs := []codegen.ProcEntry{
-		{Path: "base", InputTS: "Base"},
-		{Path: "profile", InputTS: "Profile"},
-		{Path: "node", InputTS: "Node"},
-		{Path: "status", InputTS: "Status"},
-		{Path: "level", InputTS: "Level"},
-		{Path: "alias", InputTS: "Alias"},
+		{Path: "base", Input: typemap.Ref{ID: "Base"}, InputTS: "Base"},
+		{Path: "profile", Input: typemap.Ref{ID: "Profile"}, InputTS: "Profile"},
+		{Path: "node", Input: typemap.Ref{ID: "Node"}, InputTS: "Node"},
+		{Path: "status", Input: typemap.Ref{ID: "Status"}, InputTS: "Status"},
+		{Path: "level", Input: typemap.Ref{ID: "Level"}, InputTS: "Level"},
+		{Path: "alias", Input: typemap.Ref{ID: "Alias"}, InputTS: "Alias"},
 	}
 	defs := []typemap.TypeDef{
 		{
 			Name: "Base",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "id", Type: "string", GoKind: "string"},
+				{Name: "id", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string"},
 			},
 		},
 		{
-			Name:    "Profile",
-			Kind:    typemap.TypeDefInterface,
-			Extends: []string{"Base"},
+			Name:  "Profile",
+			Kind:  typemap.TypeDefInterface,
+			Bases: []typemap.Extend{{Base: typemap.Ref{ID: "Base"}}}, Extends: []string{"Base"},
 			Fields: []typemap.Field{
-				{Name: "start", Type: "number", GoKind: "int", Comment: "Start value."},
-				{Name: "end", Type: "number", GoKind: "int"},
+				{Name: "start", Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "int", Comment: "Start value."},
+				{Name: "end", Tree: typemap.Prim{Name: "number"}, Type: "number", GoKind: "int"},
 			},
 			Refinements: []typemap.Refinement{
 				{Field: "end", Op: ">", OtherField: "start"},
@@ -115,12 +115,12 @@ func TestWriteZodSchemasPropagatesEveryWriteError(t *testing.T) {
 			Name: "Node",
 			Kind: typemap.TypeDefInterface,
 			Fields: []typemap.Field{
-				{Name: "next", Type: "Node", Optional: true},
+				{Name: "next", Tree: typemap.Ref{ID: "Node"}, Type: "Node", Optional: true},
 			},
 		},
 		{Name: "Status", Kind: typemap.TypeDefUnion, UnionMembers: []string{`"active"`, `"disabled"`}},
 		{Name: "Level", Kind: typemap.TypeDefUnion, UnionMembers: []string{"1", "2"}},
-		{Name: "Alias", Kind: typemap.TypeDefAlias, AliasOf: "string"},
+		{Name: "Alias", Kind: typemap.TypeDefAlias, Alias: typemap.Prim{Name: "string"}, AliasOf: "string"},
 	}
 
 	styles := []struct {

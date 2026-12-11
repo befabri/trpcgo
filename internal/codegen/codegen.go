@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -175,7 +176,7 @@ func WriteAppRouter(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef) erro
 	}
 
 	tree := buildProcTree(procs, func(p ProcEntry) procLeaf {
-		return procLeaf{procType: p.ProcType, inputTS: p.InputTS, outputTS: p.OutputTS}
+		return procLeaf{procType: p.ProcType, inputTS: typemap.Print(p.Input), outputTS: typemap.Print(p.Output)}
 	})
 
 	ew.print("type AppRouterRecord = ")
@@ -274,14 +275,18 @@ func declarationBody(def typemap.TypeDef) string {
 	switch def.Kind {
 	case typemap.TypeDefInterface:
 		var b strings.Builder
-		if len(def.Extends) > 0 {
-			b.WriteString(" extends " + strings.Join(def.Extends, ", "))
+		if len(def.Bases) > 0 {
+			var bases []string
+			for _, base := range def.Bases {
+				bases = append(bases, typemap.Print(base))
+			}
+			b.WriteString(" extends " + strings.Join(bases, ", "))
 		}
 		b.WriteString(" {\n")
 		fields := newErrWriter(&b)
 		for _, f := range def.Fields {
 			writeJSDoc(fields, f.Comment, "  ")
-			fields.printf("  %s;\n", typemap.PropertyDeclaration(f))
+			fields.printf("  %s;\n", typemap.Printer{}.Property(f))
 		}
 		b.WriteString("}\n")
 		return b.String()
@@ -298,7 +303,7 @@ func declarationBody(def typemap.TypeDef) string {
 		members := append(append([]string(nil), def.UnionMembers...), open)
 		return " = " + strings.Join(members, " | ") + ";\n"
 	default:
-		return " = " + directRecordType(def.AliasOf) + ";\n"
+		return " = " + (typemap.Printer{}).Alias(def.Alias) + ";\n"
 	}
 }
 
@@ -324,8 +329,8 @@ func typeParameters(def typemap.TypeDef) string {
 			taken[name] = true
 		}
 		params[i] = name
-		if i < len(def.TypeParamBounds) && def.TypeParamBounds[i] != "" {
-			params[i] += " extends " + def.TypeParamBounds[i]
+		if i < len(def.Bounds) && def.Bounds[i] != nil {
+			params[i] += " extends " + typemap.Print(def.Bounds[i])
 		}
 	}
 	return "<" + strings.Join(params, ", ") + ">"
@@ -336,22 +341,35 @@ func typeParameters(def typemap.TypeDef) string {
 // a parameter's constraint. A property may have a parameter's name without
 // using it, at any depth of a field's type.
 func usedTypeParameters(def typemap.TypeDef) []bool {
+	return parameterUses(def, false)
+}
+
+func schemaUsesTypeParameter(def typemap.TypeDef) bool {
+	return slices.Contains(parameterUses(def, true), true)
+}
+
+func parameterUses(def typemap.TypeDef, schema bool) []bool {
 	identifiers := make(map[string]bool)
-	scan := func(ts string) { maps.Copy(identifiers, typemap.TypeScriptTypeReferences(ts)) }
-	switch def.Kind {
-	case typemap.TypeDefInterface:
-		for _, base := range def.Extends {
-			scan(base)
-		}
-		for _, f := range def.Fields {
-			scan(f.Type)
-		}
-	case typemap.TypeDefUnion:
-		// Its members are literals.
-	default:
-		scan(def.AliasOf)
+	scan := func(t typemap.Type) {
+		visitType(t, schema, func(node typemap.Type) {
+			switch n := node.(type) {
+			case typemap.Param:
+				identifiers[n.Name] = true
+			case typemap.Opaque:
+				maps.Copy(identifiers, typemap.TypeScriptTypeReferences(n.Source))
+			}
+		})
 	}
-	for _, bound := range def.TypeParamBounds {
+	for _, base := range def.Bases {
+		scan(base.Base)
+	}
+	for _, f := range def.Fields {
+		if !schema || !f.ZodOmit {
+			scan(f.Tree)
+		}
+	}
+	scan(def.Alias)
+	for _, bound := range def.Bounds {
 		scan(bound)
 	}
 	used := make([]bool, len(def.TypeParams))
@@ -361,54 +379,40 @@ func usedTypeParameters(def typemap.TypeDef) []bool {
 	return used
 }
 
-// schemaUsesTypeParameter reports whether the schema of def refers to one of
-// its type parameters. A tstype tag replaces a field's type in the
-// declaration and not in the schema, which still needs the parameter, at any
-// depth: the schema of an anonymous struct is built from its own fields.
-// Naming a parameter the schema does not use only withholds a schema, while
-// missing one writes a schema that does not compile, so everything the schema
-// could be built from is read.
-func schemaUsesTypeParameter(def typemap.TypeDef) bool {
-	identifiers := make(map[string]bool)
-	scan := func(ts string) { maps.Copy(identifiers, typemap.TypeScriptTypeReferences(ts)) }
-	var definition func(typemap.TypeDef)
-	element := func(e *typemap.ElementType) {
-		for ; e != nil; e = e.Element {
-			scan(e.Type)
-			if e.Inline != nil {
-				definition(*e.Inline)
-			}
-			for key := e.Key; key != nil; key = key.Element {
-				scan(key.Type)
-			}
-		}
+// visitType follows either the public declaration or the types a schema
+// needs. Omitted fields and overrides have different roles on those paths.
+func visitType(t typemap.Type, schema bool, visit func(typemap.Type)) {
+	if t == nil {
+		return
 	}
-	definition = func(def typemap.TypeDef) {
-		for _, f := range def.Fields {
-			if f.ZodOmit {
-				continue
-			}
-			scan(zodFieldType(f))
-			if f.Inline != nil {
-				definition(*f.Inline)
-			}
-			element(f.Element)
-			element(f.Key)
-		}
-		for _, base := range def.ZodExtends {
-			scan(base)
-		}
-		if def.Underlying != nil {
-			scan(zodFieldType(*def.Underlying))
-			if def.Underlying.Inline != nil {
-				definition(*def.Underlying.Inline)
-			}
-			element(def.Underlying.Element)
-			element(def.Underlying.Key)
-		}
+	if schema {
+		t = typemap.Schema(t)
 	}
-	definition(def)
-	return slices.ContainsFunc(def.TypeParams, func(name string) bool { return identifiers[name] })
+	visit(t)
+	child := func(t typemap.Type) { visitType(t, schema, visit) }
+	switch n := t.(type) {
+	case typemap.Ref:
+		for _, a := range n.Args {
+			child(a)
+		}
+	case typemap.Array:
+		child(n.Elem)
+	case typemap.Record:
+		child(n.Key)
+		child(n.Value)
+	case typemap.Object:
+		for _, f := range n.Fields {
+			if !schema || !f.ZodOmit {
+				child(f.Tree)
+			}
+		}
+	case typemap.Union:
+		for _, m := range n.Members {
+			child(m)
+		}
+	case typemap.Extend:
+		child(n.Base)
+	}
 }
 
 type procLeaf struct {
@@ -504,18 +508,12 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 	// generic instances are planned from the graph the schemas use.
 	concrete := make(map[string]bool)
 	for name, def := range byName {
-		if def.InstanceOf != "" {
+		if def.Instance != nil {
 			concrete[name] = zodNeedsFixedArrays(byName, transitiveReachable(map[string]bool{name: true}, byName))
 		}
 	}
-	// An instantiated generic alias hides its right-hand side from the walk
-	// below, so it is written out wherever that side needs a variant.
-	expansions := make(map[string]string)
-	for _, def := range defs {
-		maps.Copy(expansions, def.Expansions)
-	}
 	variants := make(map[string]typemap.TypeDef)
-	var fieldType func(typemap.Field, bool) string
+	var fieldType func(typemap.Type, typemap.Field, bool) typemap.Type
 	var definition func(typemap.TypeDef, bool) typemap.TypeDef
 	variant := func(name string, context bool) string {
 		prefix := "$GoType"
@@ -533,146 +531,78 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 		return key
 	}
 	definition = func(def typemap.TypeDef, context bool) typemap.TypeDef {
-		def = typemap.ResolveTypeDef(def, nil)
-		for i := range def.Fields {
-			def.Fields[i].Type = fieldType(def.Fields[i], context)
+		def.Fields = slices.Clone(def.Fields)
+		for i, f := range def.Fields {
+			def.Fields[i].Tree = fieldType(f.Tree, f, context)
 		}
 		if def.Underlying != nil {
-			// Underlying names the type by its schema, which for a generic
-			// instantiation is not the name the public type has.
-			underlying := *def.Underlying
-			underlying.ZodType, underlying.Type = underlying.Type, def.AliasOf
-			def.AliasOf = fieldType(underlying, context)
+			def.Alias = fieldType(def.Alias, *def.Underlying, context)
 		}
-		for i, base := range def.Extends {
-			metadata := base
-			if i < len(def.ZodExtends) {
-				metadata = def.ZodExtends[i]
-			}
-			partial := strings.HasPrefix(base, "Partial<") && strings.HasSuffix(base, ">")
-			if partial {
-				base = base[len("Partial<") : len(base)-1]
-				metadata = strings.TrimSuffix(strings.TrimPrefix(metadata, "Partial<"), ">")
-			}
-			base = fieldType(typemap.Field{Type: base, ZodType: metadata}, context)
-			if partial {
-				base = "Partial<" + base + ">"
-			}
-			def.Extends[i] = base
+		def.Bases = slices.Clone(def.Bases)
+		for i, base := range def.Bases {
+			def.Bases[i].Base = fieldType(base.Base, typemap.Field{}, context)
 		}
 		return def
 	}
-	fieldType = func(field typemap.Field, context bool) string {
-		ts := field.Type
-		if field.TypeOverride {
-			return ts
-		}
-		if field.Inline != nil {
-			d := definition(*field.Inline, context)
-			ts = typemap.InlineObjectType(d.Fields)
-		} else if element, ok := strings.CutSuffix(ts, "[]"); ok {
-			child := publicArrayElement(unwrapZodParentheses(element), field.Element)
-			element = fieldType(child, context || field.ArrayLen != nil)
-			if len(splitTopLevel(element, '|')) > 1 {
-				element = "(" + element + ")"
+	// A concrete schema can distinguish instantiations with the same
+	// TypeScript spelling. Use its declaration for fixed-array variants.
+	fieldType = func(t typemap.Type, field typemap.Field, context bool) typemap.Type {
+		var result typemap.Type = t
+		switch n := t.(type) {
+		case typemap.Opaque:
+			return n
+		case typemap.Object:
+			n.Fields = slices.Clone(n.Fields)
+			for i, f := range n.Fields {
+				n.Fields[i].Tree = fieldType(f.Tree, f, context)
 			}
-			ts = element + "[]"
-		} else if key, value, ok := zodRecordTypes(ts); ok {
-			partial := strings.HasPrefix(ts, "Partial<")
-			value = fieldType(publicArrayElement(value, field.Element), context)
-			ts = "Record<" + key + ", " + value + ">"
-			if partial {
-				ts = "Partial<" + ts + ">"
-			}
-		} else {
-			if expansion, ok := expansions[ts]; ok {
+			result = n
+		case typemap.Array:
+			n.Elem = fieldType(n.Elem, zodElementField("", field.Element), context || field.ArrayLen != nil)
+			result = n
+		case typemap.Record:
+			n.Value = fieldType(n.Value, zodElementField("", field.Element), context)
+			result = n
+		case typemap.Ref:
+			if n.Alias {
 				expanded := field
-				expanded.Type = expansion
-				// The alias is kept unless writing it out changes more than
-				// the trailing null, which is added below either way.
-				if written := fieldType(expanded, context); strings.TrimSuffix(written, " | null") != expansion {
-					return written
+				expanded.GoKind, expanded.IsPointer = "", false
+				rhs := fieldType(n.Zod, expanded, context)
+				if !reflect.DeepEqual(rhs, n.Zod) {
+					result = rhs
 				}
+				break
 			}
-			metadata := zodFieldType(field)
-			name := metadata
-			if _, ok := byName[name]; !ok {
-				name = stripGenericArgs(ts)
+			name := n.DisplayName()
+			if ref, ok := typemap.Schema(n).(typemap.Ref); ok {
+				name = ref.DisplayName()
 			}
-			if def, ok := byName[name]; ok && def.Kind != typemap.TypeDefUnion {
-				if context {
-					ts = variant(name, true)
-					if def.InstanceOf == "" && len(def.TypeParams) > 0 {
-						if index := strings.IndexByte(field.Type, '<'); index >= 0 {
-							ts += field.Type[index:]
-						}
-					}
-				} else if concrete[name] {
-					ts = variant(name, false)
+			if def, ok := byName[name]; ok && def.Kind != typemap.TypeDefUnion && (context || concrete[name]) {
+				ref := typemap.Ref{ID: variant(name, context)}
+				if def.Instance == nil && len(def.TypeParams) > 0 {
+					ref.Args = n.Args
 				}
+				result = ref
 			}
 		}
-		if context && ts != "unknown" && goArrayNilEligible(field) {
-			ts += " | null"
+		if context && goArrayNilEligible(field) {
+			if p, ok := result.(typemap.Prim); !ok || p.Name != "unknown" {
+				return typemap.Union{Members: []typemap.Type{result, typemap.Prim{Name: "null"}}}
+			}
 		}
-		return ts
+		return result
 	}
 	out := make([]typemap.TypeDef, 0, len(defs))
 	for _, def := range defs {
 		out = append(out, definition(def, false))
 	}
 	procs = slices.Clone(procs)
-	var procedureType func(string, string) string
-	procedureType = func(public, metadata string) string {
-		if concrete[metadata] {
-			return variant(metadata, false)
-		}
-		if expansion, ok := expansions[public]; ok {
-			if written := procedureType(expansion, metadata); written != expansion {
-				return written
-			}
-			return public
-		}
-		if publicElement, ok := strings.CutSuffix(public, "[]"); ok {
-			if metadataElement, ok := strings.CutSuffix(metadata, "[]"); ok {
-				return procedureType(unwrapZodParentheses(publicElement), unwrapZodParentheses(metadataElement)) + "[]"
-			}
-		}
-		if key, value, ok := zodRecordTypes(public); ok {
-			if _, metadataValue, ok := zodRecordTypes(metadata); ok {
-				result := "Record<" + key + ", " + procedureType(value, metadataValue) + ">"
-				if strings.HasPrefix(public, "Partial<") {
-					result = "Partial<" + result + ">"
-				}
-				return result
-			}
-		}
-		if fields, ok := inlineTypeFields(public); ok {
-			if metadataFields, ok := inlineTypeFields(metadata); ok {
-				for i := range fields {
-					for _, other := range metadataFields {
-						if fields[i].Name == other.Name {
-							fields[i].Type = procedureType(fields[i].Type, other.Type)
-						}
-					}
-				}
-				return typemap.InlineObjectType(fields)
-			}
-		}
-		return public
-	}
-	for i := range procs {
-		procs[i].InputTS = procedureType(procs[i].InputTS, procs[i].InputZod)
-		procs[i].OutputTS = procedureType(procs[i].OutputTS, procs[i].OutputZod)
+	for i, p := range procs {
+		procs[i].Input = fieldType(p.Input, typemap.Field{}, false)
+		procs[i].Output = fieldType(p.Output, typemap.Field{}, false)
 	}
 	for _, name := range slices.Sorted(maps.Keys(variants)) {
 		out = append(out, variants[name])
 	}
 	return procs, out
-}
-
-func publicArrayElement(ts string, element *typemap.ElementType) typemap.Field {
-	field := zodElementField(ts, element)
-	field.ZodType, field.Type = field.Type, ts
-	return field
 }

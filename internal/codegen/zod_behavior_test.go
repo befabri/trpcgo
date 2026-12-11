@@ -135,17 +135,17 @@ func TestZodSchemaFromEnhancedBehavior(t *testing.T) {
 
 // Element rules apply inside the array and container rules to the array.
 func TestZodDiveArrayBehavior(t *testing.T) {
-	procs := []codegen.ProcEntry{{Path: "items.create", ProcType: "mutation", InputTS: "CreateItemInput", OutputTS: "Item"}}
+	procs := []codegen.ProcEntry{{Path: "items.create", ProcType: "mutation", Input: typemap.Ref{ID: "CreateItemInput"}, InputTS: "CreateItemInput", Output: typemap.Ref{ID: "Item"}, OutputTS: "Item"}}
 	defs := []typemap.TypeDef{{
 		Name: "CreateItemInput",
 		Kind: typemap.TypeDefInterface,
 		Fields: []typemap.Field{
-			{Name: "name", Type: "string", GoKind: "string", Validate: []typemap.ValidateRule{{Tag: "required"}, {Tag: "min", Param: "1"}, {Tag: "max", Param: "100"}}},
-			{Name: "tags", Type: "string[]", GoKind: "slice",
+			{Name: "name", Tree: typemap.Prim{Name: "string"}, Type: "string", GoKind: "string", Validate: []typemap.ValidateRule{{Tag: "required"}, {Tag: "min", Param: "1"}, {Tag: "max", Param: "100"}}},
+			{Name: "tags", Tree: typemap.Array{Elem: typemap.Prim{Name: "string"}}, Type: "string[]", GoKind: "slice",
 				Validate:        []typemap.ValidateRule{{Tag: "required"}, {Tag: "min", Param: "1"}, {Tag: "max", Param: "10"}},
 				ElementValidate: []typemap.ValidateRule{{Tag: "min", Param: "2"}, {Tag: "max", Param: "64"}},
 				Element:         &typemap.ElementType{GoKind: "string"}},
-			{Name: "labels", Type: "string[]", GoKind: "slice", Element: &typemap.ElementType{GoKind: "string"}},
+			{Name: "labels", Tree: typemap.Array{Elem: typemap.Prim{Name: "string"}}, Type: "string[]", GoKind: "slice", Element: &typemap.ElementType{GoKind: "string"}},
 		},
 	}}
 	checkZodModule(t, procs, defs, codegen.ZodOptions{}, []zodModuleBehavior{{
