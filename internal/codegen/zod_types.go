@@ -108,6 +108,18 @@ func zodPassthroughTypes(defs map[string]typemap.TypeDef, reachable map[string]b
 	return passthrough
 }
 
+// A type can be both a schema dependency and the public type of a
+// zod_omit field. Only the schema shape replaces tstype overrides and
+// adjusts optionality for validation.
+const zodShapePrefix = "$goShape$"
+
+func schemaShapeName(name string, passthrough map[string]bool) string {
+	if passthrough[name] {
+		return zodShapePrefix + name
+	}
+	return name
+}
+
 func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.TypeDef, variants zodVariants) {
 	roots := make(map[string]bool)
 	for name := range plan.Cycles {
@@ -122,6 +134,9 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 	reachable := transitiveReachable(roots, defs)
 	shapeName := func(name string) (string, bool) {
 		if _, ok := defs[name]; ok {
+			return "$" + name, true
+		}
+		if original, ok := strings.CutPrefix(name, zodShapePrefix); ok && variants.passthrough[original] {
 			return "$" + name, true
 		}
 		for _, prefix := range []string{zodArrayWirePrefix, zodArrayPrefix} {
@@ -148,14 +163,16 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 	}
 	for _, name := range names {
 		def, ok := defs[name]
-		if !ok || !reachable[name] && !variants.passthrough[name] {
+		if !ok {
+			continue
+		}
+		if variants.passthrough[name] {
+			writePublicShape(m, def, shapeName)
+		}
+		if !reachable[name] {
 			continue
 		}
 		typeNames := zodTypeNames{declared: shapeName, typeParams: def.TypeParams}
-		if !scheduled[name] {
-			writePublicShape(m, def, shapeName)
-			continue
-		}
 		modes := []shapeVariant{{}}
 		if variants.contexts[name] {
 			modes = append(modes, shapeVariant{context: true, prefix: zodArrayPrefix}, shapeVariant{context: true, wireOnly: true, prefix: zodArrayWirePrefix})
@@ -185,7 +202,7 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 					shape = printer.Alias(t)
 				}
 			}
-			m.add(fmt.Sprintf("type $%s = %s;", mode.prefix+name, shape))
+			m.add(fmt.Sprintf("type $%s = %s;", schemaShapeName(mode.prefix+name, variants.passthrough), shape))
 		}
 	}
 }
@@ -242,7 +259,7 @@ func writePublicShape(m *zodModule, d typemap.TypeDef, declared func(string) (st
 	case typemap.TypeDefAlias:
 		body = p.Alias(d.Alias)
 	case typemap.TypeDefUnion:
-		body = typemap.Print(d.Underlying.Tree)
+		body = typemap.Print(enumUnderlyingField(d).Tree)
 	default:
 		body = p.Print(typemap.Object{Fields: d.Fields})
 	}

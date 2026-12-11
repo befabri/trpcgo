@@ -328,7 +328,7 @@ func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, con
 		} else if (wireOnly || variants.collections[name] && scope.Element == nil) && variants.unvalidated[name] {
 			name = zodUnvalidatedPrefix + name
 		}
-		shape = typemap.Ref{ID: name}
+		shape = typemap.Ref{ID: schemaShapeName(name, variants.passthrough)}
 	case typemap.Prim:
 		nullable = nullable && n.Name != "unknown"
 		shape = n

@@ -919,8 +919,10 @@ func TestGenericOmittedFieldTypes(t *testing.T) {
 	dir := t.TempDir()
 	symlinkNodeModules(t, dir)
 	writeTestSources(t, dir, map[string]string{"fixture.go": `package fixture
+type Internal struct { Code int }
+type Note struct { Code Internal ` + "`" + `tstype:"number"` + "`" + ` }
 type Person struct { ID string }
-type Audit struct { Who Person ` + "`" + `json:"who" tstype:"string"` + "`" + ` }
+type Audit struct { Next *Audit; Who Person ` + "`" + `json:"who" tstype:"string"` + "`" + ` }
 type Item struct { Tags []string }
 type Pair[T any] struct {
     Values [2]T
@@ -928,6 +930,7 @@ type Pair[T any] struct {
 }
 type Input struct {
     Pair Pair[Item]
+    Note Note ` + "`" + `json:"note,omitempty" zod_omit:"true"` + "`" + `
     Copy string ` + "`" + `json:"copy,omitempty" tstype:"Pair<Item>" zod_omit:"true"` + "`" + `
     Audit Audit ` + "`" + `json:"audit,omitempty" zod_omit:"true"` + "`" + `
 }`})
@@ -935,11 +938,14 @@ type Input struct {
 	mapper := typemap.NewMapper(nil)
 	input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
 	for _, mini := range []bool{false, true} {
-		writeStaticContract(t, dir, mini, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
+		writeStaticContract(t, dir, mini, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{Roots: []string{"Audit"}})
 		writeTestSources(t, dir, map[string]string{"check.ts": `import type { Input } from './trpc';
-import { InputSchema } from './schemas';
+import { InputSchema, AuditSchema } from './schemas';
 declare const value: ReturnType<typeof InputSchema.parse>;
-export const who: string | undefined = value.audit?.who;
+export const code: number | undefined = value.note?.Code;
+export const who: string | undefined = value.audit?.Next?.who;
+declare const checked: ReturnType<typeof AuditSchema.parse>;
+export const id: string | undefined = checked.Next?.who.ID;
 export const copy: Input["copy"] = value.copy;
 declare const input: Input;
 export const item: Array<{ Tags: string[] }> | undefined = input.Pair.Rows[0]?.value;

@@ -406,7 +406,7 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 				if style == typemap.ZodMini {
 					annotation = "z.ZodMiniType"
 				}
-				fieldType := "$" + e.schemaName(def.Name) + "[" + typemap.ZodStringLiteral(f.Name) + "]"
+				fieldType := "$" + schemaShapeName(e.schemaName(def.Name), e.passthroughTypes) + "[" + typemap.ZodStringLiteral(f.Name) + "]"
 				inner := f
 				inner.Optional = false
 				inner.ValidateOmitempty = false
@@ -602,7 +602,8 @@ func (e zodSchemaEmitter) writeAlias(ew *errWriter, def typemap.TypeDef, cycles 
 		if style == typemap.ZodMini {
 			annotation = "z.ZodMiniType"
 		}
-		zodStr = fmt.Sprintf("z.lazy((): %s<$%s, $%s> => %s)", annotation, e.schemaName(def.Name), e.schemaName(def.Name), zodStr)
+		shape := schemaShapeName(e.schemaName(def.Name), e.passthroughTypes)
+		zodStr = fmt.Sprintf("z.lazy((): %s<$%s, $%s> => %s)", annotation, shape, shape, zodStr)
 	}
 	def.Name = e.schemaName(def.Name)
 	ew.printf("export const %sSchema = %s", def.Name, zodStr)
