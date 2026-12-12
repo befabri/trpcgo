@@ -718,6 +718,48 @@ func TestRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 	}
 }
 
+// An alias of an anonymous struct is written out where a field holds it, and
+// its cycles pass through a defined pointer. The reference behind the
+// pointer names the alias's schema. Writing the struct out there too would
+// write the whole cycle again at every field that leads back to it, so an
+// alias that holds the one below twice would square the text of each level.
+func TestDefinedPointerNamesTheAliasItPointsTo(t *testing.T) {
+	source := func(depth int) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "type P *A%d\ntype A0 = struct{ Next P; V int }\n", depth)
+		for i := 1; i <= depth; i++ {
+			fmt.Fprintf(&b, "type A%d = struct{ X, Y A%d }\n", i, i-1)
+		}
+		return b.String()
+	}
+	written := func(depth int) (top string, size int) {
+		pkg := graphTypes(t, source(depth))
+		mapper := NewMapper(aliasMetas(pkg))
+		mapper.Tree(pkg.Scope().Lookup(fmt.Sprintf("A%d", depth)).Type())
+		for _, def := range mapper.Defs() {
+			expanded := diveTree(def.Alias)
+			size += len(expanded)
+			if def.Name == fmt.Sprintf("A%d", depth) {
+				top = expanded
+			}
+		}
+		return top, size
+	}
+	if got, _ := written(1); got != "struct(A0(A1 number) A0(A1 number))" {
+		t.Fatalf("A1 expands to %s, want its fields to name A1", got)
+	}
+	// Each level holds the one below twice.
+	const shallow, deep, limit = 3, 7, 3
+	_, before := written(shallow)
+	for depth := shallow + 1; depth <= deep; depth++ {
+		_, after := written(depth)
+		if after > limit*before {
+			t.Fatalf("the declarations expand to %d characters at depth %d and %d at depth %d: more than %d times as many", before, depth-1, after, depth, limit)
+		}
+		before = after
+	}
+}
+
 // A named pointer has no definition that a recursive occurrence could name,
 // so that occurrence is left untyped rather than expanded forever.
 func TestRecursiveNamedPointerIsUntyped(t *testing.T) {

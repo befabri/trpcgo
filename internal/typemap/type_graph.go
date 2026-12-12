@@ -161,7 +161,7 @@ func (m *Mapper) typeField(t types.Type) *Field {
 // validation. Stop at a recursive reference within the same declaration.
 func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 	info := GoInfo{Equality: DescribeTypesEquality(t), GoKind: goKind(t), ValidatorKind: typesValidatorKind(t), IsPointer: isPointer(t)}
-	declared := t
+	declared, defined := t, false
 	t = types.Unalias(t)
 	for {
 		ptr, ok := t.Underlying().(*types.Pointer)
@@ -174,6 +174,7 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 			}
 			m.describing.Set(t, true)
 			defer m.describing.Delete(t)
+			defined = true
 		}
 		declared = ptr.Elem()
 		t = types.Unalias(declared)
@@ -210,7 +211,12 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 			info.Key = m.Tree(u.Key())
 			info.Element = m.Tree(u.Elem())
 		case *types.Struct:
-			if _, named := t.(*types.Named); !named {
+			// An alias of an anonymous struct cannot refer to itself: its
+			// cycles pass through a defined pointer. The reference behind
+			// one names the alias's own schema, as a recursive reference
+			// to a named struct does. Writing the struct out there would
+			// write it again for every field that leads back to it.
+			if _, named := t.(*types.Named); !named && !defined {
 				// Follow one alias at a time to keep the arguments in
 				// its tags. Map the body here, where a recursive field
 				// can stop earlier than it did in the declaration.
