@@ -490,122 +490,160 @@ func uniqueDefinitionNames(defs []typemap.TypeDef) error {
 // be passed to a typed tRPC client. Named structs keep their declaration; only
 // array positions refer to the $GoArray variants.
 func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry, []typemap.TypeDef) {
-	byName := make(map[string]typemap.TypeDef)
-	for _, def := range defs {
-		byName[def.Name] = def
-		for _, instance := range def.Specializations {
-			byName[instance.Name] = instance
-		}
-	}
-	// Public TS arguments alone cannot distinguish Box[int] from Box[*int], so
-	// generic instances are planned from the graph the schemas use.
-	concrete := make(map[string]bool)
-	for name, def := range byName {
-		if def.Instance != nil {
-			concrete[name] = zodNeedsFixedArrays(byName, transitiveReachable(map[string]bool{name: true}, byName))
-		}
-	}
-	variants := make(map[string]typemap.TypeDef)
-	var fieldType func(typemap.Type, bool) (typemap.Type, bool)
-	var definition func(typemap.TypeDef, bool) typemap.TypeDef
-	variant := func(name string, context bool) string {
-		prefix := "$GoType"
-		if context {
-			prefix = "$GoArray"
-		}
-		key := prefix + name
-		if _, ok := variants[key]; ok {
-			return key
-		}
-		d := byName[name]
-		d.Name = key
-		variants[key] = d // registered first so recursive types terminate
-		variants[key] = definition(d, context)
-		return key
-	}
-	definition = func(def typemap.TypeDef, context bool) typemap.TypeDef {
-		def.Fields = slices.Clone(def.Fields)
-		for i, f := range def.Fields {
-			def.Fields[i].Tree, _ = fieldType(f.Tree, context)
-		}
-		if def.Alias != nil {
-			def.Alias, _ = fieldType(def.Alias, context)
-		}
-		def.Bases = slices.Clone(def.Bases)
-		for i, base := range def.Bases {
-			def.Bases[i].Base, _ = fieldType(base.Base, context)
-		}
-		return def
-	}
-	// Keep a generic alias unless an array changes its expansion. Handle
-	// null at the use site, once, even through a chain of aliases.
-	var shape func(typemap.Type, bool) (typemap.Type, bool)
-	shape = func(t typemap.Type, context bool) (typemap.Type, bool) {
-		switch n := t.(type) {
-		case typemap.Object:
-			changed := false
-			for i, f := range n.Fields {
-				if child, ok := fieldType(f.Tree, context); ok {
-					if !changed {
-						n.Fields = slices.Clone(n.Fields)
-						changed = true
-					}
-					n.Fields[i].Tree = child
-				}
-			}
-			return n, changed
-		case typemap.Array:
-			elem, changed := fieldType(n.Elem, context || typemap.Info(n).ArrayLen != nil)
-			n.Elem = elem
-			return n, changed
-		case typemap.Record:
-			value, changed := fieldType(n.Value, context)
-			n.Value = value
-			return n, changed
-		case typemap.Ref:
-			if n.Alias {
-				if rhs, changed := shape(n.Zod, context); changed {
-					return rhs, true
-				}
-				break
-			}
-			name := n.DisplayName()
-			if ref, ok := typemap.Schema(n).(typemap.Ref); ok {
-				name = ref.DisplayName()
-			}
-			if def, ok := byName[name]; ok && def.Kind != typemap.TypeDefUnion && (context || concrete[name]) {
-				ref := typemap.Ref{ID: variant(name, context)}
-				if def.Instance == nil && len(def.TypeParams) > 0 {
-					ref.Args = n.Args
-				}
-				return ref, true
-			}
-		}
-		return t, false
-	}
-	fieldType = func(t typemap.Type, context bool) (typemap.Type, bool) {
-		if _, override := t.(typemap.Opaque); override {
-			return t, false
-		}
-		result, changed := shape(t, context)
-		if context && goArrayNilEligible(typemap.Info(t)) {
-			if p, ok := result.(typemap.Prim); !ok || p.Name != "unknown" {
-				return typemap.Union{Members: []typemap.Type{result, typemap.Prim{Name: "null"}}}, true
-			}
-		}
-		return result, changed
-	}
+	plan := newGoArrayPlan(defs)
 	out := make([]typemap.TypeDef, 0, len(defs))
 	for _, def := range defs {
-		out = append(out, definition(def, false))
+		out = append(out, plan.definition(def, false))
 	}
 	procs = slices.Clone(procs)
 	for i, p := range procs {
-		procs[i].Input, _ = fieldType(p.Input, false)
-		procs[i].Output, _ = fieldType(p.Output, false)
+		procs[i].Input, _ = plan.fieldType(p.Input, false)
+		procs[i].Output, _ = plan.fieldType(p.Output, false)
 	}
-	for _, name := range slices.Sorted(maps.Keys(variants)) {
-		out = append(out, variants[name])
+	for _, name := range slices.Sorted(maps.Keys(plan.variants)) {
+		out = append(out, plan.variants[name])
 	}
 	return procs, out
+}
+
+// goArrayPlan chooses the public type of every position Go decodes through a
+// fixed array and collects the variant declarations those types refer to. A
+// context is true for a position inside a fixed array.
+type goArrayPlan struct {
+	// byName holds the declarations and their specializations by name.
+	byName map[string]typemap.TypeDef
+	// concrete marks the specializations whose types hold a fixed array.
+	// Public TS arguments alone cannot distinguish Box[int] from Box[*int],
+	// so generic instances are planned from the graph the schemas use.
+	concrete map[string]bool
+	// variants holds the $GoType and $GoArray declarations by name.
+	variants map[string]typemap.TypeDef
+}
+
+func newGoArrayPlan(defs []typemap.TypeDef) *goArrayPlan {
+	p := &goArrayPlan{
+		byName:   make(map[string]typemap.TypeDef),
+		concrete: make(map[string]bool),
+		variants: make(map[string]typemap.TypeDef),
+	}
+	for _, def := range defs {
+		p.byName[def.Name] = def
+		for _, instance := range def.Specializations {
+			p.byName[instance.Name] = instance
+		}
+	}
+	for name, def := range p.byName {
+		if def.Instance != nil {
+			p.concrete[name] = zodNeedsFixedArrays(p.byName, transitiveReachable(map[string]bool{name: true}, p.byName))
+		}
+	}
+	return p
+}
+
+// variant returns the name of the copy of the declaration name written for
+// context, planning the copy on first use.
+func (p *goArrayPlan) variant(name string, context bool) string {
+	prefix := "$GoType"
+	if context {
+		prefix = "$GoArray"
+	}
+	key := prefix + name
+	if _, ok := p.variants[key]; ok {
+		return key
+	}
+	d := p.byName[name]
+	d.Name = key
+	p.variants[key] = d // registered first so recursive types terminate
+	p.variants[key] = p.definition(d, context)
+	return key
+}
+
+// definition returns def with the types of its members chosen for context.
+func (p *goArrayPlan) definition(def typemap.TypeDef, context bool) typemap.TypeDef {
+	def.Fields = slices.Clone(def.Fields)
+	for i, f := range def.Fields {
+		def.Fields[i].Tree, _ = p.fieldType(f.Tree, context)
+	}
+	if def.Alias != nil {
+		def.Alias, _ = p.fieldType(def.Alias, context)
+	}
+	def.Bases = slices.Clone(def.Bases)
+	for i, base := range def.Bases {
+		def.Bases[i].Base, _ = p.fieldType(base.Base, context)
+	}
+	return def
+}
+
+// reference returns the variant that stands for n in context, and whether n
+// has one. A specialization that holds a fixed array has a variant in every
+// context, and any other declaration only inside a fixed array.
+func (p *goArrayPlan) reference(n typemap.Ref, context bool) (typemap.Ref, bool) {
+	name := n.DisplayName()
+	if ref, ok := typemap.Schema(n).(typemap.Ref); ok {
+		name = ref.DisplayName()
+	}
+	def, ok := p.byName[name]
+	if !ok || def.Kind == typemap.TypeDefUnion || !context && !p.concrete[name] {
+		return n, false
+	}
+	ref := typemap.Ref{ID: p.variant(name, context)}
+	if def.Instance == nil && len(def.TypeParams) > 0 {
+		ref.Args = n.Args
+	}
+	return ref, true
+}
+
+// shape returns t as context writes it, and whether that differs from t. It
+// keeps a generic alias unless an array changes its expansion, and leaves the
+// null of t itself to fieldType.
+func (p *goArrayPlan) shape(t typemap.Type, context bool) (typemap.Type, bool) {
+	switch n := t.(type) {
+	case typemap.Object:
+		changed := false
+		for i, f := range n.Fields {
+			if child, ok := p.fieldType(f.Tree, context); ok {
+				if !changed {
+					n.Fields = slices.Clone(n.Fields)
+					changed = true
+				}
+				n.Fields[i].Tree = child
+			}
+		}
+		return n, changed
+	case typemap.Array:
+		elem, changed := p.fieldType(n.Elem, context || typemap.Info(n).ArrayLen != nil)
+		n.Elem = elem
+		return n, changed
+	case typemap.Record:
+		value, changed := p.fieldType(n.Value, context)
+		n.Value = value
+		return n, changed
+	case typemap.Ref:
+		if n.Alias {
+			if rhs, changed := p.shape(n.Zod, context); changed {
+				return rhs, true
+			}
+			break
+		}
+		if ref, ok := p.reference(n, context); ok {
+			return ref, true
+		}
+	}
+	return t, false
+}
+
+// fieldType returns the type of a member, an element or a procedure in
+// context, and whether it differs from t. A tstype tag stands as written. The
+// null of a nil Go zero is added here, once, even through a chain of aliases.
+func (p *goArrayPlan) fieldType(t typemap.Type, context bool) (typemap.Type, bool) {
+	if _, override := t.(typemap.Opaque); override {
+		return t, false
+	}
+	result, changed := p.shape(t, context)
+	if context && goArrayNilEligible(typemap.Info(t)) {
+		if prim, ok := result.(typemap.Prim); !ok || prim.Name != "unknown" {
+			return typemap.Union{Members: []typemap.Type{result, typemap.Prim{Name: "null"}}}, true
+		}
+	}
+	return result, changed
 }
