@@ -250,6 +250,29 @@ func TestGenericAliasBindsTagsInAnonymousArguments(t *testing.T) {
 	}
 }
 
+// External aliases expand without metadata. Their tags still refer to
+// their own package, even when the enclosing type has a parameter of the
+// same name. A blank parameter declares no name or scope of its own.
+func TestExpandedAliasKeepsPackageNamesInNestedTags(t *testing.T) {
+	pkg := graphTypes(t, `
+		type T struct{ Name string }
+		type Child = struct{ Value any `+"`tstype:\"T\"`"+` }
+		type Other[U any] = struct{ Value any `+"`tstype:\"T\"`"+`; X U }
+		type Outer[_ any, T any] = struct{
+			Child Child
+			Other Other[int]
+			Value any `+"`tstype:\"T\"`"+`
+		}
+		type Input struct{ Value Outer[bool, string] }
+	`)
+	field := pkg.Scope().Lookup("Input").Type().Underlying().(*types.Struct).Field(0)
+	mapper := NewMapper(nil)
+	want := "{ Child: { Value: T }; Other: { Value: T; X: number }; Value: string }"
+	if got := Print(mapper.Resolve(mapper.Tree(field.Type()))); got != want {
+		t.Errorf("alias expansion = %s, want %s", got, want)
+	}
+}
+
 // A type below aliases or type arguments can be reached in several ways: as a
 // type argument, as what the schema validates, and as the element of a named
 // container. Mapping or keeping it once for each way doubles the work with

@@ -420,6 +420,18 @@ func (m *Mapper) arguments(list *types.TypeList) []Type {
 	return args
 }
 
+// typeParameterScope returns the scope in which the type parameters are
+// declared. A blank parameter has no parent, and imported declarations
+// may have no source positions.
+func typeParameterScope(params *types.TypeParamList) *types.Scope {
+	for param := range params.TypeParams() {
+		if scope := param.Obj().Parent(); scope != nil && scope.Pos().IsValid() {
+			return scope
+		}
+	}
+	return nil
+}
+
 // A tag is the only part of an expanded type that can still need one of
 // its arguments. Look it up on use, as a parameter used nowhere else may
 // name a type the generator would otherwise never visit.
@@ -429,14 +441,14 @@ func (m *Mapper) bindTypeArguments(t, origin Type, params *types.TypeParamList, 
 	}
 	argument := func(name string) Type {
 		for i := range params.Len() {
-			if typeScriptIdentifier(params.At(i).Obj().Name()) == name {
+			if name != "_" && typeScriptIdentifier(params.At(i).Obj().Name()) == name {
 				return m.Tree(args.At(i))
 			}
 		}
 		return nil
 	}
-	scope := params.At(0).Obj().Parent()
-	if scope == nil || !scope.Pos().IsValid() {
+	scope := typeParameterScope(params)
+	if scope == nil {
 		return bindTypeArguments(t, origin, argument)
 	}
 	b := tagBinder{argument: argument, scope: scope}
