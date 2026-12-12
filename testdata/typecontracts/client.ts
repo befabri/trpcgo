@@ -6,7 +6,15 @@ type ArrayItems = { tags: string[] | null }[];
 type ArrayInput = Assert<Equal<RouterInputs['lookup']['array'], ArrayItems>>;
 type ArrayOutput = Assert<Equal<RouterOutputs['lookup']['array'], ArrayItems>>;
 type ArrayLabels = Assert<Equal<RouterOutputs['lookup']['labels'], string[]>>;
-type ArrayFields = { labels: string[]; discount: (string | null)[] };
+type ArrayRows = Assert<Equal<RouterOutputs['lookup']['rows'], ArrayItems>>;
+type ArrayFrames = Assert<Equal<RouterOutputs['lookup']['frames'], { items: ArrayItems | null }[]>>;
+type ArrayFields = {
+  labels: string[];
+  discount: (string | null)[];
+  rows: ArrayItems;
+  frames: { items: ArrayItems | null }[];
+  row: { tags: string[] };
+};
 type ShelfInput = Assert<Equal<RouterInputs['lookup']['shelf'], ArrayFields>>;
 type ShelfOutput = Assert<Equal<RouterOutputs['lookup']['shelf'], ArrayFields>>;
 type CreateInputContract = Assert<Equal<RouterInputs['user']['create'], {

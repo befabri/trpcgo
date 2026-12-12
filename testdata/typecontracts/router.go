@@ -114,9 +114,22 @@ type LookupInput struct {
 type ItemLabel = Label[Item]
 type ShelfLabel = ItemLabel
 
+// Both aliases stand for anonymous structs. An array of either includes
+// the nulls of its zero elements, while a field outside the array does not.
+type Row = struct {
+	Tags []string `json:"tags"`
+}
+
+type Frame[T any] = struct {
+	Items []T `json:"items"`
+}
+
 type Shelf struct {
 	Labels   [2]ItemLabel   `json:"labels"`
 	Discount [2]*ShelfLabel `json:"discount"`
+	Rows     [2]Row         `json:"rows"`
+	Frames   [2]Frame[Item] `json:"frames"`
+	Row      Row            `json:"row"`
 }
 
 func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
@@ -161,6 +174,12 @@ func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 	})
 	trpcgo.MustVoidQuery(r, "lookup.labels", func(context.Context) ([2]ItemLabel, error) {
 		return [2]ItemLabel{}, nil
+	})
+	trpcgo.MustVoidQuery(r, "lookup.rows", func(context.Context) ([2]Row, error) {
+		return [2]Row{}, nil
+	})
+	trpcgo.MustVoidQuery(r, "lookup.frames", func(context.Context) ([2]Frame[Item], error) {
+		return [2]Frame[Item]{}, nil
 	})
 	trpcgo.MustMutation(r, "lookup.shelf", func(_ context.Context, shelf Shelf) (Shelf, error) {
 		return shelf, nil

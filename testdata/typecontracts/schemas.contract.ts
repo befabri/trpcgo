@@ -144,7 +144,13 @@ void forwardedLookup;
 void forwardedLookupMini;
 
 // The fixed arrays of aliases parse to what the procedure takes.
-const shelf = { labels: ['a'], discount: [null] };
+const shelf = {
+  labels: ['a'],
+  discount: [null],
+  rows: [{ tags: ['a'] }],
+  frames: [{ items: [{ tags: ['a'] }] }],
+  row: { tags: [] },
+};
 const forwardedShelf: Shelf = ShelfSchema.parse(shelf);
 const forwardedShelfMini: Shelf = ShelfMini.parse(shelf);
 void forwardedShelf;
