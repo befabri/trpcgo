@@ -651,8 +651,11 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends 
 func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty bool, tstag TSTypeTag, hasTSTag bool, fieldComments map[int]string, index int) Field {
 	f := Field{Tree: m.Tree(field.Type()), Name: jsonName, GoName: field.Name(), Optional: omitempty || isPointer(field.Type())}
 	f.JSONString = JSONStringOption(tag, f.Go().GoKind)
+	if p, ok := field.Type().Underlying().(*types.Pointer); ok && f.JSONString {
+		_, defined := types.Unalias(field.Type()).(*types.Named)
+		f.JSONString = gojson.QuotesPointer(defined, isPointer(p.Elem()))
+	}
 	if f.JSONString {
-
 		f.Tree = WithGo(Prim{Name: "string"}, f.Go())
 	}
 	ApplyValidation(&f, tag, m.validation)

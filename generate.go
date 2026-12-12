@@ -18,6 +18,7 @@ import (
 
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/fsutil"
+	"github.com/befabri/trpcgo/internal/gojson"
 	"github.com/befabri/trpcgo/internal/typemap"
 )
 
@@ -409,6 +410,9 @@ func reflectMappedField(f reflect.StructField, defs *reflectDefs, jsonName strin
 	field := typemap.Field{Tree: defs.tree(f.Type)}
 	field.Name, field.GoName, field.Optional = jsonName, f.Name, omitempty || f.Type.Kind() == reflect.Pointer
 	field.JSONString = typemap.JSONStringOption(string(f.Tag), field.Go().GoKind)
+	if field.JSONString && f.Type.Kind() == reflect.Pointer {
+		field.JSONString = gojson.QuotesPointer(f.Type.Name() != "", f.Type.Elem().Kind() == reflect.Pointer)
+	}
 	if field.JSONString {
 		field.Tree = typemap.WithGo(typemap.Prim{Name: "string"}, field.Go())
 	}

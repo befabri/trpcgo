@@ -32,6 +32,38 @@ func TestZodQuotedWireContract(t *testing.T) {
 	runZodContract(t, zodContract{cases: cases, absent: []string{"function $goFixedArray"}})
 }
 
+// The string option depends on the pointer the field declares. The validator
+// still sees the integer behind it, whichever representation Go uses.
+func TestZodQuotedPointersMatchEncodingJSON(t *testing.T) {
+	n := int8(7)
+	var p typegraph.DefinedNumber = &n
+	wire, err := json.Marshal(typegraph.QuotedPointerInput{Defined: p, Alias: &n, Nested: &p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `
+import { QuotedPointerInputSchema as schema } from './schemas';
+import type { QuotedPointerInput } from './trpc';
+const wire = ` + string(wire) + `;
+const input: QuotedPointerInput = wire;
+const parsed: QuotedPointerInput = schema.parse(input);
+const defined: typeof wire.defined | undefined = parsed.defined;
+const alias: string | undefined = parsed.alias;
+const nested: number | undefined = parsed.nested;
+if (defined !== wire.defined || alias !== '7' || nested !== 7) throw new Error('wire value changed');
+const empty: QuotedPointerInput = {};
+schema.parse(empty);
+const quoted = typeof wire.defined === 'string';
+for (const invalid of [
+ { defined: quoted ? 7 : '7' }, { alias: 7 }, { nested: '7' },
+ { defined: quoted ? '0' : 0 }, { defined: quoted ? '128' : 128 },
+]) {
+ if (schema.safeParse(invalid).success) throw new Error('accepted ' + JSON.stringify(invalid));
+}
+`
+	runTypeGraphContract(t, []string{"QuotedPointerInput"}, script)
+}
+
 type NumericTagNumberInput struct {
 	Value int `json:"value" validate:"numeric"`
 }

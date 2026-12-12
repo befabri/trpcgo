@@ -69,6 +69,28 @@ func TestVariablesDescribeDecoder(t *testing.T) {
 	}
 }
 
+func TestQuotesPointerMatchesDecoder(t *testing.T) {
+	type defined *bool
+	type alias = *bool
+	type nested *defined
+	type fields struct {
+		Defined defined `json:",string"`
+		Alias   alias   `json:",string"`
+		Nested  nested  `json:",string"`
+		Double  **bool  `json:",string"`
+	}
+	for f := range reflect.TypeFor[fields]().Fields() {
+		quoted := QuotesPointer(f.Type.Name() != "", f.Type.Elem().Kind() == reflect.Pointer)
+		for raw, want := range map[string]bool{`true`: !quoted, `"true"`: quoted} {
+			data := []byte(`{"` + f.Name + `":` + raw + `}`)
+			err := json.Unmarshal(data, new(fields))
+			if accepted := err == nil; accepted != want {
+				t.Errorf("decoding %s with quoted=%t: accepted=%t, err=%v", data, quoted, accepted, err)
+			}
+		}
+	}
+}
+
 func TestCaseStrictOptionDescribesDecoder(t *testing.T) {
 	type strict struct {
 		Role int `json:"role,case:strict"`

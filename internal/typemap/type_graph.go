@@ -134,10 +134,9 @@ func resolveInfo(source *GoInfo, display map[string]string) *GoInfo {
 	return &info
 }
 
-// JSONStringOption reports whether tag sets encoding/json's string option on
-// a field whose Go kind is kind. encoding/json honors it only on booleans,
-// strings, integer kinds and floating-point kinds; json.Number is a string
-// kind.
+// JSONStringOption reports whether tag requests quoting for a scalar of
+// this kind. For a pointer field, gojson.QuotesPointer determines whether
+// the option reaches that scalar.
 func JSONStringOption(tag, kind string) bool {
 	switch kind {
 	case "string", "bool", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "json.Number":

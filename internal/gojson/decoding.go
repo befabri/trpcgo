@@ -20,6 +20,12 @@ import (
 )
 
 var (
+	// A defined pointer such as type P *int can differ from *int even
+	// though both reach the same scalar when validating the field.
+	quotesDefinedPointer = decodes[struct {
+		V numberPointer `json:"v,string"`
+	}](`{"v":"1"}`)
+
 	// QuotedNumberPrefix reports that a quoted integer or float must begin
 	// with a minus sign or a digit. Otherwise anything strconv parses decodes,
 	// including a leading plus sign or point, infinities and NaN.
@@ -84,6 +90,14 @@ var (
 	// Otherwise it cannot decode such a map.
 	FloatMapKeys = decodes[map[float64]int](`{"1.0":1}`)
 )
+
+type numberPointer *int
+
+// QuotesPointer reports whether a field's string option reaches the target
+// of a pointer. No decoder follows a second pointer for this option.
+func QuotesPointer(defined, nested bool) bool {
+	return !nested && (!defined || quotesDefinedPointer)
+}
 
 type embedProbe struct {
 	E embeddedValue `json:",embed"`

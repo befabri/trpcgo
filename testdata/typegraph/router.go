@@ -29,6 +29,7 @@ func init() {
 	define[GenericMapInput]()
 	define[RequiredOmitInput]()
 	define[InlineInput]()
+	define[QuotedPointerInput]()
 	define[IntegerMapInput]()
 	define[AnonymousMenu]()
 	define[AnonymousRecursionInput]()

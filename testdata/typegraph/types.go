@@ -45,6 +45,15 @@ type GenericInlineRecursiveInput struct {
 	Wide   GenericInlineNode[int16] `json:"wide"`
 }
 
+type DefinedNumber *int8
+type NumberPointer = *int8
+
+type QuotedPointerInput struct {
+	Defined DefinedNumber  `json:"defined,string" validate:"omitnil,min=1"`
+	Alias   NumberPointer  `json:"alias,string"`
+	Nested  *DefinedNumber `json:"nested,string"`
+}
+
 type InlineInput struct {
 	OptionalName string `json:"optionalName" validate:"omitempty,min=2"`
 	Details      struct {
