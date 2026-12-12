@@ -73,19 +73,17 @@ func TestQuotesPointerMatchesDecoder(t *testing.T) {
 	type defined *bool
 	type alias = *bool
 	type nested *defined
-	type fields struct {
-		Defined defined `json:",string"`
-		Alias   alias   `json:",string"`
-		Nested  nested  `json:",string"`
-		Double  **bool  `json:",string"`
-	}
-	for f := range reflect.TypeFor[fields]().Fields() {
-		quoted := QuotesPointer(f.Type.Name() != "", f.Type.Elem().Kind() == reflect.Pointer)
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[defined](), reflect.TypeFor[alias](),
+		reflect.TypeFor[nested](), reflect.TypeFor[*defined](), reflect.TypeFor[**bool](),
+	} {
+		probe := reflect.StructOf([]reflect.StructField{{Name: "V", Type: typ, Tag: `json:"v,string"`}})
+		quoted := QuotesPointer(typ.Name() != "", typ.Elem().Kind() == reflect.Pointer)
 		for raw, want := range map[string]bool{`true`: !quoted, `"true"`: quoted} {
-			data := []byte(`{"` + f.Name + `":` + raw + `}`)
-			err := json.Unmarshal(data, new(fields))
+			data := []byte(`{"v":` + raw + `}`)
+			err := json.Unmarshal(data, reflect.New(probe).Interface())
 			if accepted := err == nil; accepted != want {
-				t.Errorf("decoding %s with quoted=%t: accepted=%t, err=%v", data, quoted, accepted, err)
+				t.Errorf("decoding %s as %s with quoted=%t: accepted=%t, err=%v", data, typ, quoted, accepted, err)
 			}
 		}
 	}
