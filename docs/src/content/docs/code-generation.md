@@ -122,7 +122,9 @@ Each Go type keeps its name unless the name is taken: when two packages declare 
 
 Go 1.27 accepts letters in names from newer Unicode versions than TypeScript knows. Such a letter is written as `_u` and its code point, as in `T_u1C89`.
 
-Generic types stay generic. A type parameter the TypeScript declaration never uses, such as `T` in `type ID[T any] string`, gets a leading underscore, `ID<_T>`, so the file compiles under `noUnusedParameters`. The instantiations of a generic type over a basic type, such as `ID[User]` and `ID[Job]`, share one Zod schema, `IDSchema`.
+The CLI preserves generic declarations. A type parameter the TypeScript declaration never uses, such as `T` in `type ID[T any] string`, gets a leading underscore, `ID<_T>`, so the file compiles under `noUnusedParameters`. The instantiations of a generic type over a basic type, such as `ID[User]` and `ID[Job]`, share one Zod schema, `IDSchema`.
+
+When a generic type contains a fixed array, the client can also use a concrete declaration for each instantiation. For example, `Packet[T]` with fields `Payload []T` and `Check [2]T` needs a string payload for `Packet[byte]` and a number array for `Packet[int]`. Both type arguments would otherwise appear as `number`. The schema uses the same concrete type for an unchecked `zod_omit` field.
 
 Procedure paths become nested objects:
 
