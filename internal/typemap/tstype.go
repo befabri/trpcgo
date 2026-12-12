@@ -93,15 +93,10 @@ func (o Opaque) References() map[string]bool {
 	return refs
 }
 
-// bindTypeArguments binds the free parameters in t's tstype tags. Go
+// A tagBinder binds free parameters in tstype tags. Go
 // substitutes the typed parts of an instantiation, but leaves struct tags
 // as written. Stop where the origin used a parameter. Its argument can have
 // tags of its own, in a different scope.
-func bindTypeArguments(t, origin Type, argument func(string) Type) Type {
-	b := tagBinder{argument: argument}
-	return b.bind(t, origin)
-}
-
 type tagBinder struct {
 	argument func(string) Type
 	scope    *types.Scope

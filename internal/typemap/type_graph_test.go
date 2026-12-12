@@ -117,6 +117,55 @@ type Input struct {
 	}
 }
 
+// An alias or named pointer expanded inside a generic declaration can
+// contain a tag naming a generated type shadowed by a parameter.
+func TestSpecializationUsesTheDeclaringTagScope(t *testing.T) {
+	pkg := graphTypes(t, `
+type T struct{ Name string }
+type Hidden *struct { Value any `+"`tstype:\"T\"`"+` }
+type Child = struct { Value any `+"`tstype:\"T\"`"+` }
+type Outer[_ any, T any] struct {
+    Child Child
+    Hide Hidden
+    List [2]T
+    Echo []T `+"`tstype:\"Array<T>\"`"+`
+}
+type Input struct { A Outer[bool, int]; B T }`)
+	m := NewMapper(nil)
+	m.Tree(pkg.Scope().Lookup("Input").Type())
+	for _, d := range m.Defs() {
+		if d.Name != "Outer" {
+			continue
+		}
+		fields := d.Specializations[0].Fields
+		for i, want := range []string{"{ Value: T }", "{ Value: T }", "number[]", "Array<number>"} {
+			if got := Print(fields[i].Tree); got != want {
+				t.Errorf("%s = %s, want %s", fields[i].Name, got, want)
+			}
+		}
+		return
+	}
+	t.Fatal("missing Outer")
+}
+
+// Compiled exports need not have lexical scopes or source positions.
+func TestSpecializationBindsTagsWithoutPositions(t *testing.T) {
+	pkg := types.NewPackage("example.com/fixture", "fixture")
+	param := types.NewTypeParam(types.NewTypeName(token.NoPos, pkg, "T", nil), types.NewInterfaceType(nil, nil).Complete())
+	field := types.NewField(token.NoPos, pkg, "Items", types.NewSlice(param), false)
+	box := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "Box", nil), types.NewStruct([]*types.Var{field}, []string{`tstype:"Array<T>"`}), nil)
+	box.SetTypeParams([]*types.TypeParam{param})
+	concrete, err := types.Instantiate(nil, box, []types.Type{types.Typ[types.Int]}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := NewMapper(nil)
+	m.Tree(concrete)
+	if got := Print(m.Defs()[0].Specializations[0].Fields[0].Tree); got != "Array<number>" {
+		t.Fatalf("specialized tag = %s", got)
+	}
+}
+
 func TestAnonymousFieldMetadataAndNameResolution(t *testing.T) {
 	pkg := graphTypes(t, "type Node struct { Inline struct { Count int8 `json:\"count\" validate:\"min=1\"`; Secret string `json:\"secret\" zod_omit:\"true\"`; Next *Node }; Items []struct { Count int8 `validate:\"min=1\"` } }")
 	mapper := NewMapper(nil)

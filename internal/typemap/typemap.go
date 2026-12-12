@@ -96,12 +96,12 @@ type Field struct {
 // Mapper maps Go types to TypeScript types and collects interface definitions.
 type Mapper struct {
 	validation      *ValidationProgram
-	defs            map[string]TypeDef  // key = TypeID (fully-qualified)
-	seen            map[string]bool     // key = TypeID (fully-qualified)
-	names           map[string]string   // TypeID → short name (for display name resolution)
-	metas           map[string]TypeMeta // AST metadata keyed by TypeID
-	resolved        map[string]string   // cached: TypeID → display name
-	specializations map[string]TypeDef  // Fully qualified instantiated type → concrete schema definition.
+	defs            map[string]TypeDef        // key = TypeID (fully-qualified)
+	seen            map[string]bool           // key = TypeID (fully-qualified)
+	names           map[string]string         // TypeID → short name (for display name resolution)
+	metas           map[string]TypeMeta       // AST metadata keyed by TypeID
+	resolved        map[string]string         // cached: TypeID → display name
+	specializations map[string]specialization // Fully qualified instantiated type → concrete schema definition.
 
 	// Types being converted or described within the current definition.
 	// Recursion through an anonymous struct re-enters them without passing a
@@ -213,7 +213,7 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 		seen:            make(map[string]bool),
 		names:           make(map[string]string),
 		metas:           metas,
-		specializations: make(map[string]TypeDef),
+		specializations: make(map[string]specialization),
 		converting:      new(typeutil.Map),
 		describing:      new(typeutil.Map),
 		trees:           make(map[types.Type]mapped),
@@ -260,6 +260,12 @@ func (m *Mapper) inProgress(list []types.Type) bool {
 	return false
 }
 
+// Only the mapper needs the scope of a declaration's type parameters.
+type specialization struct {
+	TypeDef
+	scope *types.Scope
+}
+
 // Defs returns all collected TypeScript type definitions, sorted by name.
 // References use the final display names.
 func (m *Mapper) Defs() []TypeDef {
@@ -272,8 +278,8 @@ func (m *Mapper) Defs() []TypeDef {
 		d = ResolveTypeDef(d, display)
 		for _, instance := range m.specializations {
 			if strings.HasPrefix(instance.ID, d.ID+"[") {
-				resolved := ResolveTypeDef(instance, display)
-				bindSpecialization(&resolved, d)
+				resolved := ResolveTypeDef(instance.TypeDef, display)
+				bindSpecialization(&resolved, d, instance.scope)
 				d.Specializations = append(d.Specializations, resolved)
 			}
 		}
@@ -289,23 +295,24 @@ func (m *Mapper) Defs() []TypeDef {
 // A concrete specialization no longer declares its type parameters. Bind
 // free uses in its tags before either generator copies fields into another
 // declaration, where a name can mean something else.
-func bindSpecialization(d *TypeDef, origin TypeDef) {
+func bindSpecialization(d *TypeDef, origin TypeDef, scope *types.Scope) {
 	args := d.Instance.(Ref).Args
 	argument := func(name string) Type {
-		if i := slices.Index(origin.TypeParams, name); i >= 0 {
+		if i := slices.Index(origin.TypeParams, name); i >= 0 && name != "_" {
 			return args[i]
 		}
 		return nil
 	}
+	b := tagBinder{argument: argument, scope: scope}
 	if d.Alias != nil {
-		d.Alias = bindTypeArguments(d.Alias, origin.Alias, argument)
+		d.Alias = b.bind(d.Alias, origin.Alias)
 		d.Underlying.Tree = d.Alias
 		return
 	}
-	d.Fields = bindTypeArguments(Object{Fields: d.Fields}, Object{Fields: origin.Fields}, argument).(Object).Fields
+	d.Fields = b.bind(Object{Fields: d.Fields}, Object{Fields: origin.Fields}).(Object).Fields
 	for i, base := range d.Bases {
 		if i < len(origin.Bases) {
-			d.Bases[i].Base = bindTypeArguments(base.Base, origin.Bases[i].Base, argument)
+			d.Bases[i].Base = b.bind(base.Base, origin.Bases[i].Base)
 		}
 	}
 }
@@ -447,11 +454,7 @@ func (m *Mapper) bindTypeArguments(t, origin Type, params *types.TypeParamList, 
 		}
 		return nil
 	}
-	scope := typeParameterScope(params)
-	if scope == nil {
-		return bindTypeArguments(t, origin, argument)
-	}
-	b := tagBinder{argument: argument, scope: scope}
+	b := tagBinder{argument: argument, scope: typeParameterScope(params)}
 	return b.bind(t, origin)
 }
 

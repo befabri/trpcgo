@@ -266,7 +266,7 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 		return
 	}
 	name = SpecializationName(name, id)
-	m.specializations[id] = TypeDef{} // Register before walking a recursive body.
+	m.specializations[id] = specialization{} // Register before walking a recursive body.
 	defer m.definitionScope()()
 	m.names[id] = name
 	m.resolved = nil
@@ -281,7 +281,7 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 		d.Alias = m.Tree(t.Underlying())
 		d.Underlying = &Field{Tree: d.Alias}
 	}
-	m.specializations[id] = d
+	m.specializations[id] = specialization{d, typeParameterScope(t.TypeParams())}
 }
 
 // SpecializationName returns the schema name of id, an instantiation of the
