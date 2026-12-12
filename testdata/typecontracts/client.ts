@@ -5,6 +5,10 @@ import type { AppRouter, RouterInputs, RouterOutputs, User } from './trpc';
 type ArrayItems = { tags: string[] | null }[];
 type ArrayInput = Assert<Equal<RouterInputs['lookup']['array'], ArrayItems>>;
 type ArrayOutput = Assert<Equal<RouterOutputs['lookup']['array'], ArrayItems>>;
+type ArrayLabels = Assert<Equal<RouterOutputs['lookup']['labels'], string[]>>;
+type ArrayFields = { labels: string[]; discount: (string | null)[] };
+type ShelfInput = Assert<Equal<RouterInputs['lookup']['shelf'], ArrayFields>>;
+type ShelfOutput = Assert<Equal<RouterOutputs['lookup']['shelf'], ArrayFields>>;
 type CreateInputContract = Assert<Equal<RouterInputs['user']['create'], {
   name: string;
   email: string;

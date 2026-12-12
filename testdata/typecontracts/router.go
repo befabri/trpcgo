@@ -109,6 +109,16 @@ type LookupInput struct {
 	Direct  map[string]Pair[Item] `json:"direct"`
 }
 
+// A fixed array of labels holds strings. Only a pointer to a label has
+// a nil zero value, even through a chain of aliases.
+type ItemLabel = Label[Item]
+type ShelfLabel = ItemLabel
+
+type Shelf struct {
+	Labels   [2]ItemLabel   `json:"labels"`
+	Discount [2]*ShelfLabel `json:"discount"`
+}
+
 func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 	r := trpcgo.NewRouter(opts...)
 	trpcgo.MustMutation(r, "user.create", func(context.Context, CreateUserInput) (User, error) {
@@ -148,6 +158,12 @@ func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 	})
 	trpcgo.MustVoidQuery(r, "lookup.direct", func(context.Context) (map[string]Pair[Item], error) {
 		return nil, nil
+	})
+	trpcgo.MustVoidQuery(r, "lookup.labels", func(context.Context) ([2]ItemLabel, error) {
+		return [2]ItemLabel{}, nil
+	})
+	trpcgo.MustMutation(r, "lookup.shelf", func(_ context.Context, shelf Shelf) (Shelf, error) {
+		return shelf, nil
 	})
 	// An anonymous struct holds the generic types of LookupInput, and two
 	// instantiations TypeScript writes alike.

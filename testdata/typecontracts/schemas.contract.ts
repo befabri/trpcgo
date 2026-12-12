@@ -1,11 +1,12 @@
 import type { input, output } from 'zod';
 import type { Assert, Equal } from './assertions';
-import type { CreateUserInput, LookupInput, Overrides, RouterInputs, RouterOutputs, Team } from './trpc';
-import { CreateUserInputSchema as standard, LookupInputSchema, OverridesSchema, TeamSchema } from './schemas';
+import type { CreateUserInput, LookupInput, Overrides, RouterInputs, RouterOutputs, Shelf, Team } from './trpc';
+import { CreateUserInputSchema as standard, LookupInputSchema, OverridesSchema, ShelfSchema, TeamSchema } from './schemas';
 import {
   CreateUserInputSchema as mini,
   LookupInputSchema as LookupInputMini,
   OverridesSchema as OverridesMini,
+  ShelfSchema as ShelfMini,
   TeamSchema as TeamMini,
 } from './schemas-mini';
 
@@ -141,3 +142,10 @@ const forwardedLookup: LookupInput = LookupInputSchema.parse({ aliased: pairs, d
 const forwardedLookupMini: LookupInput = LookupInputMini.parse({ aliased: pairs, direct: pairs });
 void forwardedLookup;
 void forwardedLookupMini;
+
+// The fixed arrays of aliases parse to what the procedure takes.
+const shelf = { labels: ['a'], discount: [null] };
+const forwardedShelf: Shelf = ShelfSchema.parse(shelf);
+const forwardedShelfMini: Shelf = ShelfMini.parse(shelf);
+void forwardedShelf;
+void forwardedShelfMini;

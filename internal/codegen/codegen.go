@@ -586,6 +586,12 @@ func (p *goArrayPlan) reference(n typemap.Ref, context bool) (typemap.Ref, bool)
 	if !ok || def.Kind == typemap.TypeDefUnion || !context && !p.concrete[name] {
 		return n, false
 	}
+	// A scalar alias such as UserName = Name[string] uses the schema of
+	// Name, with no arguments. It has no members whose shape could change
+	// in an array. Keep the alias, which already supplies the arguments.
+	if _, scalar := def.Alias.(typemap.Prim); scalar && def.Instance == nil && name != n.DisplayName() {
+		return n, false
+	}
 	ref := typemap.Ref{ID: p.variant(name, context)}
 	if def.Instance == nil && len(def.TypeParams) > 0 {
 		ref.Args = n.Args
