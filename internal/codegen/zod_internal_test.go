@@ -241,6 +241,33 @@ func TestPublicGoConstantsRemainOpen(t *testing.T) {
 	}
 }
 
+// An anonymous struct is emitted inline even through an alias. Its fields
+// determine the dependencies of the surrounding schema, including cycles.
+func TestZodInlineAliasDependencies(t *testing.T) {
+	row := typemap.Object{Fields: []typemap.Field{
+		{Name: "item", Tree: typemap.Ref{ID: "Item"}},
+		{Name: "parent", Tree: typemap.Ref{ID: "Parent"}, Optional: true},
+		{Name: "extra", Tree: typemap.Ref{ID: "Extra"}, ZodOmit: true},
+	}}
+	alias := typemap.Ref{ID: "Row", Go: &typemap.GoInfo{Inline: typemap.Info(row).Inline}}
+	defs := map[string]typemap.TypeDef{
+		"Parent": {Name: "Parent", Fields: []typemap.Field{{Name: "rows", Tree: typemap.Array{Elem: alias}}}},
+		"Row":    {Name: "Row", Kind: typemap.TypeDefAlias, Alias: row},
+		"Item":   {Name: "Item"},
+		"Extra":  {Name: "Extra"},
+	}
+	roots := map[string]bool{"Parent": true}
+	plan := topologicalSort(transitiveReachable(roots, defs), defs)
+	if !slices.Equal(plan.Order, []string{"Item", "Parent"}) || !plan.Cycles["Parent"]["Parent"] {
+		t.Errorf("unexpected dependencies through inline alias: %+v", plan)
+	}
+	roots["Row"] = true
+	plan = topologicalSort(transitiveReachable(roots, defs), defs)
+	if !slices.Equal(plan.Order, []string{"Item", "Parent", "Row"}) {
+		t.Errorf("unexpected order for explicit alias root: %v", plan.Order)
+	}
+}
+
 func TestZodUnvalidatedTypesFollowValidatorTraversal(t *testing.T) {
 	profile := typemap.TypeDef{Name: "Profile", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{
 		{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "name", Validate: []typemap.ValidateRule{{Tag: "required"}}},

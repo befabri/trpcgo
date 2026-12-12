@@ -152,6 +152,15 @@ type FixedArrayAliases struct {
 	Values FixedArrayNamed `json:"values" validate:"dive,gte=0"`
 }
 
+type FixedArrayRow = struct {
+	Tags []string `json:"tags"`
+}
+
+type FixedArrayRows struct {
+	Rows [2]FixedArrayRow `json:"rows"`
+	Next *FixedArrayRows  `json:"next,omitempty"`
+}
+
 type FixedArrayNilPointers struct {
 	Values [2]*int `json:"values" validate:"dive,omitnil,min=1"`
 }

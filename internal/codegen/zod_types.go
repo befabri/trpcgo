@@ -24,6 +24,20 @@ func schemaName(t typemap.Type) string {
 	return ""
 }
 
+// schemaFieldType follows the value the field's schema emits. An alias for
+// an anonymous struct can have a schema of its own as a procedure input,
+// but a field writes out the struct in the surrounding validation and array
+// context. Its dependencies and lazy type must follow those same fields.
+func schemaFieldType(t typemap.Type) typemap.Type {
+	t = typemap.Schema(t)
+	if ref, ok := t.(typemap.Ref); ok {
+		if inline := typemap.Info(ref).Inline; inline != nil {
+			return typemap.Object{Fields: inline.Fields, Refinements: inline.Refinements}
+		}
+	}
+	return t
+}
+
 func schemaRefs(t typemap.Type) []string {
 	var refs []string
 	visitType(t, true, func(node typemap.Type) {

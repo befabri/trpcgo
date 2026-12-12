@@ -151,6 +151,9 @@ var FixedArrayCases = []Case{
 	{Name: "fixed-array/structs/repeated-element-merge-and-tail-zero", Type: "FixedArrayStructs", JSON: `{"values":[{"name":"one","count":1},{"name":"two","count":2}],"values":[{"count":3}]}`, Valid: true, Raw: true},
 	{Name: "fixed-array/alias/padding", Type: "FixedArrayAliases", JSON: `{"values":[1]}`, Valid: true},
 	{Name: "fixed-array/alias/truncation", Type: "FixedArrayAliases", JSON: `{"values":[1,2,"bad"]}`, Valid: true},
+	{Name: "fixed-array/alias/row-padding", Type: "FixedArrayRows", JSON: `{"rows":[]}`, Valid: true},
+	{Name: "fixed-array/alias/recursive-rows", Type: "FixedArrayRows", JSON: `{"rows":[{"tags":["a"]}],"next":{"rows":[{"tags":null}]}}`, Valid: true},
+	{Name: "fixed-array/alias/invalid-row", Type: "FixedArrayRows", JSON: `{"rows":[],"next":{"rows":[{"tags":[1]}]}}`, Valid: false},
 	{Name: "fixed-array/nil/pointer-padding", Type: "FixedArrayNilPointers", JSON: `{"values":[1]}`, Valid: true},
 	{Name: "fixed-array/nil/pointer-all-padding", Type: "FixedArrayNilPointers", JSON: `{"values":[]}`, Valid: true},
 	{Name: "fixed-array/nil/pointer-explicit-null", Type: "FixedArrayNilPointers", JSON: `{"values":[null,1]}`, Valid: true},
@@ -240,6 +243,7 @@ func init() {
 		inputFixture[FixedArrayRequiredMaps](),
 		inputFixture[FixedArrayRequiredPointers](),
 		inputFixture[FixedArrayRequiredStructs](),
+		inputFixture[FixedArrayRows](),
 		inputFixture[FixedArrayStructs](),
 	)
 }

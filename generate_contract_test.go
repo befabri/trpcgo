@@ -332,6 +332,9 @@ type RequiredPointerOutput = core.output<typeof schemas.FixedArrayRequiredPointe
 type RequiredPointerOutputExact = Assert<Equal<RequiredPointerOutput, { values: number[] }>>;
 type RecursiveArrayOutput = core.output<typeof schemas.FixedArrayNilRecursiveSchema>;
 type RecursiveElement = RecursiveArrayOutput['values'][number];
+type Rows = core.output<typeof schemas.FixedArrayRowsSchema>;
+type NestedRow = NonNullable<Rows['next']>['rows'][number];
+type PaddedRowTags = Assert<Equal<NestedRow['tags'], string[] | null>>;
 const nilRecursiveElement: RecursiveElement = { value: 0, next: null, children: null };
 // @ts-expect-error contextual recursive values must retain numeric scalar types
 const badRecursiveElement: RecursiveElement = { value: 'wrong', next: null, children: null };
@@ -345,6 +348,8 @@ assertArray(!schemas.FixedArrayNilItemSchema.safeParse({ pointer: null, items: n
 assertArray(schemas.FixedArrayNilItemSchema.safeParse({ pointer: 1, items: [], lookup: {}, bytes: '' }).success, 'ordinary non-null control failed');
 const nested = schemas.FixedArrayNilRecursiveSchema.parse({ values: [{ next: { value: 1 } }] });
 assertArray(nested.values[0]?.next?.value === 1 && nested.values[0]?.next?.children === null, 'new pointer target did not receive Go zero fields');
+const rows = schemas.FixedArrayRowsSchema.parse({ rows: [], next: { rows: [{ tags: ['a'] }] } });
+assertArray(rows.rows[0]?.tags === null && rows.next?.rows[1]?.tags === null, 'an alias lost its nil slice during padding');
 const original = { values: [{ pointer: 1 }] };
 schemas.FixedArrayNilStructsSchema.parse(original);
 assertArray(JSON.stringify(original) === '{"values":[{"pointer":1}]}', 'array decoding mutated its object input');
@@ -453,11 +458,12 @@ const slices: RouterInputs['FixedArrayNilSlices'] = schemas.FixedArrayNilSlicesS
 const structs: RouterInputs['FixedArrayNilStructs'] = schemas.FixedArrayNilStructsSchema.parse({values:[]});
 const recursive: RouterInputs['FixedArrayNilRecursive'] = schemas.FixedArrayNilRecursiveSchema.parse({values:[]});
 const aliases: RouterInputs['FixedArrayNilAliases'] = schemas.FixedArrayNilAliasesSchema.parse({values:[]});
+const rows: RouterInputs['FixedArrayRows'] = schemas.FixedArrayRowsSchema.parse({rows:[],next:{rows:[]}});
 // @ts-expect-error ordinary structs retain their existing null policy
 const ordinary: FixedArrayNilItem = {pointer:null,items:null,lookup:null,bytes:null};
 // @ts-expect-error ordinary recursive nodes retain their existing null policy
 const ordinaryNode: FixedArrayNilNode = {value:0,next:null,children:null};
-void [pointers,maps,slices,structs,recursive,aliases,ordinary,ordinaryNode];
+void [pointers,maps,slices,structs,recursive,aliases,rows,ordinary,ordinaryNode];
 `
 
 const fixedArrayOutputAssertions = `

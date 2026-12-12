@@ -668,11 +668,6 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 	}
 	var base string
 	switch {
-	case info.Inline != nil:
-		var out strings.Builder
-		ew := newErrWriter(&out)
-		nested.writeObjectExpression(ew, *info.Inline, nil)
-		base = out.String()
 	case f.JSONString:
 		return wrap(typemap.ZodType(f, style))
 	case info.GoKind == "[]byte" && scope.Element != nil:
@@ -728,7 +723,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 
 		case typemap.Object:
 			var out strings.Builder
-			nested.writeObjectExpression(newErrWriter(&out), typemap.TypeDef{Fields: n.Fields}, nil)
+			nested.writeObjectExpression(newErrWriter(&out), typemap.TypeDef{Fields: n.Fields, Refinements: n.Refinements}, nil)
 			base = out.String()
 		case typemap.Prim:
 			if n.Name == "never" {
@@ -779,7 +774,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 
 func schemaContainer(f typemap.Field, scope typemap.ValidationScope) typemap.Type {
 	info := f.Go()
-	t := typemap.Schema(f.Tree)
+	t := schemaFieldType(f.Tree)
 	if _, named := t.(typemap.Ref); named && scope.Element != nil && info.Element != nil {
 		switch info.GoKind {
 		case "array", "slice":

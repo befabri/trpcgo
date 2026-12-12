@@ -386,7 +386,7 @@ func visitType(t typemap.Type, schema bool, visit func(typemap.Type)) {
 		return
 	}
 	if schema {
-		t = typemap.Schema(t)
+		t = schemaFieldType(t)
 	}
 	visit(t)
 	child := func(t typemap.Type) { visitType(t, schema, visit) }
