@@ -341,36 +341,26 @@ func typeParameters(def typemap.TypeDef) string {
 // a parameter's constraint. A property may have a parameter's name without
 // using it, at any depth of a field's type.
 func usedTypeParameters(def typemap.TypeDef) []bool {
-	return parameterUses(def, false)
+	return parameterUses(def, publicView)
 }
 
 func schemaUsesTypeParameter(def typemap.TypeDef) bool {
-	return slices.Contains(parameterUses(def, true), true)
+	return slices.Contains(parameterUses(def, schemaView), true)
 }
 
-func parameterUses(def typemap.TypeDef, schema bool) []bool {
+func parameterUses(def typemap.TypeDef, view typeView) []bool {
 	identifiers := make(map[string]bool)
-	scan := func(t typemap.Type) {
-		visitType(t, schema, func(node typemap.Type) {
-			switch n := node.(type) {
-			case typemap.Param:
-				identifiers[n.Name] = true
-			case typemap.Opaque:
-				maps.Copy(identifiers, typemap.TypeScriptTypeReferences(n.Source))
-			}
-		})
-	}
-	for _, base := range def.Bases {
-		scan(base.Base)
-	}
-	for _, f := range def.Fields {
-		if !schema || !f.ZodOmit {
-			scan(f.Tree)
+	record := func(node typemap.Type) {
+		switch n := node.(type) {
+		case typemap.Param:
+			identifiers[n.Name] = true
+		case typemap.Opaque:
+			maps.Copy(identifiers, typemap.TypeScriptTypeReferences(n.Source))
 		}
 	}
-	scan(def.Alias)
+	visitDeclaration(def, view, record)
 	for _, bound := range def.Bounds {
-		scan(bound)
+		visitType(bound, view, record)
 	}
 	used := make([]bool, len(def.TypeParams))
 	for i, name := range def.TypeParams {
@@ -379,17 +369,34 @@ func parameterUses(def typemap.TypeDef, schema bool) []bool {
 	return used
 }
 
-// visitType follows either the public declaration or the types a schema
-// needs. Omitted fields and overrides have different roles on those paths.
-func visitType(t typemap.Type, schema bool, visit func(typemap.Type)) {
+// The public view keeps generic arguments and tstype tags. The other
+// views follow concrete Go instantiations. Only schema dependencies skip
+// zod_omit fields, whose public types still depend on fixed arrays.
+type typeView uint8
+
+const (
+	publicView typeView = iota
+	concreteView
+	schemaView
+)
+
+func visitDeclaration(def typemap.TypeDef, view typeView, visit func(typemap.Type)) {
+	visitType(typemap.Object{Fields: def.Fields}, view, visit)
+	visitType(def.Alias, view, visit)
+	for _, base := range def.Bases {
+		visitType(base.Base, view, visit)
+	}
+}
+
+func visitType(t typemap.Type, view typeView, visit func(typemap.Type)) {
 	if t == nil {
 		return
 	}
-	if schema {
+	if view != publicView {
 		t = schemaFieldType(t)
 	}
 	visit(t)
-	child := func(t typemap.Type) { visitType(t, schema, visit) }
+	child := func(t typemap.Type) { visitType(t, view, visit) }
 	switch n := t.(type) {
 	case typemap.Ref:
 		for _, a := range n.Args {
@@ -402,7 +409,7 @@ func visitType(t typemap.Type, schema bool, visit func(typemap.Type)) {
 		child(n.Value)
 	case typemap.Object:
 		for _, f := range n.Fields {
-			if !schema || !f.ZodOmit {
+			if view != schemaView || !f.ZodOmit {
 				child(f.Tree)
 			}
 		}
@@ -514,7 +521,7 @@ type goArrayPlan struct {
 	byName map[string]typemap.TypeDef
 	// concrete marks the specializations whose types hold a fixed array.
 	// Public TS arguments alone cannot distinguish Box[int] from Box[*int],
-	// so generic instances are planned from the graph the schemas use.
+	// so generic instances are planned from the concrete Go types.
 	concrete map[string]bool
 	// variants holds the $GoType and $GoArray declarations by name.
 	variants map[string]typemap.TypeDef
@@ -523,7 +530,6 @@ type goArrayPlan struct {
 func newGoArrayPlan(defs []typemap.TypeDef) *goArrayPlan {
 	p := &goArrayPlan{
 		byName:   make(map[string]typemap.TypeDef),
-		concrete: make(map[string]bool),
 		variants: make(map[string]typemap.TypeDef),
 	}
 	for _, def := range defs {
@@ -532,12 +538,39 @@ func newGoArrayPlan(defs []typemap.TypeDef) *goArrayPlan {
 			p.byName[instance.Name] = instance
 		}
 	}
-	for name, def := range p.byName {
-		if def.Instance != nil {
-			p.concrete[name] = zodNeedsFixedArrays(p.byName, transitiveReachable(map[string]bool{name: true}, p.byName))
-		}
-	}
 	return p
+}
+
+// fixedArraySpecializations follows references back from each fixed array
+// to the declarations that contain it. Follow the concrete Go types here:
+// an omitted Packet[T] field still makes its container depend on the wire
+// type of Packet[T], even though the schema never validates that field.
+func fixedArraySpecializations(defs map[string]typemap.TypeDef) map[string]bool {
+	parents := make(map[string][]string)
+	var pending []string
+	for name, def := range defs {
+		visitDeclaration(def, concreteView, func(node typemap.Type) {
+			switch n := node.(type) {
+			case typemap.Ref:
+				target := n.DisplayName()
+				parents[target] = append(parents[target], name)
+			case typemap.Array:
+				if typemap.Info(n).ArrayLen != nil {
+					pending = append(pending, name)
+				}
+			}
+		})
+	}
+	concrete := make(map[string]bool)
+	for i := 0; i < len(pending); i++ {
+		name := pending[i]
+		if _, seen := concrete[name]; seen {
+			continue
+		}
+		concrete[name] = defs[name].Instance != nil
+		pending = append(pending, parents[name]...)
+	}
+	return concrete
 }
 
 // variant returns the name of the copy of the declaration name written for
@@ -583,8 +616,19 @@ func (p *goArrayPlan) reference(n typemap.Ref, context bool) (typemap.Ref, bool)
 		name = ref.DisplayName()
 	}
 	def, ok := p.byName[name]
-	if !ok || def.Kind == typemap.TypeDefUnion || !context && !p.concrete[name] {
+	if !ok || def.Kind == typemap.TypeDefUnion {
 		return n, false
+	}
+	if !context {
+		if def.Instance == nil {
+			return n, false
+		}
+		if p.concrete == nil {
+			p.concrete = fixedArraySpecializations(p.byName)
+		}
+		if !p.concrete[name] {
+			return n, false
+		}
 	}
 	// A scalar alias such as UserName = Name[string] uses the schema of
 	// Name, with no arguments. It has no members whose shape could change

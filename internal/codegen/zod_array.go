@@ -9,32 +9,6 @@ import (
 	"github.com/befabri/trpcgo/internal/typemap"
 )
 
-func zodNeedsFixedArrays(defs map[string]typemap.TypeDef, reachable map[string]bool) bool {
-	var field func(typemap.Field) bool
-	var definition func(typemap.TypeDef) bool
-	field = func(f typemap.Field) bool {
-		if f.ZodOmit {
-			return false
-		}
-		info := f.Go()
-		return info.ArrayLen != nil || info.Inline != nil && definition(*info.Inline) || info.Element != nil && field(typemap.Field{Tree: info.Element})
-	}
-	definition = func(d typemap.TypeDef) bool {
-		for _, f := range d.Fields {
-			if field(f) {
-				return true
-			}
-		}
-		return d.Underlying != nil && field(*d.Underlying)
-	}
-	for name := range reachable {
-		if definition(defs[name]) {
-			return true
-		}
-	}
-	return false
-}
-
 func writeZodArrayHelpers(m *zodModule, order []string, defs map[string]typemap.TypeDef) {
 	m.addSource(`function $goEmbeddedPresent(value: unknown, names: readonly string[]): boolean {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -192,47 +166,55 @@ func zodWrapFixedArray(schema string, field, element typemap.Field) string {
 	return "$goFixedArray(" + schema + ", " + strconv.FormatInt(*field.Go().ArrayLen, 10) + ", () => " + zodZeroValue(element) + ", " + typemap.ZodParameters([]string{"value", "previous"}, merge) + " => " + merge + ")"
 }
 
-// zodArrayContexts returns the types reached through a fixed array. Go fills
+// zodArrayTypes returns the types reached through a fixed array. Go fills
 // an array with zero values, including nil pointers, maps and slices inside
 // zero structs, so these types get private schema variants that admit null
 // where the ordinary schema does not.
-func zodArrayContexts(defs map[string]typemap.TypeDef, reachable map[string]bool) map[string]bool {
+// Omitted fields need the corresponding public types in each context.
+func zodArrayTypes(declarations []typemap.TypeDef, defs map[string]typemap.TypeDef, reachable map[string]bool) (map[string]bool, zodPassthrough) {
+	var public zodPassthrough
 	contexts := make(map[string]bool)
-	var visitField func(typemap.Field, bool)
-	visitDefinition := func(def typemap.TypeDef, context bool) {
+	var visitField func(typemap.Field, bool, []string)
+	visitDefinition := func(def typemap.TypeDef, context bool, params []string) {
 		for _, field := range def.Fields {
-			if !field.ZodOmit {
-				visitField(field, context)
+			if field.ZodOmit {
+				if public.arrays == nil {
+					public.arrays = newGoArrayPlan(declarations)
+					public.types = make(map[string]typemap.TypeDef)
+				}
+				visitType(public.fieldType(field, context), publicView, public.references(params))
+			} else {
+				visitField(field, context, params)
 			}
 		}
 		if def.Underlying != nil {
-			visitField(*def.Underlying, context)
+			visitField(*def.Underlying, context, params)
 		}
 	}
-	visitField = func(field typemap.Field, context bool) {
+	visitField = func(field typemap.Field, context bool, params []string) {
 		if field.Go().Inline != nil {
-			visitDefinition(*field.Go().Inline, context)
+			visitDefinition(*field.Go().Inline, context, params)
 			return
 		}
 		ts := schemaName(field.Tree)
 		if field.Go().Element != nil {
 			if _, array := typemap.Schema(field.Tree).(typemap.Array); field.Go().ArrayLen != nil || array {
-				visitField(typemap.Field{Tree: field.Go().Element}, context || field.Go().ArrayLen != nil)
+				visitField(typemap.Field{Tree: field.Go().Element}, context || field.Go().ArrayLen != nil, params)
 			} else if _, ok := typemap.Schema(field.Tree).(typemap.Record); ok {
-				visitField(typemap.Field{Tree: field.Go().Element}, context)
+				visitField(typemap.Field{Tree: field.Go().Element}, context, params)
 			}
 		}
 		if context {
 			if def, exists := defs[ts]; exists && def.Kind != typemap.TypeDefUnion && !contexts[ts] {
 				contexts[ts] = true
-				visitDefinition(def, true)
+				visitDefinition(def, true, def.TypeParams)
 			}
 		}
 	}
 	for name := range reachable {
-		visitDefinition(defs[name], false)
+		visitDefinition(defs[name], false, defs[name].TypeParams)
 	}
-	return contexts
+	return contexts, public
 }
 
 func (e zodSchemaEmitter) schemaName(name string) string {
@@ -283,6 +265,7 @@ func shapeFields(fields []typemap.Field, context, wireOnly bool, variants zodVar
 	for i, f := range out {
 		if f.ZodOmit {
 			out[i].Optional = true
+			out[i].Tree = variants.passthrough.fieldType(f, context)
 			continue
 		}
 		scope, _ := typemap.FieldValidationScope(f)

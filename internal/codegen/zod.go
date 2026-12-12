@@ -58,12 +58,12 @@ export type $ZodVersionCheck = $ZodSupported<$ZodOutdated>;
 
 // WriteZodSchemas writes Zod 4 validation schemas for all procedure input types,
 // the definitions [ZodOptions.Roots] names, and their transitive dependencies.
-func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, style typemap.ZodStyle, opts ZodOptions) error {
+func WriteZodSchemas(w io.Writer, procs []ProcEntry, declarations []typemap.TypeDef, style typemap.ZodStyle, opts ZodOptions) error {
 	var config zodconfig.Config
 	if opts.Validation != nil {
 		config = opts.Validation.Config
 	}
-	defs = schemaDefinitions(defs)
+	defs := schemaDefinitions(declarations)
 	if err := uniqueDefinitionNames(defs); err != nil {
 		return err
 	}
@@ -99,10 +99,6 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, sty
 	if err != nil {
 		return err
 	}
-	passthrough := zodPassthroughTypes(defsByName, reachable)
-	// Schemas need flattened fields. Omitted fields still refer to the
-	// original TypeScript declarations, including their bases.
-	public := defsByName
 	defsByName, err = expandZodInheritance(defsByName, reachable)
 	if err != nil {
 		return err
@@ -128,7 +124,7 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, sty
 	for _, declaration := range customDeclarations {
 		module.add(declaration)
 	}
-	arrayContexts := zodArrayContexts(defsByName, reachable)
+	arrayContexts, passthrough := zodArrayTypes(declarations, defsByName, reachable)
 	collections := zodRootCollections(defsByName, reachable)
 	unvalidated := zodUnvalidatedTypes(defsByName, reachable, collections)
 	emitter := zodSchemaEmitter{arrayContexts: arrayContexts, unvalidatedTypes: unvalidated, rootCollections: collections, passthroughTypes: passthrough, style: style, allowUnknownFields: opts.AllowUnknownFields, structRules: structRules, checks: newZodSchemaChecks()}
@@ -140,7 +136,7 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, sty
 	writeZodArrayHelpers(&body, plan.Order, defsByName)
 	writeZodArrayRuleHelpers(&body, plan.Order, defsByName)
 	writeZodRefinementHelpers(&body)
-	writeZodShapeTypes(&body, plan, defsByName, public, zodVariants{contexts: arrayContexts, unvalidated: unvalidated, collections: collections, passthrough: passthrough})
+	writeZodShapeTypes(&body, plan, defsByName, zodVariants{contexts: arrayContexts, unvalidated: unvalidated, collections: collections, passthrough: passthrough})
 
 	schema := func(e zodSchemaEmitter, def typemap.TypeDef) {
 		e.typeParams = def.TypeParams
@@ -322,7 +318,7 @@ type zodSchemaEmitter struct {
 	unvalidated        bool            // Emitting the rule-free variant of a type validator never enters.
 	unvalidatedTypes   map[string]bool // Types that get a rule-free variant; see zodUnvalidatedTypes.
 	rootCollections    map[string]bool // Collections whose exported schema validates their structs; see zodRootCollections.
-	passthroughTypes   map[string]bool // Shape declarations for zod_omit field types; see zodPassthroughTypes.
+	passthroughTypes   zodPassthrough  // Public types of zod_omit fields in each array context.
 	typeParams         []string        // Type parameters of the generic declaration the schema is written from.
 	style              typemap.ZodStyle
 	allowUnknownFields bool
@@ -389,9 +385,10 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 			// shape declarations, so parsed values stay assignable to the
 			// procedure input. It is optional because Zod objects reject an
 			// absent key otherwise.
-			ts := zodPassthroughType(f, zodTypeNames{typeParams: e.typeParams, declared: func(name string) (string, bool) {
-				return "$" + name, e.passthroughTypes[name]
-			}})
+			names := zodTypeNames{typeParams: e.typeParams, declared: func(name string) (string, bool) {
+				return "$" + name, e.passthroughTypes.has(name)
+			}}
+			ts := names.printer().Print(e.passthroughTypes.fieldType(f, e.arrayContext))
 			passthrough := typemap.ZodOptional("z.custom<"+ts+">()", style)
 			ew.printf("  %s: %s,\n", typemap.QuotePropName(f.Name), passthrough)
 			continue

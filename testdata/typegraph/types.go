@@ -139,6 +139,38 @@ type GenericExtendedInput struct {
 	Wide   GenericDerived[int16] `json:"wide"`
 }
 
+// Both byte and int map to number, but their slices have different JSON
+// types. Check makes the client choose concrete declarations for Packet.
+type Packet[T any] struct {
+	Payload []T        `json:"payload"`
+	Check   [2]T       `json:"check"`
+	Next    *Packet[T] `json:"next,omitempty"`
+}
+
+type PacketLink struct {
+	Data Packet[byte] `json:"data"`
+	Next *PacketLink  `json:"next,omitempty"`
+}
+
+type PacketRow struct {
+	Data Packet[byte] `json:"data,omitempty" zod_omit:"true"`
+	Next *PacketRow   `json:"next,omitempty"`
+}
+
+type PacketContainer[T any] struct {
+	Data Packet[T] `json:"data,omitempty" zod_omit:"true"`
+}
+
+type OmittedPacketInput struct {
+	Container PacketContainer[byte] `json:"container"`
+	Data      Packet[byte]          `json:"data,omitempty" zod_omit:"true"`
+	Numbers   Packet[int]           `json:"numbers,omitempty" zod_omit:"true"`
+	Link      PacketLink            `json:"link,omitempty" zod_omit:"true"`
+	Batch     [2]PacketLink         `json:"batch,omitempty" zod_omit:"true"`
+	Rows      [2]PacketRow          `json:"rows" validate:"dive"`
+	Checked   int                   `json:"checked" validate:"min=1"`
+}
+
 // The omitted types in OmittedInheritanceInput bind the parameter of
 // Inherited to different types, including a type that embeds it.
 type Inherited[T any] struct {

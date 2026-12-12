@@ -40,7 +40,7 @@ func schemaFieldType(t typemap.Type) typemap.Type {
 
 func schemaRefs(t typemap.Type) []string {
 	var refs []string
-	visitType(t, true, func(node typemap.Type) {
+	visitType(t, schemaView, func(node typemap.Type) {
 		if r, ok := node.(typemap.Ref); ok {
 			refs = append(refs, r.DisplayName())
 		}
@@ -50,76 +50,67 @@ func schemaRefs(t typemap.Type) []string {
 
 func definitionRefs(def typemap.TypeDef) []string {
 	var refs []string
-	for _, f := range def.Fields {
-		if !f.ZodOmit {
-			refs = append(refs, schemaRefs(f.Tree)...)
+	visitDeclaration(def, schemaView, func(node typemap.Type) {
+		if r, ok := node.(typemap.Ref); ok {
+			refs = append(refs, r.DisplayName())
 		}
-	}
-	refs = append(refs, schemaRefs(def.Alias)...)
-	for _, b := range def.Bases {
-		refs = append(refs, schemaRefs(b.Base)...)
-	}
+	})
 	return refs
 }
 
-// zodPassthroughTypes finds the named types that zod_omit fields reference,
-// with every type their declarations reference in turn. The module declares
-// their shapes without emitting schemas, which could fail on rules the omission
-// exists to avoid.
-func zodPassthroughTypes(defs map[string]typemap.TypeDef, reachable map[string]bool) map[string]bool {
-	passthrough := make(map[string]bool)
-	var include func(string)
-	public := func(t typemap.Type, params []string) {
-		visitType(t, false, func(node typemap.Type) {
-			switch n := node.(type) {
-			case typemap.Ref:
-				include(n.DisplayName())
-			case typemap.Opaque:
-				for name := range typemap.TypeScriptTypeReferences(n.Source) {
-					if !slices.Contains(params, name) {
-						include(name)
-					}
+// zodPassthrough holds the public declarations needed by zod_omit. Like
+// the client, the schema can need a concrete specialization (for example
+// []T at T = byte) or a variant that admits nil values inside a fixed
+// array. Neither the omitted fields nor their dependencies need validation.
+type zodPassthrough struct {
+	arrays *goArrayPlan
+	types  map[string]typemap.TypeDef
+}
+
+func (p zodPassthrough) has(name string) bool {
+	_, ok := p.types[name]
+	return ok
+}
+
+func (p zodPassthrough) fieldType(f typemap.Field, context bool) typemap.Type {
+	if p.arrays == nil {
+		return f.Tree
+	}
+	t, _ := p.arrays.fieldType(f.Tree, context)
+	return t
+}
+
+// references collects the public types a declaration needs, including
+// names in tstype tags that are free in its scope.
+func (p zodPassthrough) references(params []string) func(typemap.Type) {
+	return func(node typemap.Type) {
+		switch n := node.(type) {
+		case typemap.Ref:
+			p.include(n.DisplayName())
+		case typemap.Opaque:
+			for name := range typemap.TypeScriptTypeReferences(n.Source) {
+				if !slices.Contains(params, name) {
+					p.include(name)
 				}
 			}
-		})
+		}
 	}
-	include = func(name string) {
-		def, ok := defs[name]
-		if !ok || passthrough[name] {
+}
+
+func (p zodPassthrough) include(name string) {
+	if p.has(name) {
+		return
+	}
+	d, planned := p.arrays.variants[name]
+	if !planned {
+		def, ok := p.arrays.byName[name]
+		if !ok {
 			return
 		}
-		passthrough[name] = true
-		for _, f := range def.Fields {
-			public(f.Tree, def.TypeParams)
-		}
-		public(def.Alias, def.TypeParams)
-		for _, base := range def.Bases {
-			public(base.Base, def.TypeParams)
-		}
+		d = p.arrays.definition(def, false)
 	}
-	for name := range reachable {
-		d := defs[name]
-		omitted := func(fields []typemap.Field) {
-			for _, f := range fields {
-				if f.ZodOmit {
-					public(f.Tree, d.TypeParams)
-				}
-			}
-		}
-		nested := func(node typemap.Type) {
-			if obj, ok := node.(typemap.Object); ok {
-				omitted(obj.Fields)
-			}
-		}
-		omitted(d.Fields)
-		for _, f := range d.Fields {
-			if !f.ZodOmit {
-				visitType(f.Tree, true, nested)
-			}
-		}
-		visitType(d.Alias, true, nested)
-	}
-	return passthrough
+	p.types[name] = d // Register before following recursive references.
+	visitDeclaration(d, publicView, p.references(d.TypeParams))
 }
 
 // A type can be both a schema dependency and the public type of a
@@ -127,17 +118,17 @@ func zodPassthroughTypes(defs map[string]typemap.TypeDef, reachable map[string]b
 // adjusts optionality for validation.
 const zodShapePrefix = "$goShape$"
 
-func schemaShapeName(name string, passthrough map[string]bool) string {
-	if passthrough[name] {
+func schemaShapeName(name string, passthrough zodPassthrough) string {
+	if passthrough.has(name) {
 		return zodShapePrefix + name
 	}
 	return name
 }
 
 // writeZodShapeTypes declares the types the schemas are annotated with. defs
-// holds the definitions the schemas are written from, and public the
-// declarations of the TypeScript file, which the types of omitted fields keep.
-func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs, public map[string]typemap.TypeDef, variants zodVariants) {
+// holds the flattened schema definitions. Omitted fields keep their public
+// declarations, including their bases.
+func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.TypeDef, variants zodVariants) {
 	roots := make(map[string]bool)
 	for name := range plan.Cycles {
 		roots[name] = true
@@ -150,10 +141,10 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs, public map[string]typ
 	}
 	reachable := transitiveReachable(roots, defs)
 	shapeName := func(name string) (string, bool) {
-		if _, ok := defs[name]; ok || variants.passthrough[name] {
+		if _, ok := defs[name]; ok || variants.passthrough.has(name) {
 			return "$" + name, true
 		}
-		if original, ok := strings.CutPrefix(name, zodShapePrefix); ok && variants.passthrough[original] {
+		if original, ok := strings.CutPrefix(name, zodShapePrefix); ok && variants.passthrough.has(original) {
 			return "$" + name, true
 		}
 		for _, prefix := range []string{zodArrayWirePrefix, zodArrayPrefix} {
@@ -173,14 +164,15 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs, public map[string]typ
 	for _, name := range names {
 		scheduled[name] = true
 	}
-	for _, name := range slices.Sorted(maps.Keys(variants.passthrough)) {
+	public := variants.passthrough.types
+	for _, name := range slices.Sorted(maps.Keys(public)) {
 		if !scheduled[name] {
 			names = append(names, name)
 		}
 	}
 	for _, name := range names {
-		if variants.passthrough[name] {
-			writePublicShape(m, public[name], public, shapeName)
+		if d, ok := public[name]; ok {
+			writePublicShape(m, d, public, shapeName)
 		}
 		def, ok := defs[name]
 		if !ok || !reachable[name] {
@@ -250,12 +242,6 @@ func (n zodTypeNames) override(ts string) string {
 		}
 		return name
 	})
-}
-
-// Omitted fields keep their public type, including type arguments and
-// overrides inside anonymous structs.
-func zodPassthroughType(f typemap.Field, names zodTypeNames) string {
-	return names.printer().Print(f.Tree)
 }
 
 func (n zodTypeNames) printer() typemap.Printer {
@@ -354,7 +340,7 @@ type zodVariants struct {
 	contexts    map[string]bool
 	unvalidated map[string]bool
 	collections map[string]bool
-	passthrough map[string]bool
+	passthrough zodPassthrough
 }
 
 // zodRootCollections finds the named slices, arrays and maps whose elements

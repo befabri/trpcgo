@@ -772,6 +772,39 @@ void [assigned, same, element, entry, scalar, dropped];
 	runTypeGraphContract(t, []string{"OmittedInheritanceInput"}, script)
 }
 
+func TestZodOmittedSpecializationsMatchClient(t *testing.T) {
+	script := `
+import { OmittedPacketInputSchema } from './schemas';
+import type { OmittedPacketInput } from './trpc';
+const data = { payload: 'AA==', check: [1, 2] };
+const padded = { payload: null, check: [0, 0] };
+const input: OmittedPacketInput = {
+ container: { data },
+ data: { ...data, next: data },
+ numbers: { payload: [1], check: [] },
+ link: { data, next: { data } },
+ batch: [{ data: padded }],
+ rows: [{ data: padded, next: { data } }],
+ checked: 1,
+};
+const parsed = OmittedPacketInputSchema.parse(input);
+const assigned: OmittedPacketInput = parsed;
+const direct: string = parsed.data!.next!.payload;
+const contained: string = parsed.container.data!.payload;
+const numbers: number[] = parsed.numbers!.payload;
+const nested: string = parsed.link!.next!.data.payload;
+const batch: typeof parsed.batch = input.batch;
+const rows: typeof parsed.rows = input.rows;
+// @ts-expect-error a byte slice is a base64 string, even under a recursive reference
+const wrong: number[] = parsed.rows[0]!.next!.data!.payload;
+if (parsed.data !== input.data || parsed.batch !== input.batch) throw new Error('omitted data was transformed');
+if (!OmittedPacketInputSchema.safeParse({ ...input, data: false }).success) throw new Error('omitted data was validated');
+if (OmittedPacketInputSchema.safeParse({ ...input, checked: 0 }).success) throw new Error('checked field lost its rule');
+void [assigned, direct, contained, numbers, nested, batch, rows, wrong];
+`
+	runTypeGraphContract(t, []string{"OmittedPacketInput"}, script)
+}
+
 func TestZodExplicitRequiredOverridesOmission(t *testing.T) {
 	script := `
 import {RequiredOmitInputSchema} from './schemas';
