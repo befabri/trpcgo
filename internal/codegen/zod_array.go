@@ -279,6 +279,17 @@ func shapeFields(fields []typemap.Field, context, wireOnly bool, variants zodVar
 }
 
 func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, context, wireOnly bool, variants zodVariants) typemap.Type {
+	shape, nullable := zodArrayDeclaredShape(field, scope, context, wireOnly, variants)
+	if nullable {
+		return typemap.Union{Members: []typemap.Type{shape, typemap.Prim{Name: "null"}}}
+	}
+	return shape
+}
+
+// zodArrayDeclaredShape returns the shape of field without the null of a nil
+// Go zero, and whether a fixed array admits that null. A declaration names
+// the shape alone: each reference to it adds the null.
+func zodArrayDeclaredShape(field typemap.Field, scope typemap.ValidationScope, context, wireOnly bool, variants zodVariants) (shape typemap.Type, nullable bool) {
 	if wireOnly {
 		scope = typemap.ValidationScope{}
 		field.ValidateOmitempty = false
@@ -286,12 +297,11 @@ func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, con
 	field.Tree = scope.Resolve(field.Tree)
 	field.Validate = scope.Rules
 	field.ElementValidate = nil
-	nullable := context && zodArrayNilPredicate(field) != "false"
+	nullable = context && zodArrayNilPredicate(field) != "false"
 	childScope := typemap.ValidationScope{}
 	if scope.Element != nil {
 		childScope = *scope.Element
 	}
-	var shape typemap.Type
 	switch n := schemaContainer(field, scope).(type) {
 	case typemap.Object:
 		shape = shapeFields(n.Fields, context, wireOnly, variants)
@@ -319,12 +329,9 @@ func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, con
 		nullable = nullable && n.Name != "unknown"
 		shape = n
 	default:
-		return typemap.Prim{Name: "unknown"}
+		return typemap.Prim{Name: "unknown"}, false
 	}
-	if nullable {
-		return typemap.Union{Members: []typemap.Type{shape, typemap.Prim{Name: "null"}}}
-	}
-	return shape
+	return shape, nullable
 }
 
 // applyZodArrayRules applies field's rules to base. On a fixed array, required

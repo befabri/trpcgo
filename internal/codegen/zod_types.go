@@ -200,7 +200,7 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 					if variants.collections[name] && !context && !wireOnly {
 						scope = zodRootScope(def.Underlying.Go().Element)
 					}
-					t = zodArrayScopedShape(*def.Underlying, scope, context, wireOnly, variants)
+					t, _ = zodArrayDeclaredShape(*def.Underlying, scope, context, wireOnly, variants)
 				}
 				if t == nil {
 					shape = strings.Join(def.UnionMembers, " | ")

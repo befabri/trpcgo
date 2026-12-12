@@ -197,6 +197,21 @@ var FixedArrayCases = []Case{
 	{Name: "fixed-array/nil/named-slice-padding", Type: "FixedArrayNilAliases", JSON: `{"values":[]}`, Valid: true},
 	{Name: "fixed-array/nil/named-slice-positive", Type: "FixedArrayNilAliases", JSON: `{"values":[[1]]}`, Valid: true},
 	{Name: "fixed-array/nil/named-slice-rule", Type: "FixedArrayNilAliases", JSON: `{"values":[[0]]}`, Valid: false},
+	{Name: "fixed-array/named-length/padding", Type: "FixedArrayNamedLength", JSON: `{"values":[]}`, Valid: false},
+	{Name: "fixed-array/named-length/filled", Type: "FixedArrayNamedLength", JSON: `{"values":[[1],[0]]}`, Valid: true},
+	{Name: "fixed-array/named-length/empty", Type: "FixedArrayNamedLength", JSON: `{"values":[[1],[]]}`, Valid: false},
+	{Name: "fixed-array/named-length/null", Type: "FixedArrayNamedLength", JSON: `{"values":[[1],null]}`, Valid: false},
+	{Name: "fixed-array/recursive-dive/padding", Type: "FixedArrayForestRows", JSON: `{"rows":[]}`, Valid: true},
+	{Name: "fixed-array/recursive-dive/null", Type: "FixedArrayForestRows", JSON: `{"rows":[{"forest":null},{"forest":null}]}`, Valid: true},
+	{Name: "fixed-array/recursive-dive/no-descendants", Type: "FixedArrayForestRows", JSON: `{"rows":[{"forest":[[]]}]}`, Valid: true},
+	{Name: "fixed-array/recursive-dive/null-child", Type: "FixedArrayForestRows", JSON: `{"rows":[{"forest":[null]}]}`, Valid: true},
+	{Name: "fixed-array/recursive-dive/empty-leaf", Type: "FixedArrayForestRows", JSON: `{"rows":[{"forest":[[[]]]}]}`, Valid: false},
+	{Name: "fixed-array/recursive-dive/null-leaf", Type: "FixedArrayForestRows", JSON: `{"rows":[{"forest":[[null]]}]}`, Valid: false},
+	{Name: "fixed-array/recursive-dive/filled-leaf", Type: "FixedArrayForestRows", JSON: `{"rows":[{"forest":[[[[]]]]}]}`, Valid: true},
+	{Name: "fixed-array/recursive-map/padding", Type: "FixedArrayTrees", JSON: `{"nodes":[]}`, Valid: true},
+	{Name: "fixed-array/recursive-map/nested", Type: "FixedArrayTrees", JSON: `{"nodes":[{"tree":{"a":{"b":{}}}},{"tree":null}]}`, Valid: true},
+	{Name: "fixed-array/recursive-map/null-value", Type: "FixedArrayTrees", JSON: `{"nodes":[{"tree":{"a":{"b":null}}}]}`, Valid: true},
+	{Name: "fixed-array/recursive-map/wrong-leaf", Type: "FixedArrayTrees", JSON: `{"nodes":[{"tree":{"a":1}}]}`, Valid: false},
 }
 
 func init() {
@@ -230,7 +245,9 @@ func init() {
 		inputFixture[FixedArrayEmbeddedOptional](),
 		inputFixture[FixedArrayEmbeddedPointers](),
 		inputFixture[FixedArrayEmpty](),
+		inputFixture[FixedArrayForestRows](),
 		inputFixture[FixedArrayMinimumPointers](),
+		inputFixture[FixedArrayNamedLength](),
 		inputFixture[FixedArrayNested](),
 		inputFixture[FixedArrayNestedEmbeddedPointers](),
 		inputFixture[FixedArrayNilAliases](),
@@ -253,5 +270,6 @@ func init() {
 		inputFixture[FixedArrayRequiredStructs](),
 		inputFixture[FixedArrayRows](),
 		inputFixture[FixedArrayStructs](),
+		inputFixture[FixedArrayTrees](),
 	)
 }

@@ -312,8 +312,13 @@ func (m *zodModule) write(w io.Writer) error {
 // zodSchemaEmitter carries module capabilities through named, anonymous and
 // container schemas. Every nested object uses the same decoding policy.
 type zodSchemaEmitter struct {
-	skipValidation     bool
-	arrayContext       bool
+	skipValidation bool
+	arrayContext   bool
+	// declares is set for the schema a declaration names. In a fixed array
+	// the Go zero of a named slice, map or pointer is nil, and each reference
+	// admits that null with the rules of its own field, so the declaration
+	// must not admit it first.
+	declares           bool
 	arrayContexts      map[string]bool
 	unvalidated        bool            // Emitting the rule-free variant of a type validator never enters.
 	unvalidatedTypes   map[string]bool // Types that get a rule-free variant; see zodUnvalidatedTypes.
@@ -589,6 +594,7 @@ func (e zodSchemaEmitter) writeAlias(ew *errWriter, def typemap.TypeDef, cycles 
 	if def.Underlying != nil {
 		underlying = *def.Underlying
 	}
+	e.declares = true
 	zodStr := e.fieldToZod(underlying)
 	if e.rootCollections[def.Name] && !e.arrayContext && !e.skipValidation {
 		// The exported schema validates the collection as a procedure input,
@@ -624,6 +630,11 @@ func (e zodSchemaEmitter) fieldToZod(f typemap.Field) string {
 }
 
 func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.ValidationScope) string {
+	nullable := e.arrayContextNullable
+	if e.declares {
+		nullable = func(schema string, _ typemap.Field) string { return schema }
+		e.declares = false
+	}
 	if e.skipValidation {
 		scope = typemap.ValidationScope{}
 		f.ValidateOmitempty = false
@@ -649,9 +660,9 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		if typemap.ZodFieldOptional(field) && typemap.HasCustomZodRule(field.Validate) {
 			// An absent optional key never reaches its schema, so the containing
 			// object emits this missing-value check.
-			return typemap.ZodOptional(e.arrayContextNullable(schema, field), style)
+			return typemap.ZodOptional(nullable(schema, field), style)
 		}
-		return typemap.ApplyZodOptional(e.arrayContextNullable(schema, field), field, style)
+		return typemap.ApplyZodOptional(nullable(schema, field), field, style)
 	}
 	// A dive composes a named container from its underlying elements.
 	t := schemaContainer(f, scope)

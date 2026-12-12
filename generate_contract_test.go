@@ -389,6 +389,7 @@ func TestZodFixedArrayClientContract(t *testing.T) {
 			}
 			list := types.NewSlice(pointerBox)
 			sourceProcs = append(sourceProcs, analysis.Procedure{Path: "genericPointerList", Type: "query", OutputType: list})
+			sourceProcs = append(sourceProcs, analysis.Procedure{Path: "treeNodes", Type: "query", OutputType: types.NewArray(pkg.types["FixedArrayTreeNode"], 2)})
 			gen := codegen.Prepare(&analysis.Result{Procedures: sourceProcs}, pkg.metas, nil)
 			writeStaticContract(t, dir, mini, gen.Procs, gen.Defs, codegen.ZodOptions{})
 		} else {
@@ -405,6 +406,7 @@ func TestZodFixedArrayClientContract(t *testing.T) {
 				return input, nil
 			})
 			trpcgo.MustVoidQuery(r, "genericPointerList", func(context.Context) ([]validationcontract.ArrayClientBox[*int], error) { return nil, nil })
+			trpcgo.MustVoidQuery(r, "treeNodes", func(context.Context) (nodes [2]validationcontract.FixedArrayTreeNode, err error) { return nodes, nil })
 			trpcgo.MustQuery(r, "generic", func(_ context.Context, input validationcontract.ArrayClientGenericInput) (validationcontract.ArrayClientGenericInput, error) {
 				return input, nil
 			})
@@ -475,7 +477,12 @@ type MapInputElements = Assert<Equal<RouterInputs['FixedArrayNilMaps']['values']
 type SliceInputElements = Assert<Equal<RouterInputs['FixedArrayNilSlices']['values'][number], number[] | null>>;
 type StructPointer = Assert<Equal<typeof structOutput.values[number]['pointer'], number | null | undefined>>;
 type RecursiveValue = Assert<Equal<typeof recursiveOutput.values[number]['value'], number>>;
-void [pointerOutput,structOutput,recursiveOutput];
+// A recursive map keeps its own nulls at every level, as a whole output too.
+const trees: RouterInputs['FixedArrayTrees'] = schemas.FixedArrayTreesSchema.parse({nodes:[{tree:{a:{b:null}}}]});
+const treeNodes: RouterOutputs['treeNodes'] = trees.nodes;
+type TreeValue = Assert<Equal<NonNullable<typeof treeNodes[number]['tree']>[string], typeof treeNodes[number]['tree']>>;
+const forests: RouterInputs['FixedArrayForestRows'] = schemas.FixedArrayForestRowsSchema.parse({rows:[{forest:[[null]]}]});
+void [pointerOutput,structOutput,recursiveOutput,trees,treeNodes,forests];
 `
 
 const arrayZeroContextAssertions = `

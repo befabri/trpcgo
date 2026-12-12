@@ -234,6 +234,32 @@ type FixedArrayNilAliases struct {
 	Values [2]FixedArrayNilSlice `json:"values" validate:"dive,max=1,dive,min=1"`
 }
 
+// A rule on a named slice applies to the slice a client sends, and its nil
+// Go zero in a padded element has no length.
+type FixedArrayNamedLength struct {
+	Values [2]FixedArrayNilSlice `json:"values" validate:"dive,min=1"`
+}
+
+// A fixed array pads its rows with zero values, so every level of the
+// recursive slice a rule reaches can be nil.
+type FixedArrayForestRow struct {
+	Forest ContainerForest `json:"forest" validate:"dive,dive,min=1"`
+}
+
+type FixedArrayForestRows struct {
+	Rows [2]FixedArrayForestRow `json:"rows" validate:"dive"`
+}
+
+type FixedArrayTree map[string]FixedArrayTree
+
+type FixedArrayTreeNode struct {
+	Tree FixedArrayTree `json:"tree"`
+}
+
+type FixedArrayTrees struct {
+	Nodes [2]FixedArrayTreeNode `json:"nodes"`
+}
+
 type FixedArrayEmbeddedBase struct {
 	Name  string `json:"name" validate:"required"`
 	Count int    `json:"count" validate:"gte=0"`

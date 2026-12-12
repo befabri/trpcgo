@@ -613,6 +613,8 @@ func (p *goArrayPlan) extendableShape(d typemap.TypeDef) typemap.TypeDef {
 }
 
 // definition returns def with the types of its members chosen for context.
+// What an alias stands for is written without the null of a nil Go zero,
+// which each reference to the alias adds.
 func (p *goArrayPlan) definition(def typemap.TypeDef, context bool) typemap.TypeDef {
 	if len(def.Bases) > 0 {
 		def = p.extendableShape(def)
@@ -622,7 +624,7 @@ func (p *goArrayPlan) definition(def typemap.TypeDef, context bool) typemap.Type
 		def.Fields[i].Tree, _ = p.fieldType(f.Tree, context)
 	}
 	if def.Alias != nil {
-		def.Alias, _ = p.fieldType(def.Alias, context)
+		def.Alias, _ = p.shape(def.Alias, context)
 	}
 	for i, base := range def.Bases {
 		def.Bases[i].Base, _ = p.fieldType(base.Base, context)
