@@ -1057,11 +1057,96 @@ export const rows: ReadonlyArray<string[]> | undefined = value.listing?.Items;
 	}
 }
 
-// A type parameter that a tstype names shadows a generated type of the same
-// name, as it does in TypeScript. The declaration an omitted field keeps
-// declares the parameter, and the schema of an instantiation leaves it
-// unknown. Reflection sees no type parameters, so only the static mapper has
-// the case.
+// An inherited field's tstype is scoped to its declaring generic type.
+// The tag may also bind names of its own, including its type argument's
+// name in the TypeScript or Zod module.
+func TestInheritedOmittedOverrideArguments(t *testing.T) {
+	dir := t.TempDir()
+	symlinkNodeModules(t, dir)
+	writeTestSources(t, dir, map[string]string{"fixture.go": `package fixture
+type Owner struct { ID int }
+type U struct { Other bool }
+type T struct { ID string }
+type Tagged[U any] struct {
+    External string ` + "`" + `json:"external,omitempty" tstype:"{ external: T; own: U }" zod_omit:"true"` + "`" + `
+    Items []U ` + "`" + `json:"items,omitempty" tstype:"ReadonlyArray<U>" zod_omit:"true"` + "`" + `
+    Project string ` + "`" + `json:"project,omitempty" tstype:"<Owner>(value: U) => Owner" zod_omit:"true"` + "`" + `
+    Pick string ` + "`" + `json:"pick,omitempty" tstype:"<$Owner>(value: U) => $Owner" zod_omit:"true"` + "`" + `
+    Rows []struct {
+        Data string ` + "`" + `json:"data,omitempty" tstype:"{ U: U }" zod_omit:"true"` + "`" + `
+    } ` + "`" + `json:"rows" tstype:"Array<{ data?: { U: U } }>"` + "`" + `
+}
+type Direct struct {
+    Tagged[Owner] ` + "`" + `tstype:",extends"` + "`" + `
+    Next *Direct ` + "`" + `json:"next,omitempty"` + "`" + `
+}
+type Indirect[T any] struct { Tagged[[]T] ` + "`" + `tstype:",extends"` + "`" + ` }
+type Listing[T any] struct { Indirect[T] ` + "`" + `tstype:",extends"` + "`" + ` }
+type Entries[T any] []struct {
+    Value string ` + "`" + `json:"value,omitempty" tstype:"{ value: T }" zod_omit:"true"` + "`" + `
+}
+type Embedded[V any] struct {
+    Label string
+    Values []V ` + "`" + `json:"values,omitempty" tstype:"ReadonlyArray<V>" zod_omit:"true"` + "`" + `
+}
+type Promoted[T any] struct { Embedded[[]T] }
+type Flattened struct {
+    Embedded[int] ` + "`" + `tstype:",extends"` + "`" + `
+    Label string
+}
+type Input struct {
+    Direct Direct
+    Nested Listing[string]
+    Entries Entries[bool]
+    Promoted Promoted[string]
+    Flattened Flattened
+    Other U
+    Used T
+}`})
+	pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
+	mapper := typemap.NewMapper(nil)
+	input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		writeStaticContract(t, dir, mini, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
+		writeTestSources(t, dir, map[string]string{"check.ts": `import type { Input, Owner } from './trpc';
+import { InputSchema } from './schemas';
+const owner: Owner = { ID: 8 };
+const input: Input = {
+ Direct: { items: [owner], rows: [{ data: { U: owner } }], next: { rows: [] } },
+ Nested: { items: [['a']], rows: [{ data: { U: ['a'] } }], external: { external: { ID: 'x' }, own: ['a'] } },
+ Entries: [{ value: { value: true } }],
+ Promoted: { Label: 'a', values: [['b']] },
+ Flattened: { Label: 'c', values: [1] },
+ Other: { Other: true },
+ Used: { ID: 'x' },
+};
+const parsed = InputSchema.parse(input);
+const assigned: Input = parsed;
+const nested: string[] = parsed.Nested.rows[0]!.data!.U;
+const actual: Owner = parsed.Direct.items![0]!;
+const entry: boolean = parsed.Entries[0]!.value!.value;
+const external: string = parsed.Nested.external!.external.ID;
+const promoted: string[] = parsed.Promoted.values![0]!;
+const flattened: number = parsed.Flattened.values![0]!;
+function use(next: NonNullable<typeof parsed.Direct.next>) {
+ const projected: number = next.project!<number>(owner);
+ const picked: string = next.pick!<string>(owner);
+ // @ts-expect-error the local type parameter is only the return type
+ next.project!<string>('wrong');
+ // @ts-expect-error the tag's $Owner must not capture the argument
+ next.pick!<number>(123);
+ return [projected, picked];
+}
+if (parsed.Direct.items !== input.Direct.items || parsed.Direct.rows[0]!.data !== input.Direct.rows[0]!.data) throw new Error('an omitted field changed');
+void [assigned, nested, actual, entry, external, promoted, flattened, use];
+`})
+		assertTypeScriptCompiles(t, dir, "check.ts")
+		runTypeScript(t, dir, "check.ts")
+	})
+}
+
+// A type parameter in a tstype shadows a generated type of the same
+// name in a generic declaration and in each concrete schema.
 func TestOmittedOverrideParameterShadowsGeneratedType(t *testing.T) {
 	dir := t.TempDir()
 	symlinkNodeModules(t, dir)
@@ -1089,7 +1174,7 @@ const input: Input = { ignored: { Value: ['a'] }, chain: { next: { seen: ['b'] }
 const parsed = InputSchema.parse(input);
 export const ignored: Input["ignored"] = parsed.ignored;
 export const kept: Equal<typeof parsed.ignored, Input["ignored"]> = true;
-export const seen: Equal<NonNullable<typeof parsed.chain.next>["seen"], Array<unknown> | undefined> = true;
+export const seen: Equal<NonNullable<typeof parsed.chain.next>["seen"], Array<string> | undefined> = true;
 if (parsed.ignored !== input.ignored || parsed.chain.next?.seen !== input.chain.next?.seen) throw new Error('unvalidated field was not preserved');
 if (InputSchema.safeParse({ ...input, needed: { ID: 'one' } }).success) throw new Error('validated field accepted a string');
 `})

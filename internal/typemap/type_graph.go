@@ -80,10 +80,6 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	for i, bound := range d.Bounds {
 		d.Bounds[i] = ResolveType(bound, display)
 	}
-	d.Arguments = maps.Clone(d.Arguments)
-	for k, arg := range d.Arguments {
-		d.Arguments[k] = ResolveType(arg, display)
-	}
 	d.UnionMembers = slices.Clone(d.UnionMembers)
 	d.Refinements = cloneRefinements(d.Refinements)
 	d.Fields = slices.Clone(d.Fields)

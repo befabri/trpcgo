@@ -382,9 +382,8 @@ type GenericMapInput struct {
 	Listed  ComparableList[Region]        `json:"listed"`
 }
 
-// Page types a field the schemas leave unchecked with its type parameter,
-// which the schema of an instantiation cannot name. Pick, ByKey and Element
-// declare a T of their own, which is no parameter of Page.
+// Items and First refer to Page's argument. Pick, ByKey and Element
+// declare a T of their own.
 type Page[T any] struct {
 	Items   []T    `json:"items,omitempty" tstype:"ReadonlyArray<T>" zod_omit:"true"`
 	First   *T     `json:"first,omitempty" tstype:"{ T: T } | null" zod_omit:"true"`

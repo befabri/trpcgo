@@ -84,6 +84,39 @@ func TestConcreteGenericMetadataPreservesKindsAndDeclarations(t *testing.T) {
 	}
 }
 
+// Only a tag declared inside the generic uses its parameter. A struct
+// supplied as that parameter may use the same name for a generated type.
+func TestSpecializationBindsOnlyItsOwnTags(t *testing.T) {
+	pkg := graphTypes(t, `
+type V struct{ ID int }
+type Box[V any] struct { Data V }
+type Promo[V any] struct { Label V }
+type Embedded[T any] = struct { Name string `+"`tstype:\"T\"`"+` }
+type Input struct {
+    Box Box[struct { Item string `+"`tstype:\"V\"`"+` }]
+    Promo[struct { Item string `+"`tstype:\"V\"`"+` }]
+    Embedded[bool]
+    Used V
+}`)
+	m := NewMapper(aliasMetas(pkg))
+	m.Tree(pkg.Scope().Lookup("Input").Type())
+	for _, d := range m.Defs() {
+		switch d.Name {
+		case "Box":
+			if got := Print(d.Specializations[0].Fields[0].Tree); got != "{ Item: V }" {
+				t.Errorf("supplied argument became %s", got)
+			}
+		case "Input":
+			if got := Print(d.Fields[1].Tree); got != "{ Item: V }" {
+				t.Errorf("promoted argument became %s", got)
+			}
+			if got := Print(d.Fields[2].Tree); got != "boolean" {
+				t.Errorf("promoted alias tag became %s", got)
+			}
+		}
+	}
+}
+
 func TestAnonymousFieldMetadataAndNameResolution(t *testing.T) {
 	pkg := graphTypes(t, "type Node struct { Inline struct { Count int8 `json:\"count\" validate:\"min=1\"`; Secret string `json:\"secret\" zod_omit:\"true\"`; Next *Node }; Items []struct { Count int8 `validate:\"min=1\"` } }")
 	mapper := NewMapper(nil)

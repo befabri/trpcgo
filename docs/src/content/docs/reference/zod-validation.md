@@ -126,7 +126,7 @@ Schemas follow the Go toolchain that generates them: its Unicode tables and its 
 ## Zod-Only Omit
 
 - A `zod_omit` field becomes an optional property with no runtime check, typed as the field's TypeScript type, such as `z.custom<string>().optional()`. Strict schemas accept the key, and its value passes through unchanged.
-- A `tstype` on a `zod_omit` field is its type in the schema as written, such as `z.custom<Array<string>>().optional()`. A generated type it names keeps its structure. With the CLI, a type parameter it names becomes `unknown`. Reflection has no type parameters, so a tag that names one does not compile there.
+- A `tstype` on a `zod_omit` field is its type in the schema as written, such as `z.custom<Array<string>>().optional()`. A generated type it names keeps its structure. The CLI fills in the type arguments of generic types, including inherited fields. For example, `tstype:"ReadonlyArray<T>"` in `Page[T]` becomes `ReadonlyArray<string>` in the schema for `Page[string]`. Reflection does not keep type parameter names, so a tag that names one does not compile there.
 - Named types used only by omitted fields get type-only declarations and no schema, so their rules never run.
 
 ## Limits

@@ -260,16 +260,6 @@ func writeJSDoc(ew *errWriter, comment, indent string) {
 // parameters.
 func declarationBody(def typemap.TypeDef) string {
 	printer := typemap.Printer{}
-	if len(def.Arguments) > 0 {
-		// A concrete array variant no longer declares its origin's
-		// parameters. Only free uses in a tag need substitution.
-		printer.Override = func(name string) string {
-			if arg, ok := def.Arguments[name]; ok {
-				return typemap.Print(arg)
-			}
-			return name
-		}
-	}
 	switch def.Kind {
 	case typemap.TypeDefInterface:
 		var b strings.Builder

@@ -37,13 +37,12 @@ type TypeDef struct {
 	Fields       []Field  // Kind == TypeDefInterface
 	UnionMembers []string // Kind == TypeDefUnion (TS-formatted values)
 
-	Underlying      *Field          // Go metadata of a union's or alias's underlying type.
-	Specializations []TypeDef       // Concrete generic schemas; TypeScript keeps the generic declaration.
-	Alias           Type            // Right-hand side of a type alias.
-	Bases           []Extend        // Embedded types that the interface extends.
-	Arguments       map[string]Type // Type parameters in tstype tags of this specialization.
-	Instance        Type            // Fully applied generic type of a concrete schema.
-	Bounds          []Type          // Constraints by parameter, nil where unconstrained.
+	Underlying      *Field    // Go metadata of a union's or alias's underlying type.
+	Specializations []TypeDef // Concrete generic schemas; TypeScript keeps the generic declaration.
+	Alias           Type      // Right-hand side of a type alias.
+	Bases           []Extend  // Embedded types that the interface extends.
+	Instance        Type      // Fully applied generic type of a concrete schema.
+	Bounds          []Type    // Constraints by parameter, nil where unconstrained.
 }
 
 // IsStringUnion reports whether this is a non-empty string-literal union.
@@ -273,10 +272,7 @@ func (m *Mapper) Defs() []TypeDef {
 		for _, instance := range m.specializations {
 			if strings.HasPrefix(instance.ID, d.ID+"[") {
 				resolved := ResolveTypeDef(instance, display)
-				resolved.Arguments = make(map[string]Type)
-				for i, arg := range resolved.Instance.(Ref).Args {
-					resolved.Arguments[d.TypeParams[i]] = arg
-				}
+				bindSpecialization(&resolved, d)
 				d.Specializations = append(d.Specializations, resolved)
 			}
 		}
@@ -287,6 +283,30 @@ func (m *Mapper) Defs() []TypeDef {
 		return cmp.Compare(a.Name, b.Name)
 	})
 	return result
+}
+
+// A concrete specialization no longer declares its type parameters. Bind
+// free uses in its tags before either generator copies fields into another
+// declaration, where a name can mean something else.
+func bindSpecialization(d *TypeDef, origin TypeDef) {
+	args := d.Instance.(Ref).Args
+	argument := func(name string) Type {
+		if i := slices.Index(origin.TypeParams, name); i >= 0 {
+			return args[i]
+		}
+		return nil
+	}
+	if d.Alias != nil {
+		d.Alias = bindTypeArguments(d.Alias, origin.Alias, argument)
+		d.Underlying.Tree = d.Alias
+		return
+	}
+	d.Fields = bindTypeArguments(Object{Fields: d.Fields}, Object{Fields: origin.Fields}, argument).(Object).Fields
+	for i, base := range d.Bases {
+		if i < len(origin.Bases) {
+			d.Bases[i].Base = bindTypeArguments(base.Base, origin.Bases[i].Base, argument)
+		}
+	}
 }
 
 // trackedEventPayload returns T for a trpcgo.TrackedEvent[T] or a pointer to
@@ -623,6 +643,26 @@ func (m *Mapper) collectFields(st *types.Struct, fields *[]Field, extends *[]Ext
 	return m.collectSchemaFields(st, fields, extends, nil, comments)
 }
 
+// Keep a generic alias that declares an anonymous struct. Its parameters
+// are in scope in that struct's tags even when its fields are promoted.
+func embeddedType(t types.Type) types.Type {
+	for {
+		a, ok := t.(*types.Alias)
+		if !ok {
+			return t
+		}
+		if _, own := a.Origin().Rhs().(*types.Struct); own && a.TypeArgs().Len() > 0 {
+			return a
+		}
+		t = a.Rhs()
+	}
+}
+
+type genericOwner interface {
+	TypeParams() *types.TypeParamList
+	TypeArgs() *types.TypeList
+}
+
 func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends *[]Extend, extendsAt *[]int, fieldComments map[int]string) []Refinement {
 	adapter := FieldAdapter[types.Type]{
 		Fields: func(t types.Type) []EmbeddedField[types.Type] {
@@ -635,10 +675,10 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends 
 			return fields
 		},
 		Struct: func(t types.Type) (types.Type, bool, bool) {
-			t = types.Unalias(t)
+			t = embeddedType(t)
 			ptr, pointer := t.(*types.Pointer)
 			if pointer {
-				t = types.Unalias(ptr.Elem())
+				t = embeddedType(ptr.Elem())
 			}
 			_, ok := t.Underlying().(*types.Struct)
 			return t, ok, pointer
@@ -658,7 +698,19 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends 
 			if inner == st {
 				comments = fieldComments
 			}
-			return m.collectField(inner.Field(index), inner.Tag(index), name, omitted, tag, hasTag, comments, index)
+			field := inner.Field(index)
+			f := m.collectField(field, inner.Tag(index), name, omitted, tag, hasTag, comments, index)
+			// A promoted field belongs to its embedded type. Its tags
+			// can use the parameters of that type, even in a generic outer
+			// declaration with different parameters.
+			if base, ok := owner.(genericOwner); ok && base.TypeArgs().Len() > 0 {
+				origin := m.Tree(field.Origin().Type())
+				if override, ok := f.Tree.(Opaque); ok {
+					origin = Opaque{Source: override.Source, Actual: origin}
+				}
+				f.Tree = m.bindTypeArguments(f.Tree, origin, base.TypeParams(), base.TypeArgs())
+			}
+			return f
 		},
 	}
 	mapped, bases, positions, refs := CollectJSONFields(types.Type(st), adapter, extends != nil)

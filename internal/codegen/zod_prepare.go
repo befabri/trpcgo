@@ -12,15 +12,12 @@ import (
 	"github.com/befabri/trpcgo/zodconfig"
 )
 
-// Concrete references already identify their schemas. Keep the parameters
-// of the originating declaration in scope for references in tstype tags.
+// Concrete references already identify their schemas. Specializations
+// carry bound tags and declare no type parameters of their own.
 func schemaDefinitions(defs []typemap.TypeDef) []typemap.TypeDef {
 	out := slices.Clone(defs)
 	for _, def := range defs {
-		for _, instance := range def.Specializations {
-			instance.TypeParams = def.TypeParams
-			out = append(out, instance)
-		}
+		out = append(out, def.Specializations...)
 	}
 	return out
 }
