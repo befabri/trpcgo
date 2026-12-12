@@ -172,7 +172,7 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 	}
 	for _, name := range names {
 		if d, ok := public[name]; ok {
-			writePublicShape(m, d, public, shapeName)
+			writePublicShape(m, d, shapeName)
 		}
 		def, ok := defs[name]
 		if !ok || !reachable[name] {
@@ -256,10 +256,7 @@ func (n zodTypeNames) printer() typemap.Printer {
 // writePublicShape keeps the inheritance of an omitted field's public
 // declaration. TypeScript binds each base's parameters to its arguments,
 // including in tstype tags, in the scope that declares them.
-func writePublicShape(m *zodModule, d typemap.TypeDef, public map[string]typemap.TypeDef, declared func(string) (string, bool)) {
-	if len(d.Bases) > 0 {
-		d = extendableShape(d, public)
-	}
+func writePublicShape(m *zodModule, d typemap.TypeDef, declared func(string) (string, bool)) {
 	p := zodTypeNames{declared: declared, bound: d.TypeParams}.printer()
 	name := "$" + d.Name + typeParameters(d)
 	var body string
@@ -288,35 +285,6 @@ func writePublicShape(m *zodModule, d typemap.TypeDef, public map[string]typemap
 		}
 	}
 	m.add(fmt.Sprintf("type %s = %s;", name, body))
-}
-
-// extendableShape follows expandZodInheritance for a base that maps to a
-// scalar such as time.Time. The type embedding it degrades to unknown, and
-// a type embedding that one inherits no fields from it.
-func extendableShape(d typemap.TypeDef, public map[string]typemap.TypeDef) typemap.TypeDef {
-	structBase := func(ext typemap.Extend) (typemap.TypeDef, bool) {
-		ref, named := ext.Base.(typemap.Ref)
-		base, ok := public[ref.DisplayName()]
-		return base, named && ok && base.Kind == typemap.TypeDefInterface
-	}
-	nonStruct := func(ext typemap.Extend) bool {
-		_, ok := structBase(ext)
-		return !ok
-	}
-	var bases []typemap.Extend
-	for _, ext := range d.Bases {
-		base, ok := structBase(ext)
-		if !ok {
-			d.Kind, d.Alias = typemap.TypeDefAlias, typemap.Prim{Name: "unknown"}
-			d.Fields, d.Bases = nil, nil
-			return d
-		}
-		if !slices.ContainsFunc(base.Bases, nonStruct) {
-			bases = append(bases, ext)
-		}
-	}
-	d.Bases = bases
-	return d
 }
 
 // shapeVariant selects which private schema variant a shape type describes.

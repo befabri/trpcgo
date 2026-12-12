@@ -1171,10 +1171,16 @@ func TestZodOmitKeepsInheritance(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, output)
 		}
 	}
+	var client bytes.Buffer
+	if err := codegen.WriteTypes(&client, defs); err != nil {
+		t.Fatal(err)
+	}
 	tstest.Run(t, map[string]string{
+		"client.ts":  client.String(),
 		"schemas.ts": output,
 		"main.ts": `import { InputSchema } from "./schemas";
-const input = { derived: { value: ["a"] }, partly: { label: "a" }, stamp: 1, stamped: { note: "a" }, name: "a" };
+import type { Input } from "./client";
+const input: Input = { derived: { value: ["a"] }, partly: { label: "a" }, stamp: 1, stamped: { note: "a" }, name: "a" };
 const parsed = InputSchema.parse(input);
 const element: string = parsed.derived!.value[0]!;
 const partial: string | undefined = parsed.partly!.value;

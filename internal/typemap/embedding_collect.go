@@ -89,8 +89,12 @@ func CollectJSONFields[T comparable](root T, a FieldAdapter[T], allowExtends boo
 					}
 					if !excluded && !parent.inherited && allowExtends && tag.Extends {
 						ext := Extend{Base: a.Base(base), Partial: pointer && !tag.Required}
-						extends = append(extends, ExtendsCandidate{Type: ext, Path: path})
-						child.inherited = true
+						// An alias of an anonymous struct has no interface for
+						// both generators to extend. Keep its fields here.
+						if _, inline := Schema(ext.Base).(Object); !inline {
+							extends = append(extends, ExtendsCandidate{Type: ext, Path: path})
+							child.inherited = true
+						}
 					}
 					nextCount[base]++
 					if nextCount[base] == 1 {

@@ -1520,11 +1520,42 @@ for (const input of [{ ...leaf, tags: [{ name: '' }] }, { ...leaf, inline: { z: 
 }
 
 func TestZodNonStructExtendsKeepsOtherSchemas(t *testing.T) {
-	forEachStyle(t, func(t *testing.T, mini bool) {
-		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
-		trpcgo.MustQuery(r, "time", func(context.Context, schemaissues.NonStructBase) (string, error) { return "", nil })
-		trpcgo.MustQuery(r, "tag", func(context.Context, schemaissues.Tag) (string, error) { return "", nil })
-		checkGeneratedZod(t, r, `import {TagSchema} from './schemas'; TagSchema.parse({name:'ok'}); if(TagSchema.safeParse({name:''}).success) throw new Error('unrelated validation lost');`)
+	forEachGeneration(t, func(t *testing.T, mini, static bool) {
+		dir := t.TempDir()
+		symlinkNodeModules(t, dir)
+		if static {
+			pkg := parseFixture(t, "schemaissues", "testdata/schemaissues/types.go")
+			m := typemap.NewMapper(map[string]typemap.TypeMeta{"schemaissues.InlineBase": {IsAlias: true}})
+			var procs []codegen.ProcEntry
+			for _, name := range []string{"NonStructBase", "Tag", "InlineDerived"} {
+				input := m.Tree(pkg.Scope().Lookup(name).Type())
+				procs = append(procs, codegen.ProcEntry{Path: name, ProcType: "query", Input: input, Output: typemap.Prim{Name: "string"}})
+			}
+			for i := range procs {
+				procs[i].Input = m.Resolve(procs[i].Input)
+			}
+			writeStaticContract(t, dir, mini, procs, m.Defs(), codegen.ZodOptions{})
+		} else {
+			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
+			t.Cleanup(func() { _ = r.Close() })
+			trpcgo.MustQuery(r, "time", func(context.Context, schemaissues.NonStructBase) (string, error) { return "", nil })
+			trpcgo.MustQuery(r, "tag", func(context.Context, schemaissues.Tag) (string, error) { return "", nil })
+			trpcgo.MustQuery(r, "inline", func(context.Context, schemaissues.InlineDerived) (string, error) { return "", nil })
+			writeTestSources(t, dir, map[string]string{"trpc.ts": generateTS(t, r), "schemas.ts": generateZod(t, r)})
+		}
+		writeTestSources(t, dir, map[string]string{"check.ts": `
+import type { NonStructBase, InlineDerived } from './trpc';
+import { NonStructBaseSchema, InlineDerivedSchema, TagSchema } from './schemas';
+const stamp: NonStructBase = NonStructBaseSchema.parse('2026-01-01T00:00:00Z');
+const row: InlineDerived = InlineDerivedSchema.parse({value:'ok', label:'sample'});
+const value: string = row.value;
+TagSchema.parse({name:'ok'});
+if (TagSchema.safeParse({name:''}).success) throw new Error('unrelated validation lost');
+if (InlineDerivedSchema.safeParse({...row, value:''}).success) throw new Error('embedded validation lost');
+void [stamp, value];
+`})
+		assertTypeScriptCompiles(t, dir, "check.ts")
+		runTypeScript(t, dir, "check.ts")
 	})
 }
 

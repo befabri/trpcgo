@@ -583,8 +583,40 @@ func (p *goArrayPlan) variant(name string, context bool) string {
 	return key
 }
 
+// extendableShape follows expandZodInheritance for a base that maps to a
+// scalar such as time.Time. The type embedding it degrades to unknown, and
+// a type embedding that one inherits no fields from it.
+func (p *goArrayPlan) extendableShape(d typemap.TypeDef) typemap.TypeDef {
+	structBase := func(ext typemap.Extend) (typemap.TypeDef, bool) {
+		ref, named := ext.Base.(typemap.Ref)
+		base, ok := p.byName[ref.DisplayName()]
+		return base, named && ok && base.Kind == typemap.TypeDefInterface
+	}
+	nonStruct := func(ext typemap.Extend) bool {
+		_, ok := structBase(ext)
+		return !ok
+	}
+	var bases []typemap.Extend
+	for _, ext := range d.Bases {
+		base, ok := structBase(ext)
+		if !ok {
+			d.Kind, d.Alias = typemap.TypeDefAlias, typemap.Prim{Name: "unknown"}
+			d.Fields, d.Bases = nil, nil
+			return d
+		}
+		if !slices.ContainsFunc(base.Bases, nonStruct) {
+			bases = append(bases, ext)
+		}
+	}
+	d.Bases = bases
+	return d
+}
+
 // definition returns def with the types of its members chosen for context.
 func (p *goArrayPlan) definition(def typemap.TypeDef, context bool) typemap.TypeDef {
+	if len(def.Bases) > 0 {
+		def = p.extendableShape(def)
+	}
 	def.Fields = slices.Clone(def.Fields)
 	for i, f := range def.Fields {
 		def.Fields[i].Tree, _ = p.fieldType(f.Tree, context)
@@ -592,7 +624,6 @@ func (p *goArrayPlan) definition(def typemap.TypeDef, context bool) typemap.Type
 	if def.Alias != nil {
 		def.Alias, _ = p.fieldType(def.Alias, context)
 	}
-	def.Bases = slices.Clone(def.Bases)
 	for i, base := range def.Bases {
 		def.Bases[i].Base, _ = p.fieldType(base.Base, context)
 	}

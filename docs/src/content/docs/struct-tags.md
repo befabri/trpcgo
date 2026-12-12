@@ -116,7 +116,9 @@ type User struct {
 
 An embedded `*Base` with `tstype:",extends"` generates `extends Partial<Base>`. Add `required` to the tag to generate `extends Base`.
 
-If embedded fields conflict or inheritance is recursive, the generator flattens the fields. Zod schemas include embedded fields and their validation rules in the object schema.
+If embedded fields conflict, inheritance is recursive, or the base is an alias of an anonymous struct, the generator flattens the fields. Zod schemas include embedded fields and their validation rules in the object schema.
+
+Use `tstype:",extends"` only for bases that generate an interface. If the base maps to a scalar, such as `time.Time` mapping to `string`, the embedding type becomes `unknown` and its Zod schema accepts any value.
 
 ## Related Tags
 

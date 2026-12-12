@@ -24,3 +24,12 @@ type Node struct {
 type NonStructBase struct {
 	time.Time `tstype:",extends"`
 }
+
+type InlineBase[T any] = struct {
+	Value T `json:"value" validate:"min=1"`
+}
+
+type InlineDerived struct {
+	InlineBase[string] `tstype:",extends"`
+	Label              string `json:"label"`
+}
