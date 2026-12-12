@@ -399,6 +399,13 @@ type $Item = { name: string; tags: string[] };
 		`<const K extends readonly unknown[], V = K>(k: K) => V`,
 		`Array<K> | (<V>(k: V) => K)`,
 		`{ [K in 'a']: <V>(v: V, k: K) => [K, V] }[] | V`,
+		// The argument of Item is $Item. A local name in the tag cannot
+		// capture that argument when it takes the place of Item.
+		`<$Item>(value: Item) => $Item`,
+		`{ [$Item in 'a' | 'b']: [Item, $Item] }`,
+		`T extends Array<infer $Item> ? [Item, $Item] : never`,
+		`{ $Item: Item; use<$Item, $$Item>($Item: $Item): [$$Item, Item, $Item] }`,
+		`[<$Item>(a: Item) => $Item, <$Item>(b: $Item) => Item, $Item]`,
 		`Promise<<T>(item: T) => T> | T`,
 		`T extends Array<infer K> ? K : never`,
 		`K | (T extends (infer K)[] ? K : never)`,

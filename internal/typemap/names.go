@@ -204,8 +204,8 @@ func TypeScriptTypeReferences(s string) map[string]bool {
 
 // RenameTypeScriptTypeReferences returns the TypeScript type s with each
 // name that refers to a type declared outside s replaced by what rename
-// returns for it. The rest of s is returned as written, so s may be any type
-// TypeScript accepts.
+// returns for it. Local names are kept as written unless they would capture
+// a type introduced by a replacement.
 //
 // A name s declares for a part of itself is not such a reference: the key of
 // a mapped type, what infer introduces, and the type parameters of a
@@ -216,18 +216,72 @@ func TypeScriptTypeReferences(s string) map[string]bool {
 func RenameTypeScriptTypeReferences(s string, rename func(name string) string) string {
 	tokens := typeTokens(s)
 	scope := readTypeScope(s, tokens)
+	replaced := make(map[int]string)
+	for i, token := range tokens {
+		if scope.refersOutside(i) {
+			name := s[token.start:token.end]
+			if to := rename(name); to != name {
+				replaced[i] = to
+			}
+		}
+	}
+	if len(replaced) == 0 {
+		return s
+	}
+	if len(scope.bindings) > 0 {
+		scope.avoidCapture(replaced)
+	}
 	var renamed strings.Builder
 	written := 0
 	for i, token := range tokens {
-		if !scope.refersOutside(i) {
+		to, ok := replaced[i]
+		if !ok {
 			continue
 		}
 		renamed.WriteString(s[written:token.start])
-		renamed.WriteString(rename(s[token.start:token.end]))
+		renamed.WriteString(to)
 		written = token.end
 	}
 	renamed.WriteString(s[written:])
 	return renamed.String()
+}
+
+// In <Item>(value: T) => Item at T = Item, the parameter of the signature
+// must have a fresh name: only the return type refers to it. Rename all
+// local bindings of the same name together, so nested scopes and repeated
+// infer declarations keep referring to the same types.
+func (sc *typeScope) avoidCapture(replaced map[int]string) {
+	taken := TypeScriptIdentifiers(sc.source)
+	conflict := make(map[string]bool)
+	for i, to := range replaced {
+		refs := TypeScriptTypeReferences(to)
+		maps.Copy(taken, refs)
+		for _, b := range sc.bindings {
+			if b.contains(sc.tokens[i]) && refs[b.name] {
+				conflict[b.name] = true
+			}
+		}
+	}
+	local := make(map[string]string)
+	for _, b := range sc.bindings {
+		if !conflict[b.name] {
+			continue
+		}
+		name := local[b.name]
+		if name == "" {
+			name = "$" + b.name
+			for taken[name] {
+				name = "$" + name
+			}
+			taken[name], local[b.name] = true, name
+		}
+		replaced[b.token] = name
+		for i, t := range sc.tokens {
+			if b.contains(t) && sc.word(i, b.name) && sc.typeReference(i) {
+				replaced[i] = name
+			}
+		}
+	}
 }
 
 // blockLineComments returns the TypeScript s with each line comment written
@@ -296,8 +350,11 @@ type typeScope struct {
 // differ it is the larger, so a name in doubt is left as written.
 type typeBinding struct {
 	name       string
+	token      int
 	start, end int
 }
+
+func (b typeBinding) contains(t typeToken) bool { return b.start <= t.start && t.start < b.end }
 
 func readTypeScope(s string, tokens []typeToken) typeScope {
 	scope := typeScope{source: s, tokens: tokens, closes: make([]int, len(tokens)), parents: make([]int, len(tokens))}
@@ -565,12 +622,24 @@ func (sc *typeScope) parameterPattern(i int) bool {
 
 func (sc *typeScope) bind(i, start, end int) {
 	name := sc.source[sc.tokens[i].start:sc.tokens[i].end]
-	sc.bindings = append(sc.bindings, typeBinding{name: name, start: start, end: end})
+	sc.bindings = append(sc.bindings, typeBinding{name: name, token: i, start: start, end: end})
 }
 
 // refersOutside reports whether token i is a word that refers to a type the
 // source does not declare.
 func (sc *typeScope) refersOutside(i int) bool {
+	if !sc.typeReference(i) {
+		return false
+	}
+	for _, binding := range sc.bindings {
+		if binding.contains(sc.tokens[i]) && sc.word(i, binding.name) {
+			return false
+		}
+	}
+	return true
+}
+
+func (sc *typeScope) typeReference(i int) bool {
 	token := sc.tokens[i]
 	if token.kind != wordToken || token.member {
 		return false
@@ -594,12 +663,6 @@ func (sc *typeScope) refersOutside(i int) bool {
 	}
 	for _, pattern := range sc.patterns {
 		if pattern[0] <= token.start && token.start < pattern[1] {
-			return false
-		}
-	}
-	name := sc.source[token.start:token.end]
-	for _, binding := range sc.bindings {
-		if binding.name == name && binding.start <= token.start && token.start < binding.end {
 			return false
 		}
 	}
