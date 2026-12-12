@@ -90,7 +90,8 @@ func argumentID(t types.Type) string {
 }
 
 func memberID(obj types.Object) string {
-	if obj.Exported() || obj.Name() == "_" {
+	// The compiler qualifies every unexported member, even a blank field.
+	if obj.Exported() {
 		return obj.Name()
 	}
 	return TypeID(obj)

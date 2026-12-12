@@ -733,6 +733,11 @@ type Input struct {
 	Err   Error                ` + "`json:\"err\"`" + `
 	Box   Box[Item]            ` + "`json:\"box\"`" + `
 	Boxes Box[map[string]*Item] ` + "`json:\"boxes\"`" + `
+	Blank Box[struct { _ int; X string }]
+	Private Box[struct { x int; X string }]
+	Exported Box[struct { X string }]
+	Tagged Box[struct { X string ` + "`json:\"a main.Foo y\"`" + `; Y Item }]
+	Method Box[interface{ read(Item) int }]
 }
 
 func register(r *trpcgo.Router) {

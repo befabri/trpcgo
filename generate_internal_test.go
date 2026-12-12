@@ -283,9 +283,7 @@ func TestZodKeepsSafeUntranslatedKinds(t *testing.T) {
 
 // reflect names a main package "main", and the static generator names it by
 // its import path, which the build records. Each qualifier of the main
-// package is rewritten and nothing else is. That alone gives both generators
-// one ID where they spell the type arguments alike, which they do not for
-// several arguments, structs or interfaces.
+// package is rewritten, including private members. Quoted tags keep their text.
 func TestReflectTypeIDNamesTheMainPackageByItsImportPath(t *testing.T) {
 	for _, tc := range []struct{ pkgPath, name, mainPath, want string }{
 		{"main", "Box[main.Item]", "example.com/app", "example.com/app.Box[example.com/app.Item]"},
@@ -294,6 +292,9 @@ func TestReflectTypeIDNamesTheMainPackageByItsImportPath(t *testing.T) {
 		{"main", "Box[struct { A main.Item }]", "example.com/app", "example.com/app.Box[struct { A example.com/app.Item }]"},
 		{"main", "Box[func(main.Item, ...main.Item) main.Out]", "example.com/app", "example.com/app.Box[func(example.com/app.Item, ...example.com/app.Item) example.com/app.Out]"},
 		{"main", "Box[main.Pair[main.Item,int]]", "example.com/app", "example.com/app.Box[example.com/app.Pair[example.com/app.Item,int]]"},
+		{"main", "Box[interface { main.read(main.Item) int }]", "app", "app.Box[interface { app.read(app.Item) int }]"},
+		{"main", `Box[struct { main._ int; A main.Item "json:\"a main.Foo y\""; B main.Item }]`, "app", `app.Box[struct { app._ int; A app.Item "json:\"a main.Foo y\""; B app.Item }]`},
+		{"lib", `Box[struct { X string "doc:\"a \\\" [main.Foo] \\\\ main.Bar z\""; Y main.Other }]`, "app", `lib.Box[struct { X string "doc:\"a \\\" [main.Foo] \\\\ main.Bar z\""; Y app.Other }]`},
 		// Other packages whose path ends in main, or starts with it, keep it.
 		{"example.com/main", "Box[example.com/main.Item]", "example.com/app", "example.com/main.Box[example.com/main.Item]"},
 		{"example.com/lib", "Box[domain.Item]", "example.com/app", "example.com/lib.Box[domain.Item]"},

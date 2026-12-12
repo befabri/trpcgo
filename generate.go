@@ -520,10 +520,10 @@ func reflectPkgPath(t reflect.Type) string {
 	return mainPackagePath()
 }
 
-// mainQualifier matches a type of the main package, with what precedes it,
-// in the name reflect gives an instantiated generic type, such as
-// Box[main.Item], Box[map[string]*main.Item] or Box[func(...main.Item)].
-var mainQualifier = regexp.MustCompile(`(^|[\[\]*,( ]|\.\.\.)main\.[\pL_][\pL\pN_]*`)
+// mainQualifier captures the qualifier of a type or private member from
+// package main. It consumes quoted struct tags whole so text inside a tag
+// such as "a main.Item b" can never match as a type.
+var mainQualifier = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|(?:^|[\[\]*,( ]|\.\.\.)(main)\.[\pL_][\pL\pN_]*`)
 
 // reflectTypeID returns the ID the static generator has for the instantiated
 // generic type that reflect names name in the package at pkgPath, given the
@@ -539,15 +539,17 @@ func reflectTypeID(pkgPath, name, mainPath string) string {
 	id.WriteString(pkgPath + ".")
 	rest := 0
 	for _, match := range mainQualifier.FindAllStringSubmatchIndex(name, -1) {
+		if match[2] < 0 {
+			continue // quoted tag
+		}
 		// An import path may itself start with main., as main.example.com/lib
-		// does. There the name goes on with the rest of the path, where a
-		// type's name ends at what can follow a type.
-		if end := match[1]; end < len(name) && strings.IndexByte("[],); }", name[end]) < 0 {
+		// does. A type or method ends at a delimiter instead.
+		if end := match[1]; end < len(name) && strings.IndexByte("[],(); }", name[end]) < 0 {
 			continue
 		}
-		qualifier := match[3] // after what precedes the type
-		id.WriteString(name[rest:qualifier] + mainPath)
-		rest = qualifier + len("main")
+		id.WriteString(name[rest:match[2]])
+		id.WriteString(mainPath)
+		rest = match[3]
 	}
 	id.WriteString(name[rest:])
 	return id.String()
