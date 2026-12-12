@@ -25,6 +25,7 @@ func init() {
 	define[GenericInput]()
 	define[GenericInlineRecursiveInput]()
 	define[GenericExtendedInput]()
+	define[OmittedInheritanceInput]()
 	define[GenericMapInput]()
 	define[RequiredOmitInput]()
 	define[InlineInput]()

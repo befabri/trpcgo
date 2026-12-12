@@ -130,6 +130,81 @@ type GenericExtendedInput struct {
 	Wide   GenericDerived[int16] `json:"wide"`
 }
 
+// The omitted types in OmittedInheritanceInput bind the parameter of
+// Inherited to different types, including a type that embeds it.
+type Inherited[T any] struct {
+	Value T `json:"value"`
+}
+
+type InheritedConcrete struct {
+	Inherited[int8] `tstype:",extends"`
+	Label           string `json:"label"`
+}
+
+type InheritedRenamed[U any] struct {
+	Inherited[U] `tstype:",extends"`
+}
+
+type InheritedSlice[T any] struct {
+	Inherited[[]T] `tstype:",extends"`
+}
+
+type InheritedMap[T any] struct {
+	Inherited[map[string]T] `tstype:",extends"`
+}
+
+type InheritedNested[T any] struct {
+	InheritedSlice[map[string]T] `tstype:",extends"`
+	Label                        T `json:"label"`
+}
+
+// An empty base imposes no restrictions on a derived type's own fields.
+type InheritedEmpty[T any] struct{}
+
+type InheritedPartial[T any] struct {
+	*InheritedEmpty[T] `tstype:",extends"`
+	*Inherited[T]      `tstype:",extends"`
+	Label              string `json:"label"`
+}
+
+type InheritedKeyed[K comparable, V any] struct {
+	ByKey map[K]V `json:"byKey"`
+}
+
+type InheritedBoth[T any] struct {
+	InheritedEmpty[T]           `tstype:",extends"`
+	Inherited[T]                `tstype:",extends"`
+	InheritedKeyed[string, []T] `tstype:",extends"`
+}
+
+type InheritedSelf struct {
+	Inherited[*InheritedSelf] `tstype:",extends"`
+}
+
+type InheritedText = Inherited[string]
+type InheritedCount = Inherited[int8]
+
+// Both embedded types supply value at the same depth, so encoding/json
+// drops it.
+type InheritedAmbiguous struct {
+	InheritedText  `tstype:",extends"`
+	InheritedCount `tstype:",extends"`
+	Label          string `json:"label"`
+}
+
+type OmittedInheritanceInput struct {
+	Concrete  InheritedConcrete      `json:"concrete,omitempty" zod_omit:"true"`
+	Renamed   InheritedRenamed[bool] `json:"renamed,omitempty" zod_omit:"true"`
+	Slice     InheritedSlice[string] `json:"slice,omitempty" zod_omit:"true"`
+	Map       InheritedMap[int8]     `json:"map,omitempty" zod_omit:"true"`
+	Nested    InheritedNested[bool]  `json:"nested,omitempty" zod_omit:"true"`
+	Partial   InheritedPartial[bool] `json:"partial,omitempty" zod_omit:"true"`
+	Both      InheritedBoth[int8]    `json:"both,omitempty" zod_omit:"true"`
+	Self      InheritedSelf          `json:"self,omitempty" zod_omit:"true"`
+	Ambiguous InheritedAmbiguous     `json:"ambiguous,omitempty" zod_omit:"true"`
+	Checked   int8                   `json:"checked" validate:"min=1"`
+}
+
 type DiagnosticInput struct {
 	Invalid    int              `json:"invalid" validate:"email"`
 	ValidMap   map[string]int   `json:"validMap" validate:"dive,keys,email,endkeys,min=1"`

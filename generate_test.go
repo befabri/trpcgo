@@ -945,8 +945,9 @@ void [value, count, numeric];
 	}
 }
 
-// A generic declaration in an omitted field is still generic. Array
-// variants, on the other hand, must bind free names in the copied tags.
+// A generic declaration in an omitted field keeps its type parameters,
+// including the ones a base declares. Concrete array variants bind the
+// free parameters in copied tstype tags to their arguments.
 func TestGenericOmittedFieldTypes(t *testing.T) {
 	dir := t.TempDir()
 	symlinkNodeModules(t, dir)
@@ -960,11 +961,14 @@ type Pair[T any] struct {
     Values [2]T
     Rows []struct{ Value string ` + "`" + `json:"value,omitempty" tstype:"Array<T>" zod_omit:"true"` + "`" + ` }
 }
+type Tagged[U any] struct { Items []U ` + "`" + `tstype:"ReadonlyArray<U>"` + "`" + ` }
+type Listing[T any] struct { Tagged[[]T] ` + "`" + `tstype:",extends"` + "`" + ` }
 type Input struct {
     Pair Pair[Item]
     Note Note ` + "`" + `json:"note,omitempty" zod_omit:"true"` + "`" + `
     Copy string ` + "`" + `json:"copy,omitempty" tstype:"Pair<Item>" zod_omit:"true"` + "`" + `
     Audit Audit ` + "`" + `json:"audit,omitempty" zod_omit:"true"` + "`" + `
+    Listing Listing[string] ` + "`" + `json:"listing,omitempty" zod_omit:"true"` + "`" + `
 }`})
 	pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
 	mapper := typemap.NewMapper(nil)
@@ -981,6 +985,8 @@ export const id: string | undefined = checked.Next?.who.ID;
 export const copy: Input["copy"] = value.copy;
 declare const input: Input;
 export const item: Array<{ Tags: string[] }> | undefined = input.Pair.Rows[0]?.value;
+export const listing: Input["listing"] = value.listing;
+export const rows: ReadonlyArray<string[]> | undefined = value.listing?.Items;
 `})
 		assertTypeScriptCompiles(t, dir, "check.ts")
 	}

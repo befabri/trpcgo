@@ -120,7 +120,10 @@ func schemaShapeName(name string, passthrough map[string]bool) string {
 	return name
 }
 
-func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.TypeDef, variants zodVariants) {
+// writeZodShapeTypes declares the types the schemas are annotated with. defs
+// holds the definitions the schemas are written from, and public the
+// declarations of the TypeScript file, which the types of omitted fields keep.
+func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs, public map[string]typemap.TypeDef, variants zodVariants) {
 	roots := make(map[string]bool)
 	for name := range plan.Cycles {
 		roots[name] = true
@@ -133,7 +136,7 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 	}
 	reachable := transitiveReachable(roots, defs)
 	shapeName := func(name string) (string, bool) {
-		if _, ok := defs[name]; ok {
+		if _, ok := defs[name]; ok || variants.passthrough[name] {
 			return "$" + name, true
 		}
 		if original, ok := strings.CutPrefix(name, zodShapePrefix); ok && variants.passthrough[original] {
@@ -162,14 +165,11 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 		}
 	}
 	for _, name := range names {
-		def, ok := defs[name]
-		if !ok {
-			continue
-		}
 		if variants.passthrough[name] {
-			writePublicShape(m, def, shapeName)
+			writePublicShape(m, public[name], public, shapeName)
 		}
-		if !reachable[name] {
+		def, ok := defs[name]
+		if !ok || !reachable[name] {
 			continue
 		}
 		typeNames := zodTypeNames{declared: shapeName, typeParams: def.TypeParams}
@@ -257,10 +257,15 @@ func (n zodTypeNames) printer() typemap.Printer {
 	}
 }
 
-// A type reached only from an omitted field has no schema. Declare its
-// public fields with their original optionality and generic parameters.
-func writePublicShape(m *zodModule, d typemap.TypeDef, declared func(string) (string, bool)) {
+// writePublicShape keeps the inheritance of an omitted field's public
+// declaration. TypeScript binds each base's parameters to its arguments,
+// including in tstype tags, in the scope that declares them.
+func writePublicShape(m *zodModule, d typemap.TypeDef, public map[string]typemap.TypeDef, declared func(string) (string, bool)) {
+	if len(d.Bases) > 0 {
+		d = extendableShape(d, public)
+	}
 	p := zodTypeNames{declared: declared, bound: d.TypeParams}.printer()
+	name := "$" + d.Name + typeParameters(d)
 	var body string
 	switch d.Kind {
 	case typemap.TypeDefAlias:
@@ -268,9 +273,54 @@ func writePublicShape(m *zodModule, d typemap.TypeDef, declared func(string) (st
 	case typemap.TypeDefUnion:
 		body = typemap.Print(enumUnderlyingField(d).Tree)
 	default:
-		body = p.Print(typemap.Object{Fields: d.Fields})
+		// An empty interface puts no restrictions on a type that extends
+		// it. An empty object type's Record<string, never> would forbid
+		// the derived type's own fields.
+		body = "{}"
+		if len(d.Fields) > 0 {
+			body = p.Print(typemap.Object{Fields: d.Fields})
+		}
+		if len(d.Bases) > 0 {
+			// A Go struct may embed Base[*Self]. TypeScript allows that
+			// self-reference in an interface's bases.
+			bases := make([]string, len(d.Bases))
+			for i, base := range d.Bases {
+				bases[i] = p.Print(base)
+			}
+			m.add(fmt.Sprintf("interface %s extends %s %s", name, strings.Join(bases, ", "), body))
+			return
+		}
 	}
-	m.add(fmt.Sprintf("type $%s%s = %s;", d.Name, typeParameters(d), body))
+	m.add(fmt.Sprintf("type %s = %s;", name, body))
+}
+
+// extendableShape follows expandZodInheritance for a base that maps to a
+// scalar such as time.Time. The type embedding it degrades to unknown, and
+// a type embedding that one inherits no fields from it.
+func extendableShape(d typemap.TypeDef, public map[string]typemap.TypeDef) typemap.TypeDef {
+	structBase := func(ext typemap.Extend) (typemap.TypeDef, bool) {
+		ref, named := ext.Base.(typemap.Ref)
+		base, ok := public[ref.DisplayName()]
+		return base, named && ok && base.Kind == typemap.TypeDefInterface
+	}
+	nonStruct := func(ext typemap.Extend) bool {
+		_, ok := structBase(ext)
+		return !ok
+	}
+	var bases []typemap.Extend
+	for _, ext := range d.Bases {
+		base, ok := structBase(ext)
+		if !ok {
+			d.Kind, d.Alias = typemap.TypeDefAlias, typemap.Prim{Name: "unknown"}
+			d.Fields, d.Bases = nil, nil
+			return d
+		}
+		if !slices.ContainsFunc(base.Bases, nonStruct) {
+			bases = append(bases, ext)
+		}
+	}
+	d.Bases = bases
+	return d
 }
 
 // shapeVariant selects which private schema variant a shape type describes.

@@ -1124,6 +1124,67 @@ func TestZodOmitTypeParameterShadowsGeneratedType(t *testing.T) {
 	}
 }
 
+// The declaration of an omitted field keeps its type arguments and its
+// partial bases. A base without an object shape leaves the type unknown.
+func TestZodOmitKeepsInheritance(t *testing.T) {
+	text := typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}
+	extends := func(base typemap.Type) []typemap.Extend { return []typemap.Extend{{Base: base}} }
+	omitted := func(name, id string, args ...typemap.Type) typemap.Field {
+		return typemap.Field{Name: name, Tree: typemap.Ref{ID: id, Args: args}, ZodOmit: true}
+	}
+	defs := []typemap.TypeDef{
+		{Name: "Base", Kind: typemap.TypeDefInterface, TypeParams: []string{"T"}, Fields: []typemap.Field{{Name: "value", Tree: typemap.Param{Name: "T"}}}},
+		{Name: "Derived", Kind: typemap.TypeDefInterface, TypeParams: []string{"T"}, Bases: extends(typemap.Ref{ID: "Base", Args: []typemap.Type{typemap.Array{Elem: typemap.Param{Name: "T"}}}})},
+		{
+			Name: "Partly", Kind: typemap.TypeDefInterface, TypeParams: []string{"U"},
+			Bases:  []typemap.Extend{{Base: typemap.Ref{ID: "Base", Args: []typemap.Type{typemap.Param{Name: "U"}}}, Partial: true}},
+			Fields: []typemap.Field{{Name: "label", Tree: text}},
+		},
+		{Name: "Stamp", Kind: typemap.TypeDefInterface, Bases: extends(text), Fields: []typemap.Field{{Name: "zone", Tree: text}}},
+		{Name: "Stamped", Kind: typemap.TypeDefInterface, TypeParams: []string{"T"}, Bases: extends(typemap.Ref{ID: "Stamp"}), Fields: []typemap.Field{{Name: "note", Tree: typemap.Param{Name: "T"}}}},
+		{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{
+			omitted("derived", "Derived", text),
+			omitted("partly", "Partly", text),
+			omitted("stamp", "Stamp"),
+			omitted("stamped", "Stamped", text),
+			{Name: "name", Tree: text},
+		}},
+	}
+	procs := []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: typemap.Ref{ID: "Input"}, Output: text}}
+	var buf bytes.Buffer
+	if err := codegen.WriteZodSchemas(&buf, procs, defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	output := buf.String()
+	for _, want := range []string{
+		"type $Base<T> = { value: T };",
+		"interface $Derived<T> extends $Base<T[]> {}",
+		"interface $Partly<U> extends Partial<$Base<U>> { label: string }",
+		"type $Stamp = unknown;",
+		"type $Stamped<T> = { note: T };",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q in:\n%s", want, output)
+		}
+	}
+	tstest.Run(t, map[string]string{
+		"schemas.ts": output,
+		"main.ts": `import { InputSchema } from "./schemas";
+const input = { derived: { value: ["a"] }, partly: { label: "a" }, stamp: 1, stamped: { note: "a" }, name: "a" };
+const parsed = InputSchema.parse(input);
+const element: string = parsed.derived!.value[0]!;
+const partial: string | undefined = parsed.partly!.value;
+const note: string = parsed.stamped!.note;
+// @ts-expect-error a slice of the argument reaches the base's parameter
+const scalar: string = parsed.derived!.value;
+// @ts-expect-error the base has no object shape to inherit
+const zone: string = parsed.stamped!.zone;
+if (parsed.derived !== input.derived || parsed.stamp !== input.stamp) throw new Error("unvalidated field was not preserved");
+void [element, partial, note, scalar, zone];
+`,
+	}, "main.ts")
+}
+
 func TestZodOmitE2E(t *testing.T) {
 	dir := testdataDir("zodomit")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})

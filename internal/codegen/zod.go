@@ -100,9 +100,10 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, sty
 		return err
 	}
 	passthrough := zodPassthroughTypes(defsByName, reachable)
-	declared := maps.Clone(reachable)
-	maps.Copy(declared, passthrough)
-	defsByName, err = expandZodInheritance(defsByName, declared)
+	// Schemas need flattened fields. Omitted fields still refer to the
+	// original TypeScript declarations, including their bases.
+	public := defsByName
+	defsByName, err = expandZodInheritance(defsByName, reachable)
 	if err != nil {
 		return err
 	}
@@ -139,7 +140,7 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef, sty
 	writeZodArrayHelpers(&body, plan.Order, defsByName)
 	writeZodArrayRuleHelpers(&body, plan.Order, defsByName)
 	writeZodRefinementHelpers(&body)
-	writeZodShapeTypes(&body, plan, defsByName, zodVariants{contexts: arrayContexts, unvalidated: unvalidated, collections: collections, passthrough: passthrough})
+	writeZodShapeTypes(&body, plan, defsByName, public, zodVariants{contexts: arrayContexts, unvalidated: unvalidated, collections: collections, passthrough: passthrough})
 
 	schema := func(e zodSchemaEmitter, def typemap.TypeDef) {
 		e.typeParams = def.TypeParams

@@ -697,6 +697,43 @@ for(const invalid of [{...input,narrow:{value:128,label:'bad'}},{...input,wide:{
 	runTypeGraphContract(t, []string{"GenericExtendedInput"}, script)
 }
 
+// An omitted field keeps the same inherited types in the schema's output
+// as it has in the generated client.
+func TestZodOmittedInheritanceKeepsPublicTypes(t *testing.T) {
+	script := `
+import type { output } from 'zod';
+import { OmittedInheritanceInputSchema } from './schemas';
+import type { OmittedInheritanceInput } from './trpc';
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+const input: OmittedInheritanceInput = {
+ concrete: { value: 1, label: 'a' },
+ renamed: { value: true },
+ slice: { value: ['a'] },
+ map: { value: { a: 1 } },
+ nested: { value: [{ a: true }], label: true },
+ partial: { label: 'a' },
+ both: { value: 1, byKey: { a: [1] } },
+ ambiguous: { label: 'a' },
+ checked: 1,
+};
+const parsed = OmittedInheritanceInputSchema.parse(input);
+const assigned: OmittedInheritanceInput = parsed;
+const same: Equal<output<typeof OmittedInheritanceInputSchema>, OmittedInheritanceInput> = true;
+const element: string = parsed.slice!.value[0]!;
+const entry: boolean = parsed.nested!.value[0]!.a!;
+// @ts-expect-error the slice binds the base's parameter to an array
+const scalar: string = parsed.slice!.value;
+// @ts-expect-error ambiguous embedded fields are excluded
+const dropped: unknown = parsed.ambiguous!.value;
+for (const key of ['concrete', 'renamed', 'slice', 'map', 'nested', 'partial', 'both', 'ambiguous'] as const) {
+ if (parsed[key] !== input[key]) throw new Error('unvalidated field was not preserved: ' + key);
+}
+if (OmittedInheritanceInputSchema.safeParse({ ...input, checked: 0 }).success) throw new Error('validated field lost its rule');
+void [assigned, same, element, entry, scalar, dropped];
+`
+	runTypeGraphContract(t, []string{"OmittedInheritanceInput"}, script)
+}
+
 func TestZodExplicitRequiredOverridesOmission(t *testing.T) {
 	script := `
 import {RequiredOmitInputSchema} from './schemas';
