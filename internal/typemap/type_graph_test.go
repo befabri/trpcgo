@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-func graphTypes(t *testing.T, source string) *types.Package {
+func graphTypes(t testing.TB, source string) *types.Package {
 	t.Helper()
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "graph.go", "package graph\n"+source, 0)
@@ -260,6 +260,69 @@ func TestGenericAliasBindsTagsInAnonymousArguments(t *testing.T) {
 // so a mapper that doubles its work fails after a few levels instead of
 // exhausting memory at the next ones.
 func TestNestedTypesAreMappedOnce(t *testing.T) {
+	for _, shape := range nestedTypes() {
+		t.Run(shape.name, func(t *testing.T) {
+			// A tree with one more node at each level takes work in proportion
+			// to its depth, or to the square of it where each node also lists
+			// its arguments: two levels on from depth 4 that is at most 9/4 of
+			// the work. Work that doubles with each level is four times as
+			// much.
+			const first, last, step, limit = 4, 12, 2, 3
+			before := testing.AllocsPerRun(1, shape.mapping(t, first))
+			for depth := first + step; depth <= last; depth += step {
+				after := testing.AllocsPerRun(1, shape.mapping(t, depth))
+				if after > limit*before {
+					t.Fatalf("%.0f allocations at depth %d and %.0f at depth %d: more than %d times as many", before, depth-step, after, depth, limit)
+				}
+				before = after
+			}
+		})
+	}
+}
+
+// BenchmarkNestedTypes measures the same work at several depths, with
+// parsing and type checking outside the timed loop.
+func BenchmarkNestedTypes(b *testing.B) {
+	for _, shape := range nestedTypes() {
+		for _, depth := range []int{4, 8, 12} {
+			b.Run(fmt.Sprintf("%s/depth=%d", shape.name, depth), func(b *testing.B) {
+				run := shape.mapping(b, depth)
+				b.ReportAllocs()
+				for b.Loop() {
+					run()
+				}
+			})
+		}
+	}
+}
+
+type nestedType struct {
+	name   string
+	source func(depth int) string
+	// An inline schema can grow with the number of occurrences in its
+	// output. Measure just the mapping for these shapes.
+	inline bool
+	expand bool // Without declaration metadata, the public type also expands aliases.
+}
+
+func (shape nestedType) mapping(t testing.TB, depth int) func() {
+	pkg := graphTypes(t, shape.source(depth))
+	input := pkg.Scope().Lookup("Input").Type()
+	metas := aliasMetas(pkg)
+	if shape.expand {
+		metas = nil
+	}
+	return func() {
+		mapper := NewMapper(metas)
+		tree := mapper.Tree(input)
+		if !shape.inline {
+			mapper.Resolve(tree)
+			mapper.Defs()
+		}
+	}
+}
+
+func nestedTypes() []nestedType {
 	// nested writes Input with a field of type L[L[...L[leaf]]].
 	nested := func(declarations, leaf string) func(int) string {
 		return func(depth int) string {
@@ -283,22 +346,6 @@ func TestNestedTypesAreMappedOnce(t *testing.T) {
 			return b.String()
 		}
 	}
-	allocations := func(t *testing.T, source string, resolve, expand bool) float64 {
-		pkg := graphTypes(t, source)
-		input := pkg.Scope().Lookup("Input").Type()
-		metas := aliasMetas(pkg)
-		if expand {
-			metas = nil
-		}
-		return testing.AllocsPerRun(1, func() {
-			mapper := NewMapper(metas)
-			tree := mapper.Tree(input)
-			if resolve {
-				mapper.Resolve(tree)
-				mapper.Defs()
-			}
-		})
-	}
 	const (
 		recursiveSlice = "type Forest []Forest\n"
 		recursiveMaps  = "type Nodes map[string]Edges\ntype Edges []Nodes\n"
@@ -307,15 +354,7 @@ func TestNestedTypesAreMappedOnce(t *testing.T) {
 		taggedArgument = "type Inner[T any] = struct{ Value []T `tstype:\"ReadonlyArray<T>\"` }\n" +
 			"type L[U any] = Inner[struct{ X U `tstype:\"U\"` }]"
 	)
-	for _, shape := range []struct {
-		name   string
-		source func(depth int) string
-		// inline marks a shape whose schema is written out at each use. Its
-		// resolved tree doubles with every level as that text does, so only
-		// its mapping is measured.
-		inline bool
-		expand bool // Without declaration metadata, the public type also expands aliases.
-	}{
+	return []nestedType{
 		{name: "alias chain", source: chain("", func(argument string) string { return "[]" + argument })},
 		{name: "alias chain of instances", source: chain("type L[T any] []T", func(argument string) string { return "L[" + argument + "]" })},
 		{name: "generic alias", source: nested("type L[T any] = []T", "int")},
@@ -335,23 +374,6 @@ func TestNestedTypesAreMappedOnce(t *testing.T) {
 		{name: "generic struct over recursive slice", source: nested(recursiveSlice+"type L[T any] struct{ One T; Many []T }", "Forest")},
 		{name: "generic alias over recursive maps", source: nested(recursiveMaps+"type L[T any] = []T", "Nodes")},
 		{name: "generic alias over recursive pointer", source: nested(recursiveNode+"type L[T any] = []T", "Node")},
-	} {
-		t.Run(shape.name, func(t *testing.T) {
-			// A tree with one more node at each level takes work in proportion
-			// to its depth, or to the square of it where each node also lists
-			// its arguments: two levels on from depth 4 that is at most 9/4 of
-			// the work. Work that doubles with each level is four times as
-			// much.
-			const first, last, step, limit = 4, 12, 2, 3
-			before := allocations(t, shape.source(first), !shape.inline, shape.expand)
-			for depth := first + step; depth <= last; depth += step {
-				after := allocations(t, shape.source(depth), !shape.inline, shape.expand)
-				if after > limit*before {
-					t.Fatalf("%.0f allocations at depth %d and %.0f at depth %d: more than %d times as many", before, depth-step, after, depth, limit)
-				}
-				before = after
-			}
-		})
 	}
 }
 
