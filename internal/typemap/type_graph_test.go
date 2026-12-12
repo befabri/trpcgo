@@ -159,6 +159,39 @@ func TestGenericAliasUsesConcreteSchemaType(t *testing.T) {
 	}
 }
 
+func TestGenericAliasBindsOnlyItsOwnTags(t *testing.T) {
+	pkg := graphTypes(t, `
+		type T struct{ Name string }
+		type Tagged[T any] = struct{
+			Data any `+"`tstype:\"Array<T>\"`"+`
+			Value T
+			More []struct{ Detail string `+"`tstype:\"T\"`"+` } `+"`tstype:\"unknown\"`"+`
+		}
+		type Input struct {
+			First Tagged[struct{ Name any `+"`tstype:\"T\"`"+` }]
+			Second Tagged[int]
+		}
+	`)
+	fields := pkg.Scope().Lookup("Input").Type().Underlying().(*types.Struct)
+	for _, metas := range []map[string]TypeMeta{nil, aliasMetas(pkg)} {
+		mapper := NewMapper(metas)
+		for i, want := range []string{"{ Name: T }", "number"} {
+			tree := mapper.Resolve(mapper.Tree(fields.Field(i).Type()))
+			body := Schema(tree).(Object)
+			if got := Print(body.Fields[0].Tree); got != "Array<"+want+">" {
+				t.Errorf("alias tag = %s, want Array<%s>", got, want)
+			}
+			if got := Print(body.Fields[1].Tree); got != want {
+				t.Errorf("argument = %s, want %s", got, want)
+			}
+			more := Validated(body.Fields[2].Tree).(Array)
+			if got := Print(more.Elem.(Object).Fields[0].Tree); got != want {
+				t.Errorf("nested tag = %s, want %s", got, want)
+			}
+		}
+	}
+}
+
 // A type below aliases or type arguments can be reached in several ways: as a
 // type argument, as what the schema validates, and as the element of a named
 // container. Mapping or keeping it once for each way doubles the work with
@@ -192,10 +225,13 @@ func TestNestedTypesAreMappedOnce(t *testing.T) {
 			return b.String()
 		}
 	}
-	allocations := func(t *testing.T, source string, resolve bool) float64 {
+	allocations := func(t *testing.T, source string, resolve, expand bool) float64 {
 		pkg := graphTypes(t, source)
 		input := pkg.Scope().Lookup("Input").Type()
 		metas := aliasMetas(pkg)
+		if expand {
+			metas = nil
+		}
 		return testing.AllocsPerRun(1, func() {
 			mapper := NewMapper(metas)
 			tree := mapper.Tree(input)
@@ -209,6 +245,7 @@ func TestNestedTypesAreMappedOnce(t *testing.T) {
 		recursiveSlice = "type Forest []Forest\n"
 		recursiveMaps  = "type Nodes map[string]Edges\ntype Edges []Nodes\n"
 		recursiveNode  = "type Node *struct{ Next Node }\n"
+		taggedAlias    = "type L[T any] = struct{ Value []T `tstype:\"ReadonlyArray<T>\" zod_omit:\"true\"` }"
 	)
 	for _, shape := range []struct {
 		name   string
@@ -217,6 +254,7 @@ func TestNestedTypesAreMappedOnce(t *testing.T) {
 		// resolved tree doubles with every level as that text does, so only
 		// its mapping is measured.
 		inline bool
+		expand bool // Without declaration metadata, the public type also expands aliases.
 	}{
 		{name: "alias chain", source: chain("", func(argument string) string { return "[]" + argument })},
 		{name: "alias chain of instances", source: chain("type L[T any] []T", func(argument string) string { return "L[" + argument + "]" })},
@@ -226,6 +264,9 @@ func TestNestedTypesAreMappedOnce(t *testing.T) {
 		{name: "generic slice", source: nested("type L[T any] []T", "int")},
 		{name: "generic struct", source: nested("type L[T any] struct{ One T; Many []T }", "int")},
 		{name: "generic alias of struct", source: nested("type L[T any] = struct{ One T; Many []T }", "int"), inline: true},
+		{name: "expanded generic alias of struct", source: nested("type L[T any] = struct{ One T; Many []T }", "int"), inline: true, expand: true},
+		{name: "tagged generic alias", source: nested(taggedAlias, "int")},
+		{name: "expanded tagged generic alias", source: nested(taggedAlias, "int"), expand: true},
 		{name: "generic alias over recursive slice", source: nested(recursiveSlice+"type L[T any] = []T", "Forest")},
 		{name: "generic alias of slice over recursive slice", source: nested(recursiveSlice+"type S[T any] []T\ntype L[T any] = S[T]", "Forest")},
 		{name: "generic slice over recursive slice", source: nested(recursiveSlice+"type L[T any] []T", "Forest")},
@@ -240,9 +281,9 @@ func TestNestedTypesAreMappedOnce(t *testing.T) {
 			// the work. Work that doubles with each level is four times as
 			// much.
 			const first, last, step, limit = 4, 12, 2, 3
-			before := allocations(t, shape.source(first), !shape.inline)
+			before := allocations(t, shape.source(first), !shape.inline, shape.expand)
 			for depth := first + step; depth <= last; depth += step {
-				after := allocations(t, shape.source(depth), !shape.inline)
+				after := allocations(t, shape.source(depth), !shape.inline, shape.expand)
 				if after > limit*before {
 					t.Fatalf("%.0f allocations at depth %d and %.0f at depth %d: more than %d times as many", before, depth-step, after, depth, limit)
 				}

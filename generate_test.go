@@ -529,6 +529,63 @@ func TestGeneratedClientContracts(t *testing.T) {
 	}
 }
 
+// A fixed array may need the body of an alias, with its Go zero values,
+// in place of the alias name. The tags in that body still refer to the
+// alias's type parameters. Only the static mapper sees those parameters.
+func TestFixedArrayAliasOverrides(t *testing.T) {
+	dir := t.TempDir()
+	symlinkNodeModules(t, dir)
+	copyTypeScriptAssertions(t, dir)
+	writeTestSources(t, dir, map[string]string{"fixture.go": `package fixture
+type Item struct { Tags []string }
+type Author struct { Name string }
+type Wrapper[T any] = struct {
+    Items []T
+    Data any ` + "`" + `tstype:"Array<T>"` + "`" + `
+    Pick any ` + "`" + `tstype:"<Item>(v: T) => Item"` + "`" + `
+    Meta []struct { Label any ` + "`" + `tstype:"{ T: T; pick<T>(v: T): T }"` + "`" + ` }
+}
+type Note[U any] = struct {
+    By any ` + "`" + `json:"by,omitempty" zod_omit:"true" tstype:"ReadonlyArray<U>"` + "`" + `
+}
+type AuthorNote = Note[Author]
+type Saved = AuthorNote
+type Wrapped = Wrapper[Item]
+type Input struct { Rows [2]Wrapper[Item]; Note Note[Author]; Saved Saved; Ptr *Saved; Wrapped [2]Wrapped }
+`})
+	pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
+	mapper := typemap.NewMapper(map[string]typemap.TypeMeta{
+		"example.com/fixture.Wrapper":    {IsAlias: true},
+		"example.com/fixture.Note":       {IsAlias: true},
+		"example.com/fixture.AuthorNote": {IsAlias: true},
+		"example.com/fixture.Saved":      {IsAlias: true},
+		"example.com/fixture.Wrapped":    {IsAlias: true},
+	})
+	input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
+	rows := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type().Underlying().(*types.Struct).Field(0).Type()))
+	procs := []codegen.ProcEntry{
+		{Path: "save", ProcType: "mutation", Input: input, Output: rows},
+		{Path: "list", ProcType: "query", Input: typemap.Prim{Name: "void"}, Output: rows},
+	}
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{})
+		writeTestSources(t, dir, map[string]string{"check.ts": `import type { Assert, Equal } from './assertions';
+import type { Item, Author, Input, RouterOutputs } from './trpc';
+import { InputSchema } from './schemas';
+export type Items = Assert<Equal<Input["Rows"][number]["Items"], { Tags: string[] | null }[] | null>>;
+export type Data = Assert<Equal<Input["Rows"][number]["Data"], Item[]>>;
+export type Wrapped = Assert<Equal<Input["Wrapped"], Input["Rows"]>>;
+export type Pick = Assert<Equal<Input["Rows"][number]["Pick"], <R>(v: Item) => R>>;
+export type Label = Assert<Equal<NonNullable<Input["Rows"][number]["Meta"]>[number]["Label"], { T: Item; pick<T>(v: T): T }>>;
+export type Result = Assert<Equal<RouterOutputs["list"][number]["Data"], Item[]>>;
+export type AuthorList = Assert<Equal<ReturnType<typeof InputSchema.parse>["Note"]["by"], ReadonlyArray<Author> | undefined>>;
+export type SavedList = Assert<Equal<ReturnType<typeof InputSchema.parse>["Saved"]["by"], ReadonlyArray<Author> | undefined>>;
+export type PointerList = Assert<Equal<NonNullable<ReturnType<typeof InputSchema.parse>["Ptr"]>["by"], ReadonlyArray<Author> | undefined>>;
+`})
+		assertTypeScriptCompiles(t, dir, "check.ts")
+	})
+}
+
 func TestGenerateDisambiguatesSamePackageNames(t *testing.T) {
 	forEachGeneration(t, func(t *testing.T, mini, static bool) {
 		dir := t.TempDir()

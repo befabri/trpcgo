@@ -399,6 +399,23 @@ func (m *Mapper) arguments(list *types.TypeList) []Type {
 	return args
 }
 
+// A tag is the only part of an expanded type that can still need one of
+// its arguments. Look it up on use, as a parameter used nowhere else may
+// name a type the generator would otherwise never visit.
+func (m *Mapper) bindTypeArguments(t, origin Type, params *types.TypeParamList, args *types.TypeList) Type {
+	if args.Len() == 0 {
+		return t
+	}
+	return bindTypeArguments(t, origin, func(name string) Type {
+		for i := range params.Len() {
+			if typeScriptIdentifier(params.At(i).Obj().Name()) == name {
+				return m.Tree(args.At(i))
+			}
+		}
+		return nil
+	})
+}
+
 func (m *Mapper) namedTree(t *types.Named) Type {
 	obj := t.Obj()
 	name := obj.Name()
@@ -450,16 +467,23 @@ func (m *Mapper) aliasTree(t *types.Alias) Type {
 	if ts := wellKnownTSTypes[id]; ts != "" {
 		return Prim{Name: ts}
 	}
-	meta, ok := m.metas[id]
-	if !ok || !meta.IsAlias {
-		return m.Tree(t.Rhs())
-	}
+	meta := m.metas[id]
 	if t.TypeArgs().Len() > 0 {
-		m.aliasTree(t.Origin())
+		origin := t.Origin()
+		if meta.IsAlias {
+			m.aliasTree(origin)
+		}
+		rhs := m.bindTypeArguments(m.Tree(t.Rhs()), m.Tree(origin.Rhs()), origin.TypeParams(), t.TypeArgs())
+		if !meta.IsAlias {
+			return rhs
+		}
 		ref := m.ref(id, name, m.arguments(t.TypeArgs())...)
 		ref.Alias = true
-		ref.Zod = m.Tree(t.Rhs())
+		ref.Zod = rhs
 		return ref
+	}
+	if !meta.IsAlias {
+		return m.Tree(t.Rhs())
 	}
 	m.registerAlias(id, name, t.Rhs(), meta, obj)
 	ref := m.ref(id, name)

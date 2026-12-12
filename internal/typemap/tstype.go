@@ -1,6 +1,9 @@
 package typemap
 
-import "slices"
+import (
+	"maps"
+	"slices"
+)
 
 // A Type is a TypeScript type the generator writes, kept as a tree until a
 // [Printer] writes it.
@@ -66,8 +69,86 @@ type Union struct{ Members []Type }
 // is never read as a structure. Actual is the type the tag replaces, which
 // the field's schema validates.
 type Opaque struct {
-	Source string
-	Actual Type
+	Source    string
+	Actual    Type
+	Arguments map[string]Type // Free type parameters bound where the tag was declared.
+}
+
+// References returns the type names a tag still needs from the enclosing
+// declaration or module. A bound parameter contributes its argument instead.
+func (o Opaque) References() map[string]bool {
+	refs := make(map[string]bool)
+	scope := readTypeScope(o.Source, typeTokens(o.Source))
+	for i, token := range scope.tokens {
+		if scope.refersOutside(i) {
+			name := o.Source[token.start:token.end]
+			if o.Arguments[name] == nil {
+				refs[name] = true
+			}
+		}
+	}
+	return refs
+}
+
+// bindTypeArguments binds the free parameters in t's tstype tags. Go
+// substitutes the typed parts of an instantiation, but leaves struct tags
+// as written. Stop where the origin used a parameter. Its argument can have
+// tags of its own, in a different scope.
+func bindTypeArguments(t, origin Type, argument func(string) Type) Type {
+	if _, param := origin.(Param); param || origin == nil {
+		return t
+	}
+	bind := func(t, origin Type) Type { return bindTypeArguments(t, origin, argument) }
+	switch n := t.(type) {
+	case Opaque:
+		source, ok := origin.(Opaque)
+		if !ok {
+			return t
+		}
+		n.Actual = bind(n.Actual, source.Actual)
+		n.Arguments = maps.Clone(n.Arguments)
+		for name := range n.References() {
+			if arg := argument(name); arg != nil {
+				if n.Arguments == nil {
+					n.Arguments = make(map[string]Type)
+				}
+				n.Arguments[name] = publicType(arg, false)
+			}
+		}
+		return n
+	case Object:
+		source, ok := origin.(Object)
+		if !ok || len(source.Fields) != len(n.Fields) {
+			return t
+		}
+		n.Fields = slices.Clone(n.Fields)
+		for i, field := range n.Fields {
+			n.Fields[i].Tree = bind(field.Tree, source.Fields[i].Tree)
+		}
+		return n
+	case Array:
+		if source, ok := origin.(Array); ok {
+			n.Elem = bind(n.Elem, source.Elem)
+		}
+		return n
+	case Record:
+		if source, ok := origin.(Record); ok {
+			n.Key = bind(n.Key, source.Key)
+			n.Value = bind(n.Value, source.Value)
+		}
+		return n
+	case Ref:
+		source, ok := origin.(Ref)
+		if !ok || len(source.Args) != len(n.Args) {
+			return t
+		}
+		n.Args = slices.Clone(n.Args)
+		for i, arg := range n.Args {
+			n.Args[i] = bind(arg, source.Args[i])
+		}
+		return n
+	}
+	return t
 }
 
 // Validated returns the type the schema of a field of type t validates: the
@@ -83,6 +164,14 @@ func Validated(t Type) Type {
 // Go metadata. A tstype tag keeps the type it replaces, in the same form, so
 // that [Validated] still finds what a schema of the tagged field validates.
 func Public(t Type) Type {
+	return publicType(t, true)
+}
+
+// An argument inserted into a tag is only printed. Keeping both a nested
+// tag's actual type and its arguments there doubles the tree at every level
+// when the tag spells out the type it replaces.
+func publicType(t Type, keepActual bool) Type {
+	public := func(t Type) Type { return publicType(t, keepActual) }
 	switch n := t.(type) {
 	case Prim:
 		n.Go = nil
@@ -94,30 +183,35 @@ func Public(t Type) Type {
 		n.Go, n.Zod = nil, nil
 		n.Args = slices.Clone(n.Args)
 		for i, arg := range n.Args {
-			n.Args[i] = Public(arg)
+			n.Args[i] = public(arg)
 		}
 		return n
 	case Array:
-		n.Go, n.Elem = nil, Public(n.Elem)
+		n.Go, n.Elem = nil, public(n.Elem)
 		return n
 	case Record:
-		n.Go, n.Key, n.Value = nil, Public(n.Key), Public(n.Value)
+		n.Go, n.Key, n.Value = nil, public(n.Key), public(n.Value)
 		return n
 	case Object:
 		n.Go = nil
 		n.Fields = slices.Clone(n.Fields)
 		for i := range n.Fields {
-			n.Fields[i].Tree = Public(n.Fields[i].Tree)
+			n.Fields[i].Tree = public(n.Fields[i].Tree)
 		}
 		return n
 	case Union:
 		n.Members = slices.Clone(n.Members)
 		for i, member := range n.Members {
-			n.Members[i] = Public(member)
+			n.Members[i] = public(member)
 		}
 		return n
 	case Opaque:
-		n.Actual = Public(n.Actual)
+		if keepActual {
+			n.Actual = public(n.Actual)
+		} else {
+			n.Actual = nil
+		}
+		// The arguments are already in public form and immutable.
 		return n
 	}
 	return t

@@ -263,13 +263,11 @@ func declarationBody(def typemap.TypeDef) string {
 	if len(def.Arguments) > 0 {
 		// A concrete array variant no longer declares its origin's
 		// parameters. Only free uses in a tag need substitution.
-		printer.Override = func(source string) string {
-			return typemap.RenameTypeScriptTypeReferences(source, func(name string) string {
-				if arg, ok := def.Arguments[name]; ok {
-					return typemap.Print(arg)
-				}
-				return name
-			})
+		printer.Override = func(name string) string {
+			if arg, ok := def.Arguments[name]; ok {
+				return typemap.Print(arg)
+			}
+			return name
 		}
 	}
 	switch def.Kind {
@@ -355,7 +353,7 @@ func parameterUses(def typemap.TypeDef, view typeView) []bool {
 		case typemap.Param:
 			identifiers[n.Name] = true
 		case typemap.Opaque:
-			maps.Copy(identifiers, typemap.TypeScriptTypeReferences(n.Source))
+			maps.Copy(identifiers, n.References())
 		}
 	}
 	visitDeclaration(def, view, record)
@@ -401,6 +399,10 @@ func visitType(t typemap.Type, view typeView, visit func(typemap.Type)) {
 	case typemap.Ref:
 		for _, a := range n.Args {
 			child(a)
+		}
+	case typemap.Opaque:
+		for _, arg := range n.Arguments {
+			child(arg)
 		}
 	case typemap.Array:
 		child(n.Elem)

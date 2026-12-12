@@ -10,8 +10,8 @@ import (
 	"strings"
 )
 
-// ResolveType copies t with a display name for each declaration. A tag may
-// contain arbitrary text, including a declaration ID, so only visit its actual type.
+// ResolveType copies t with a display name for each declaration. For a tag
+// visit the actual type and bound arguments, leaving its source text alone.
 func ResolveType(t Type, display map[string]string) Type {
 	resolve := func(t Type) Type { return ResolveType(t, display) }
 	switch n := t.(type) {
@@ -50,6 +50,10 @@ func ResolveType(t Type, display map[string]string) Type {
 		return n
 	case Opaque:
 		n.Actual = resolve(n.Actual)
+		n.Arguments = maps.Clone(n.Arguments)
+		for name, arg := range n.Arguments {
+			n.Arguments[name] = resolve(arg)
+		}
 		return n
 	case Union:
 		n.Members = slices.Clone(n.Members)
@@ -161,6 +165,7 @@ func (m *Mapper) typeField(t types.Type) *Field {
 // validation. Stop at a recursive reference within the same declaration.
 func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 	info := GoInfo{Equality: DescribeTypesEquality(t), GoKind: goKind(t), ValidatorKind: typesValidatorKind(t), IsPointer: isPointer(t)}
+	declared := t
 	t = types.Unalias(t)
 	for {
 		ptr, ok := t.Underlying().(*types.Pointer)
@@ -174,7 +179,8 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 			m.describing.Set(t, true)
 			defer m.describing.Delete(t)
 		}
-		t = types.Unalias(ptr.Elem())
+		declared = ptr.Elem()
+		t = types.Unalias(declared)
 	}
 	info.GoType = types.TypeString(t, func(p *types.Package) string { return p.Name() })
 	if a, ok := t.Underlying().(*types.Array); ok {
@@ -209,7 +215,14 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 			info.Element = m.Tree(u.Elem())
 		case *types.Struct:
 			if _, named := t.(*types.Named); !named {
-				info.Inline = Info(m.Tree(u)).Inline
+				// Follow one alias at a time to keep the arguments in
+				// its tags. Map the body here, where a recursive field
+				// can stop earlier than it did in the declaration.
+				body := t
+				if alias, ok := declared.(*types.Alias); ok {
+					body = alias.Rhs()
+				}
+				info.Inline = Info(m.Tree(body)).Inline
 			}
 		}
 	}

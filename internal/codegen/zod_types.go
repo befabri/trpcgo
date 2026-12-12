@@ -88,7 +88,7 @@ func (p zodPassthrough) references(params []string) func(typemap.Type) {
 		case typemap.Ref:
 			p.include(n.DisplayName())
 		case typemap.Opaque:
-			for name := range typemap.TypeScriptTypeReferences(n.Source) {
+			for name := range n.References() {
 				if !slices.Contains(params, name) {
 					p.include(name)
 				}
@@ -224,24 +224,20 @@ type zodTypeNames struct {
 	typeParams []string
 }
 
-// override names the types in ts, the type a tstype tag supplies. It can be
-// any TypeScript, so it is kept as written apart from the names of generated
-// types. A type parameter shadows a generated type of the same name, as it
-// does in TypeScript: a bound one stays, and one no declaration binds becomes
-// unknown.
-func (n zodTypeNames) override(ts string) string {
-	return typemap.RenameTypeScriptTypeReferences(ts, func(name string) string {
-		if slices.Contains(n.bound, name) {
-			return name
-		}
-		if slices.Contains(n.typeParams, name) {
-			return "unknown"
-		}
-		if declared, ok := n.declared(name); ok {
-			return declared
-		}
+// override names a free type reference in a tstype tag. A parameter
+// shadows a generated type of the same name. Keep a bound parameter and
+// use unknown when no declaration binds it.
+func (n zodTypeNames) override(name string) string {
+	if slices.Contains(n.bound, name) {
 		return name
-	})
+	}
+	if slices.Contains(n.typeParams, name) {
+		return "unknown"
+	}
+	if declared, ok := n.declared(name); ok {
+		return declared
+	}
+	return name
 }
 
 func (n zodTypeNames) printer() typemap.Printer {
