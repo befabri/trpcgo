@@ -118,7 +118,7 @@ func zodWireCheck(f typemap.Field, value, path string, style typemap.ZodStyle, c
 		}
 	case info.GoKind == "[]byte":
 		// A JSON array of bytes also decodes into a []byte.
-		check = "Array.isArray(" + value + ") ? $goWireArray(" + value + ", " + path + ", undefined, " + zodWireElement(typemap.Field{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "uint8"}}}, style, checks) + ") : " + zodWireValue(typemap.ZodType(f, style), value, path, checks)
+		check = "Array.isArray(" + value + ") ? $goWireArray(" + value + ", " + path + ", undefined, " + zodWireElement(typemap.Field{Tree: info.DiveElement()}, style, checks) + ") : " + zodWireValue(typemap.ZodType(f, style), value, path, checks)
 	default:
 		switch n := typemap.Schema(f.Tree).(type) {
 		case typemap.Array:

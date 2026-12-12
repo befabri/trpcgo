@@ -305,11 +305,7 @@ func applyValidateRules(f *Field, rules []ValidateRule) {
 			collect(*scope.Keys, Info(typ).Key)
 		}
 		if scope.Element != nil {
-			element := Info(typ).Element
-			if Info(typ).GoKind == "[]byte" {
-				element = Prim{Go: &GoInfo{GoKind: "uint8"}}
-			}
-			collect(*scope.Element, element)
+			collect(*scope.Element, Info(typ).DiveElement())
 		}
 	}
 	collect(scope, f.Tree)

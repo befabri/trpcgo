@@ -19,6 +19,15 @@ type GoInfo struct {
 	Inline       *TypeDef
 }
 
+// DiveElement returns the type validator visits on a dive. A []byte travels
+// as one base64 string, but validator visits its decoded bytes.
+func (info GoInfo) DiveElement() Type {
+	if info.GoKind == "[]byte" {
+		return Prim{Name: "number", Go: &GoInfo{GoKind: "uint8"}}
+	}
+	return info.Element
+}
+
 func (info GoInfo) hasChildren() bool {
 	return info.Element != nil || info.Key != nil || info.Inline != nil
 }

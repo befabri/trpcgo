@@ -203,6 +203,9 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 			}
 		}
 		if scope.Keys != nil || info.Key != nil {
+			if info.Key == nil {
+				return fmt.Errorf("zod validation %s{key}: keys requires concrete Go key metadata", path)
+			}
 			var keyScope typemap.ValidationScope
 			if scope.Keys != nil {
 				keyScope = *scope.Keys
@@ -216,7 +219,16 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 			if scope.Element != nil {
 				child = *scope.Element
 			}
-			return checkField(typemap.Field{Tree: info.Element}, child, path+"[]")
+			element := info.DiveElement()
+			if element == nil {
+				// A reference can close a cycle. Its schema handles a bare
+				// dive, but a further rule needs the actual element type.
+				if len(child.Rules) > 0 || child.Element != nil {
+					return fmt.Errorf("zod validation %s[]: dive requires concrete Go element metadata", path)
+				}
+				return nil
+			}
+			return checkField(typemap.Field{Tree: element}, child, path+"[]")
 		}
 		return nil
 	}

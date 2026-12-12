@@ -671,7 +671,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 	case f.JSONString:
 		return wrap(typemap.ZodType(f, style))
 	case info.GoKind == "[]byte" && scope.Element != nil:
-		child := typemap.Field{Tree: typemap.Prim{Name: "number", Go: &typemap.GoInfo{GoKind: "uint8"}}}
+		child := typemap.Field{Tree: info.DiveElement()}
 		bytes := "z.array(" + e.scopedFieldToZod(child, *scope.Element) + ")"
 		base = typemap.ZodBaseForTSType("string", "[]byte") + ".check(z.refine((value) => { try { return " + e.checks.call(bytes, "Array.from(atob(value), (byte) => byte.charCodeAt(0))") + "; } catch { return false; } }))"
 	default:

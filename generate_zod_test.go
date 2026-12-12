@@ -1566,34 +1566,75 @@ func TestZodMalformedDirectiveContract(t *testing.T) {
 		{"omitempty=,required", "omitempty does not accept a parameter", registerMalformedScope[malformedOmitEmptyParam]},
 	} {
 		t.Run(tc.tag, func(t *testing.T) {
-			fset := token.NewFileSet()
-			source := fmt.Sprintf("package contract; type Input struct { Value []string `json:\"value\" validate:%q` }", tc.tag)
-			syntax, err := parser.ParseFile(fset, "input.go", source, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pkg := typeCheck(t, "contract", fset, []*ast.File{syntax})
-			forEachStyle(t, func(t *testing.T, mini bool) {
-				router := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
-				t.Cleanup(func() { _ = router.Close() })
-				tc.register(router)
-				err := router.GenerateZod(filepath.Join(t.TempDir(), "schemas.ts"))
-				if err == nil || !strings.Contains(err.Error(), ".value") || !strings.Contains(err.Error(), tc.message) {
-					t.Fatalf("reflection diagnostic=%v; want field path and %q", err, tc.message)
-				}
-				mapper := typemap.NewMapper(nil)
-				input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type())))
-				var out bytes.Buffer
-				err = codegen.WriteZodSchemas(&out, []codegen.ProcEntry{{Input: typemap.Ref{ID: input}}}, mapper.Defs(), zodStyle(mini), codegen.ZodOptions{})
-				if err == nil || !strings.Contains(err.Error(), "Input.value") || !strings.Contains(err.Error(), tc.message) {
-					t.Fatalf("static diagnostic=%v; want field path and %q", err, tc.message)
-				}
-				if out.Len() != 0 {
-					t.Fatalf("invalid scope wrote a partial schema: %s", &out)
-				}
-			})
+			source := fmt.Sprintf("type Input struct { Value []string `json:\"value\" validate:%q` }", tc.tag)
+			assertZodScopeError(t, source, tc.register, ".value: "+tc.message)
 		})
 	}
+}
+
+type diveBytesInput struct {
+	Value []byte `json:"value" validate:"dive,dive"`
+}
+
+type diveForest []diveForest
+
+type diveForestInput struct {
+	Value diveForest `json:"value" validate:"dive,dive,dive"`
+}
+
+type diveTree map[string]diveTree
+
+type diveTreeKeysInput struct {
+	Value diveTree `json:"value" validate:"dive,dive,keys,dive,endkeys"`
+}
+
+func TestZodDivePastDescribedElementsContract(t *testing.T) {
+	t.Run("bytes", func(t *testing.T) {
+		assertZodScopeError(t, "type Input struct { Value []byte `json:\"value\" validate:\"dive,dive\"` }",
+			registerMalformedScope[diveBytesInput], ".value[]: dive requires an array, slice or map, got number")
+	})
+	t.Run("recursive slice", func(t *testing.T) {
+		assertZodScopeError(t, "type Forest []Forest; type Input struct { Value Forest `json:\"value\" validate:\"dive,dive,dive\"` }",
+			registerMalformedScope[diveForestInput], ".value[][]: dive requires concrete Go element metadata")
+	})
+	t.Run("recursive map keys", func(t *testing.T) {
+		assertZodScopeError(t, "type Tree map[string]Tree; type Input struct { Value Tree `json:\"value\" validate:\"dive,dive,keys,dive,endkeys\"` }",
+			registerMalformedScope[diveTreeKeysInput], ".value[]{key}: keys requires concrete Go key metadata")
+	})
+}
+
+// Both generators reject a malformed scope at its field path before writing
+// any part of the module.
+func assertZodScopeError(t *testing.T, source string, register func(*trpcgo.Router), want string) {
+	t.Helper()
+	fset := token.NewFileSet()
+	syntax, err := parser.ParseFile(fset, "input.go", "package contract; "+source, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := typeCheck(t, "contract", fset, []*ast.File{syntax})
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		router := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
+		t.Cleanup(func() { _ = router.Close() })
+		register(router)
+		path := filepath.Join(t.TempDir(), "schemas.ts")
+		if err := router.GenerateZod(path); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("reflection diagnostic=%v; want %q", err, want)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("rejected scope wrote a schema module: %v", err)
+		}
+		mapper := typemap.NewMapper(nil)
+		input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
+		var out bytes.Buffer
+		err := codegen.WriteZodSchemas(&out, []codegen.ProcEntry{{Input: input}}, mapper.Defs(), zodStyle(mini), codegen.ZodOptions{})
+		if err == nil || !strings.Contains(err.Error(), "Input"+want) {
+			t.Fatalf("static diagnostic=%v; want %q", err, "Input"+want)
+		}
+		if out.Len() != 0 {
+			t.Fatalf("invalid scope wrote a partial schema: %s", &out)
+		}
+	})
 }
 
 type ZodVersionInput struct {

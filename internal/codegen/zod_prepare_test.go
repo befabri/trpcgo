@@ -118,6 +118,10 @@ func TestZodScopeErrorsBeforeOutput(t *testing.T) {
 		message string
 	}{
 		{"dive scalar", field(typemap.Prim{Name: "string"}, "string", "dive,min=1"), "Input.value", "dive requires"},
+		{"dive past bytes", field(typemap.Prim{Name: "string"}, "[]byte", "dive,dive"), "Input.value[]", "dive requires an array, slice or map, got number"},
+		{"dive past a reference without elements", field(typemap.Ref{ID: "Forest"}, "slice", "dive,dive"), "Input.value[]", "dive requires concrete Go element metadata"},
+		{"rule past a reference without elements", field(typemap.Ref{ID: "Forest"}, "slice", "dive,min=1"), "Input.value[]", "dive requires concrete Go element metadata"},
+		{"keys past a reference without keys", field(typemap.Ref{ID: "Tree"}, "map", "dive,keys,dive,endkeys"), "Input.value{key}", "keys requires concrete Go key metadata"},
 		{"keys array", field(typemap.Array{Elem: typemap.Prim{Name: "string"}}, "slice", "dive,keys,min=1,endkeys"), "Input.value", "keys/endkeys requires a map"},
 		{"unclosed keys", field(typemap.Record{Key: typemap.Prim{Name: "string"}, Value: typemap.Prim{Name: "string"}}, "map", "dive,keys,min=1"), "Input.value", "endkeys"},
 		{"misplaced endkeys", field(typemap.Prim{Name: "string"}, "string", "endkeys"), "Input.value", "endkeys"},
