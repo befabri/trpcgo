@@ -667,12 +667,15 @@ func (p *goArrayPlan) shape(t typemap.Type, context bool) (typemap.Type, bool) {
 			}
 			break
 		}
-		// A Go alias can give an anonymous struct a public name.
-		// Inside an array write the struct inline as reflection does.
+		// Inline an anonymous struct only if an array changes its fields.
+		// A chain of aliases can end in a mapped type over keyof T. Let
+		// TypeScript instantiate it so it preserves arrays and tuples.
 		if context {
 			if inline := typemap.Info(n).Inline; inline != nil {
-				body, _ := p.shape(typemap.Object{Fields: inline.Fields}, true)
-				return body, true
+				if body, changed := p.shape(typemap.Object{Fields: inline.Fields}, true); changed {
+					return body, true
+				}
+				break
 			}
 		}
 		if ref, ok := p.reference(n, context); ok {
