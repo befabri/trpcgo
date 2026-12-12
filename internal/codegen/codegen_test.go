@@ -1069,6 +1069,61 @@ func TestZodOmitSkipsRefinement(t *testing.T) {
 	}
 }
 
+// A type parameter that a tstype names is not the generated type of the same
+// name. The declaration an omitted field keeps declares the parameter, and
+// the schema of an instantiation, which declares none, leaves it unknown.
+func TestZodOmitTypeParameterShadowsGeneratedType(t *testing.T) {
+	text := typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}
+	tagged := func(element typemap.Type) typemap.Type {
+		return typemap.Opaque{Source: "Array<T>", Actual: typemap.Array{Elem: element}}
+	}
+	chain := typemap.Ref{ID: "Chain", Args: []typemap.Type{text}, Zod: typemap.Ref{ID: "ChainText"}, Go: &typemap.GoInfo{GoKind: "struct", IsPointer: true}}
+	defs := []typemap.TypeDef{
+		{Name: "T", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{{Name: "id", Tree: text}}},
+		{Name: "Box", Kind: typemap.TypeDefInterface, TypeParams: []string{"T"}, Fields: []typemap.Field{{Name: "value", Tree: tagged(typemap.Param{Name: "T"})}}},
+		{
+			Name: "Chain", Kind: typemap.TypeDefInterface, TypeParams: []string{"T"},
+			Fields: []typemap.Field{
+				{Name: "seen", Tree: tagged(typemap.Param{Name: "T"}), ZodOmit: true},
+				{Name: "next", Tree: typemap.Ref{ID: "Chain", Args: []typemap.Type{typemap.Param{Name: "T"}}}, Optional: true},
+			},
+			Specializations: []typemap.TypeDef{{
+				Name: "ChainText", Kind: typemap.TypeDefInterface, Instance: typemap.Ref{ID: "Chain", Args: []typemap.Type{text}},
+				Fields: []typemap.Field{{Name: "seen", Tree: tagged(text), ZodOmit: true}, {Name: "next", Tree: chain, Optional: true}},
+			}},
+		},
+		{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{
+			{Name: "ignored", Tree: typemap.Ref{ID: "Box", Args: []typemap.Type{text}}, ZodOmit: true},
+			{Name: "chain", Tree: chain},
+			{Name: "needed", Tree: typemap.Ref{ID: "T"}},
+		}},
+	}
+	procs := []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: typemap.Ref{ID: "Input"}, Output: text}}
+	for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
+		var buf bytes.Buffer
+		if err := codegen.WriteZodSchemas(&buf, procs, defs, style, codegen.ZodOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		output := buf.String()
+		seen := "seen: z.custom<Array<unknown>>().optional(),"
+		if style == typemap.ZodMini {
+			seen = "seen: z.optional(z.custom<Array<unknown>>()),"
+		}
+		for _, want := range []string{
+			"type $Box<T> = { value: Array<T> };",
+			"type $ChainText = { seen?: Array<unknown>; next?: $ChainText };",
+			seen,
+		} {
+			if !strings.Contains(output, want) {
+				t.Errorf("missing %q in:\n%s", want, output)
+			}
+		}
+		if strings.Contains(output, "$T") {
+			t.Errorf("type parameter T was written as the generated type T:\n%s", output)
+		}
+	}
+}
+
 func TestZodOmitE2E(t *testing.T) {
 	dir := testdataDir("zodomit")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})

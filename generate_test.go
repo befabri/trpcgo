@@ -985,3 +985,44 @@ export const item: Array<{ Tags: string[] }> | undefined = input.Pair.Rows[0]?.v
 		assertTypeScriptCompiles(t, dir, "check.ts")
 	}
 }
+
+// A type parameter that a tstype names shadows a generated type of the same
+// name, as it does in TypeScript. The declaration an omitted field keeps
+// declares the parameter, and the schema of an instantiation leaves it
+// unknown. Reflection sees no type parameters, so only the static mapper has
+// the case.
+func TestOmittedOverrideParameterShadowsGeneratedType(t *testing.T) {
+	dir := t.TempDir()
+	symlinkNodeModules(t, dir)
+	writeTestSources(t, dir, map[string]string{"fixture.go": `package fixture
+type T struct { ID int }
+type Box[T any] struct { Value []T ` + "`" + `tstype:"Array<T>"` + "`" + ` }
+type Chain[T any] struct {
+    Seen []T ` + "`" + `json:"seen,omitempty" tstype:"Array<T>" zod_omit:"true"` + "`" + `
+    Next *Chain[T] ` + "`" + `json:"next,omitempty"` + "`" + `
+}
+type Input struct {
+    Ignored Box[string] ` + "`" + `json:"ignored,omitempty" zod_omit:"true"` + "`" + `
+    Chain Chain[string] ` + "`" + `json:"chain"` + "`" + `
+    Needed T ` + "`" + `json:"needed"` + "`" + `
+}`})
+	pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
+	mapper := typemap.NewMapper(nil)
+	input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
+	for _, mini := range []bool{false, true} {
+		writeStaticContract(t, dir, mini, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
+		writeTestSources(t, dir, map[string]string{"check.ts": `import type { Input } from './trpc';
+import { InputSchema } from './schemas';
+type Equal<A, B> = (<X>() => X extends A ? 1 : 2) extends (<X>() => X extends B ? 1 : 2) ? true : false;
+const input: Input = { ignored: { Value: ['a'] }, chain: { next: { seen: ['b'] } }, needed: { ID: 1 } };
+const parsed = InputSchema.parse(input);
+export const ignored: Input["ignored"] = parsed.ignored;
+export const kept: Equal<typeof parsed.ignored, Input["ignored"]> = true;
+export const seen: Equal<NonNullable<typeof parsed.chain.next>["seen"], Array<unknown> | undefined> = true;
+if (parsed.ignored !== input.ignored || parsed.chain.next?.seen !== input.chain.next?.seen) throw new Error('unvalidated field was not preserved');
+if (InputSchema.safeParse({ ...input, needed: { ID: 'one' } }).success) throw new Error('validated field accepted a string');
+`})
+		assertTypeScriptCompiles(t, dir, "check.ts")
+		runTypeScript(t, dir, "check.ts")
+	}
+}

@@ -208,24 +208,31 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 }
 
 // zodTypeNames names the types a Zod module prints. declared returns the
-// module's own declaration of a generated type, and typeParams are the type
-// parameters of the generic declaration being printed, which no module
-// declares.
+// module's own declaration of a generated type. A tstype tag can also name a
+// type parameter of the generic declaration it was written in: bound lists
+// the parameters the declaration being printed declares, and typeParams
+// those of a generic declaration the module only has an instance of.
 type zodTypeNames struct {
 	declared   func(name string) (string, bool)
+	bound      []string
 	typeParams []string
 }
 
 // override names the types in ts, the type a tstype tag supplies. It can be
 // any TypeScript, so it is kept as written apart from the names of generated
-// types, and the type parameters, which become unknown.
+// types. A type parameter shadows a generated type of the same name, as it
+// does in TypeScript: a bound one stays, and one no declaration binds becomes
+// unknown.
 func (n zodTypeNames) override(ts string) string {
 	return typemap.RenameTypeScriptTypeReferences(ts, func(name string) string {
-		if declared, ok := n.declared(name); ok {
-			return declared
+		if slices.Contains(n.bound, name) {
+			return name
 		}
 		if slices.Contains(n.typeParams, name) {
 			return "unknown"
+		}
+		if declared, ok := n.declared(name); ok {
+			return declared
 		}
 		return name
 	})
@@ -253,7 +260,7 @@ func (n zodTypeNames) printer() typemap.Printer {
 // A type reached only from an omitted field has no schema. Declare its
 // public fields with their original optionality and generic parameters.
 func writePublicShape(m *zodModule, d typemap.TypeDef, declared func(string) (string, bool)) {
-	p := zodTypeNames{declared: declared}.printer()
+	p := zodTypeNames{declared: declared, bound: d.TypeParams}.printer()
 	var body string
 	switch d.Kind {
 	case typemap.TypeDefAlias:
