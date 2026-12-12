@@ -426,6 +426,8 @@ type $Item = { name: string; tags: string[] };
 		`(T extends (infer K)[] ? (k: K) => K : K)[]`,
 		`keyof (Item | { [T in 'x']: T }) | T`,
 		`Item extends { tags: infer T extends string[] } ? T[number] : T`,
+		`[T] extends [infer U extends T] ? { [K in keyof U]: boolean } : never`,
+		`[T, Item] extends [infer U extends T, infer W extends Item] ? [{ [K in keyof U]: W }, { [K in keyof W]: U }] : never`,
 		// The name a conditional type tests comes before its question
 		// mark, as the name of an optional method does.
 		`T extends Item ? (Item | null)[] : never`,

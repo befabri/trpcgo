@@ -558,6 +558,17 @@ type MappedFlags[T any] = struct {
     Value any ` + "`" + `tstype:"{ [K in keyof T]: boolean }"` + "`" + `
 }
 type NumericFlags = MappedFlags[[]int]
+type MappedData[T any] = struct {
+    Items []T
+    Value any ` + "`" + `tstype:"{ [K in (keyof (T))]: boolean }"` + "`" + `
+}
+type Options[T any] struct {
+    Enabled any ` + "`" + `json:"enabled,omitempty" tstype:"{ [K in keyof T]: boolean }" zod_omit:"true"` + "`" + `
+}
+type Labels[T ~string] struct {
+    Values any ` + "`" + `json:"values,omitempty" tstype:"{ [K in keyof T]: Record<T, K> }" zod_omit:"true"` + "`" + `
+}
+type T string
 type Outer[U any] = Wrapper[struct{ X any ` + "`" + `tstype:"U"` + "`" + ` }]
 type Input struct {
     Rows [2]Wrapper[Item]
@@ -568,6 +579,10 @@ type Input struct {
     Nested [2]Outer[Item]
     Flags [2]NumericFlags
     Direct [2]MappedFlags[[]int]
+    Expanded [2]MappedData[[]int]
+    Options Options[[]int]
+    Labels Labels[string]
+    Named Labels[T]
 }
 `})
 	pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
@@ -580,6 +595,7 @@ type Input struct {
 		"example.com/fixture.Outer":        {IsAlias: true},
 		"example.com/fixture.MappedFlags":  {IsAlias: true},
 		"example.com/fixture.NumericFlags": {IsAlias: true},
+		"example.com/fixture.MappedData":   {IsAlias: true},
 	})
 	input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
 	rows := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type().Underlying().(*types.Struct).Field(0).Type()))
@@ -599,6 +615,10 @@ export type Nested = Assert<Equal<Input["Nested"][number]["Data"], { X: Item }[]
 // Mapping over keyof T preserves arrays when TypeScript instantiates T.
 export type Direct = Assert<Equal<Input["Direct"][number]["Value"], boolean[]>>;
 export type Chained = Assert<Equal<Input["Flags"][number]["Value"], boolean[]>>;
+export type Expanded = Assert<Equal<Input["Expanded"][number]["Value"], boolean[]>>;
+export type Enabled = Assert<Equal<ReturnType<typeof InputSchema.parse>["Options"]["enabled"], boolean[] | undefined>>;
+export type Values = Assert<Equal<ReturnType<typeof InputSchema.parse>["Labels"]["values"], string | undefined>>;
+export type Named = Assert<Equal<ReturnType<typeof InputSchema.parse>["Named"]["values"], string | undefined>>;
 export type Pick = Assert<Equal<Input["Rows"][number]["Pick"], <R>(v: Item) => R>>;
 export type Label = Assert<Equal<NonNullable<Input["Rows"][number]["Meta"]>[number]["Label"], { T: Item; pick<T>(v: T): T }>>;
 export type Result = Assert<Equal<RouterOutputs["list"][number]["Data"], Item[]>>;

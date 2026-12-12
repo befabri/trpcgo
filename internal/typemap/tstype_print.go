@@ -2,6 +2,8 @@ package typemap
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -71,7 +73,7 @@ func (p Printer) Print(t Type) string {
 		if p.Override == nil && len(t.Arguments) == 0 {
 			return t.Source
 		}
-		return RenameTypeScriptTypeReferences(t.Source, func(name string) string {
+		return t.instantiate(func(name string) string {
 			if arg, ok := t.Arguments[name]; ok {
 				return p.Print(arg)
 			}
@@ -88,6 +90,58 @@ func (p Printer) Print(t Type) string {
 		return base
 	}
 	panic(fmt.Sprintf("typemap: no TypeScript for %T", t))
+}
+
+// A mapped type over keyof T preserves arrays when T is a type parameter.
+// Substituting number[] directly would also map the array's length and
+// methods. Let TypeScript bind T with infer instead. The tuple keeps the
+// argument intact even if it is a union. The argument also constrains
+// the inferred type, so a key of type T stays valid in Record<T, ...>.
+func (t Opaque) instantiate(rename func(string) string) string {
+	scope := readTypeScope(t.Source, typeTokens(t.Source))
+	if len(t.Arguments) == 0 || !strings.Contains(t.Source, "keyof") {
+		return scope.rename(rename)
+	}
+	var params []string
+	for i, tok := range scope.tokens {
+		if !scope.mappedOperand(i) || !scope.refersOutside(i) {
+			continue
+		}
+		name := t.Source[tok.start:tok.end]
+		arg := t.Arguments[name]
+		if _, param := arg.(Param); param || arg == nil || slices.Contains(params, name) {
+			continue
+		}
+		params = append(params, name)
+	}
+	if len(params) == 0 {
+		return scope.rename(rename)
+	}
+
+	// A constraint may itself refer to T. Give the inferred parameters
+	// fresh names, including with respect to the substituted arguments.
+	taken := TypeScriptIdentifiers(t.Source)
+	names := make(map[string]string)
+	for i, tok := range scope.tokens {
+		name := t.Source[tok.start:tok.end]
+		if scope.refersOutside(i) && names[name] == "" {
+			names[name] = rename(name)
+			maps.Copy(taken, TypeScriptIdentifiers(names[name]))
+		}
+	}
+	var args, inferred []string
+	for _, name := range params {
+		local := "$" + name
+		for taken[local] {
+			local = "$" + local
+		}
+		arg := names[name]
+		taken[local], names[name] = true, local
+		args = append(args, arg)
+		inferred = append(inferred, "infer "+local+" extends "+arg)
+	}
+	body := scope.rename(func(name string) string { return names[name] })
+	return "([" + strings.Join(args, ", ") + "] extends [" + strings.Join(inferred, ", ") + "] ? (" + body + ") : never)"
 }
 
 func (p Printer) list(types []Type, separator string) string {

@@ -23,7 +23,13 @@ func TestPrinterWritesTypeScript(t *testing.T) {
 		`Record<string, (User | null)[]>`: Record{Key: text, Value: Array{Elem: Union{Members: []Type{user, null}}}},
 		// The names in a tstype are not resolved.
 		`Array<User> /* mine */`: Opaque{Source: `Array<User> /* mine */`},
-		`Record<string, never>`:  Object{},
+		`{ [K in keyof number[]]: boolean }`: Opaque{
+			Source: `{ [K in keyof T[]]: boolean }`, Arguments: map[string]Type{"T": number},
+		},
+		`{ [K in keyof U]: boolean }`: Opaque{
+			Source: `{ [K in keyof T]: boolean }`, Arguments: map[string]Type{"T": Param{Name: "U"}},
+		},
+		`Record<string, never>`: Object{},
 		`{ id: string; readonly "content-type"?: User[]; meta: { n: number } }`: Object{Fields: []Field{
 			{Name: "id", Tree: text},
 			{Name: "content-type", Tree: Array{Elem: user}, Readonly: true, Optional: true},

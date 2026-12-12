@@ -214,8 +214,12 @@ func TypeScriptTypeReferences(s string) map[string]bool {
 // written, since a module that does not declare it fails to compile, while a
 // name renamed by mistake compiles into another type.
 func RenameTypeScriptTypeReferences(s string, rename func(name string) string) string {
-	tokens := typeTokens(s)
-	scope := readTypeScope(s, tokens)
+	scope := readTypeScope(s, typeTokens(s))
+	return scope.rename(rename)
+}
+
+func (scope *typeScope) rename(rename func(string) string) string {
+	s, tokens := scope.source, scope.tokens
 	replaced := make(map[int]string)
 	for i, token := range tokens {
 		if scope.refersOutside(i) {
@@ -426,6 +430,25 @@ func (sc *typeScope) isWord(i int) bool { return sc.is(i, wordToken) }
 
 func (sc *typeScope) word(i int, text string) bool {
 	return sc.isWord(i) && sc.source[sc.tokens[i].start:sc.tokens[i].end] == text
+}
+
+// mappedOperand reports whether word i is T in [K in keyof T]. The
+// operand can be parenthesized. A longer type such as T[] is different.
+func (sc *typeScope) mappedOperand(i int) bool {
+	left, right := i-1, i+1
+	skipParens := func() {
+		for sc.is(left, '(') && sc.closes[left] == right {
+			left--
+			right++
+		}
+	}
+	skipParens()
+	if !sc.word(left, "keyof") {
+		return false
+	}
+	left--
+	skipParens()
+	return sc.word(left, "in") && (sc.is(right, ']') || sc.word(right, "as"))
 }
 
 // typeParameters reports whether token i opens the type parameters of a
