@@ -1,6 +1,8 @@
 package typemap
 
 import (
+	"go/token"
+	"go/types"
 	"maps"
 	"slices"
 )
@@ -72,6 +74,7 @@ type Opaque struct {
 	Source    string
 	Actual    Type
 	Arguments map[string]Type // Free type parameters bound where the tag was declared.
+	site      token.Pos       // Field declaring the tag, when available.
 }
 
 // References returns the type names a tag still needs from the enclosing
@@ -95,24 +98,43 @@ func (o Opaque) References() map[string]bool {
 // as written. Stop where the origin used a parameter. Its argument can have
 // tags of its own, in a different scope.
 func bindTypeArguments(t, origin Type, argument func(string) Type) Type {
+	b := tagBinder{argument: argument}
+	return b.bind(t, origin)
+}
+
+type tagBinder struct {
+	argument func(string) Type
+	scope    *types.Scope
+	bound    int
+}
+
+func (b *tagBinder) bind(t, origin Type) Type {
 	if _, param := origin.(Param); param || origin == nil {
 		return t
 	}
-	bind := func(t, origin Type) Type { return bindTypeArguments(t, origin, argument) }
 	switch n := t.(type) {
 	case Opaque:
 		source, ok := origin.(Opaque)
 		if !ok {
 			return t
 		}
-		n.Actual = bind(n.Actual, source.Actual)
+		n.Actual = b.bind(n.Actual, source.Actual)
 		n.Arguments = maps.Clone(n.Arguments)
+		for name, arg := range n.Arguments {
+			n.Arguments[name] = b.bind(arg, source.Arguments[name])
+		}
+		// A tag in an anonymous argument can occur alongside tags
+		// from the declaration it is passed to. Only bind the former.
+		if b.scope != nil && n.site.IsValid() && !b.scope.Contains(n.site) {
+			return n
+		}
 		for name := range n.References() {
-			if arg := argument(name); arg != nil {
+			if arg := b.argument(name); arg != nil {
 				if n.Arguments == nil {
 					n.Arguments = make(map[string]Type)
 				}
 				n.Arguments[name] = publicType(arg, false)
+				b.bound++
 			}
 		}
 		return n
@@ -123,18 +145,18 @@ func bindTypeArguments(t, origin Type, argument func(string) Type) Type {
 		}
 		n.Fields = slices.Clone(n.Fields)
 		for i, field := range n.Fields {
-			n.Fields[i].Tree = bind(field.Tree, source.Fields[i].Tree)
+			n.Fields[i].Tree = b.bind(field.Tree, source.Fields[i].Tree)
 		}
 		return n
 	case Array:
 		if source, ok := origin.(Array); ok {
-			n.Elem = bind(n.Elem, source.Elem)
+			n.Elem = b.bind(n.Elem, source.Elem)
 		}
 		return n
 	case Record:
 		if source, ok := origin.(Record); ok {
-			n.Key = bind(n.Key, source.Key)
-			n.Value = bind(n.Value, source.Value)
+			n.Key = b.bind(n.Key, source.Key)
+			n.Value = b.bind(n.Value, source.Value)
 		}
 		return n
 	case Ref:
@@ -143,8 +165,15 @@ func bindTypeArguments(t, origin Type, argument func(string) Type) Type {
 			return t
 		}
 		n.Args = slices.Clone(n.Args)
+		before := b.bound
 		for i, arg := range n.Args {
-			n.Args[i] = bind(arg, source.Args[i])
+			n.Args[i] = b.bind(arg, source.Args[i])
+		}
+		// Visit the expanded copy of an argument only when it has a
+		// binding. Repeatedly copying an untouched alias can double
+		// the work with each level of nesting.
+		if n.Alias && b.bound != before {
+			n.Zod = b.bind(n.Zod, source.Zod)
 		}
 		return n
 	}

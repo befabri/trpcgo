@@ -2,6 +2,7 @@ package typemap
 
 import (
 	"cmp"
+	"go/token"
 	"go/types"
 	"maps"
 	"reflect"
@@ -426,14 +427,20 @@ func (m *Mapper) bindTypeArguments(t, origin Type, params *types.TypeParamList, 
 	if args.Len() == 0 {
 		return t
 	}
-	return bindTypeArguments(t, origin, func(name string) Type {
+	argument := func(name string) Type {
 		for i := range params.Len() {
 			if typeScriptIdentifier(params.At(i).Obj().Name()) == name {
 				return m.Tree(args.At(i))
 			}
 		}
 		return nil
-	})
+	}
+	scope := params.At(0).Obj().Parent()
+	if scope == nil || !scope.Pos().IsValid() {
+		return bindTypeArguments(t, origin, argument)
+	}
+	b := tagBinder{argument: argument, scope: scope}
+	return b.bind(t, origin)
 }
 
 func (m *Mapper) namedTree(t *types.Named) Type {
@@ -735,19 +742,18 @@ func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty 
 		f.Tree = WithGo(Prim{Name: "string"}, f.Go())
 	}
 	ApplyValidation(&f, tag, m.validation)
-	applyTSTypeTag(&f, tstag, hasTSTag)
+	applyTSTypeTag(&f, tstag, hasTSTag, field.Pos())
 	f.Comment = fieldComment(tag, fieldComments, index)
 	f.ZodOmit = ParseZodOmitTag(tag)
 	return f
 }
 
-func applyTSTypeTag(f *Field, tstag TSTypeTag, ok bool) {
+func applyTSTypeTag(f *Field, tstag TSTypeTag, ok bool, site token.Pos) {
 	if !ok {
 		return
 	}
 	if tstag.Type != "" {
-		f.Tree = Opaque{Source: tstag.Type, Actual: f.Tree}
-
+		f.Tree = Opaque{Source: tstag.Type, Actual: f.Tree, site: site}
 	}
 	f.Readonly = tstag.Readonly
 	if tstag.Required {

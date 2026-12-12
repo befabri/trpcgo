@@ -225,6 +225,31 @@ func TestGenericAliasBindsOnlyItsOwnTags(t *testing.T) {
 	}
 }
 
+// An anonymous argument can have a tag of its own. Its U belongs to
+// Outer, even when Inner expands it in one of its own tags. Inside Inner
+// itself, the same name still refers to the package type.
+func TestGenericAliasBindsTagsInAnonymousArguments(t *testing.T) {
+	pkg := graphTypes(t, `
+		type U struct{ ID int }
+		type Inner[T any] = struct{
+			Items []T
+			Data any `+"`tstype:\"Array<T>\"`"+`
+			Other any `+"`tstype:\"U\"`"+`
+		}
+		type Outer[U any] = Inner[struct{ X any `+"`tstype:\"U\"`"+` }]
+		type Input struct{ Value Outer[int] }
+	`)
+	field := pkg.Scope().Lookup("Input").Type().Underlying().(*types.Struct).Field(0)
+	for _, metas := range []map[string]TypeMeta{nil, aliasMetas(pkg)} {
+		mapper := NewMapper(metas)
+		tree := mapper.Resolve(mapper.Tree(field.Type()))
+		want := "{ Items: { X: number }[]; Data: Array<{ X: number }>; Other: U }"
+		if got := Print(Schema(tree)); got != want {
+			t.Errorf("alias expansion = %s, want %s", got, want)
+		}
+	}
+}
+
 // A type below aliases or type arguments can be reached in several ways: as a
 // type argument, as what the schema validates, and as the element of a named
 // container. Mapping or keeping it once for each way doubles the work with
@@ -279,6 +304,8 @@ func TestNestedTypesAreMappedOnce(t *testing.T) {
 		recursiveMaps  = "type Nodes map[string]Edges\ntype Edges []Nodes\n"
 		recursiveNode  = "type Node *struct{ Next Node }\n"
 		taggedAlias    = "type L[T any] = struct{ Value []T `tstype:\"ReadonlyArray<T>\" zod_omit:\"true\"` }"
+		taggedArgument = "type Inner[T any] = struct{ Value []T `tstype:\"ReadonlyArray<T>\"` }\n" +
+			"type L[U any] = Inner[struct{ X U `tstype:\"U\"` }]"
 	)
 	for _, shape := range []struct {
 		name   string
@@ -300,6 +327,8 @@ func TestNestedTypesAreMappedOnce(t *testing.T) {
 		{name: "expanded generic alias of struct", source: nested("type L[T any] = struct{ One T; Many []T }", "int"), inline: true, expand: true},
 		{name: "tagged generic alias", source: nested(taggedAlias, "int")},
 		{name: "expanded tagged generic alias", source: nested(taggedAlias, "int"), expand: true},
+		{name: "tagged alias argument", source: nested(taggedArgument, "int")},
+		{name: "expanded tagged alias argument", source: nested(taggedArgument, "int"), expand: true},
 		{name: "generic alias over recursive slice", source: nested(recursiveSlice+"type L[T any] = []T", "Forest")},
 		{name: "generic alias of slice over recursive slice", source: nested(recursiveSlice+"type S[T any] []T\ntype L[T any] = S[T]", "Forest")},
 		{name: "generic slice over recursive slice", source: nested(recursiveSlice+"type L[T any] []T", "Forest")},

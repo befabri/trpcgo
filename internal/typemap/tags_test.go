@@ -1,6 +1,7 @@
 package typemap
 
 import (
+	"go/token"
 	"go/types"
 	"strings"
 	"testing"
@@ -8,19 +9,19 @@ import (
 
 func TestApplyTSTypeTag(t *testing.T) {
 	base := Field{Tree: Prim{Name: "string"}, Optional: true}
-	applyTSTypeTag(&base, TSTypeTag{Type: "Record<string, unknown>", Readonly: true, Required: true}, true)
+	applyTSTypeTag(&base, TSTypeTag{Type: "Record<string, unknown>", Readonly: true, Required: true}, true, token.NoPos)
 	if Print(base.Tree) != "Record<string, unknown>" || !base.Readonly || !base.Required || base.Optional {
 		t.Fatalf("applyTSTypeTag override = %#v", base)
 	}
 
 	unchanged := Field{Tree: Prim{Name: "number"}, Optional: true}
-	applyTSTypeTag(&unchanged, TSTypeTag{Type: "boolean", Readonly: true, Required: true}, false)
+	applyTSTypeTag(&unchanged, TSTypeTag{Type: "boolean", Readonly: true, Required: true}, false, token.NoPos)
 	if Print(unchanged.Tree) != "number" || unchanged.Readonly || unchanged.Required || !unchanged.Optional {
 		t.Fatalf("applyTSTypeTag without tag changed field: %#v", unchanged)
 	}
 
 	readonlyOnly := Field{Tree: Prim{Name: "string"}, Optional: true}
-	applyTSTypeTag(&readonlyOnly, TSTypeTag{Readonly: true}, true)
+	applyTSTypeTag(&readonlyOnly, TSTypeTag{Readonly: true}, true, token.NoPos)
 	if Print(readonlyOnly.Tree) != "string" || !readonlyOnly.Readonly || readonlyOnly.Required || !readonlyOnly.Optional {
 		t.Fatalf("applyTSTypeTag readonly-only = %#v", readonlyOnly)
 	}

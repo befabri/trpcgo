@@ -554,7 +554,15 @@ type Note[U any] = struct {
 type AuthorNote = Note[Author]
 type Saved = AuthorNote
 type Wrapped = Wrapper[Item]
-type Input struct { Rows [2]Wrapper[Item]; Note Note[Author]; Saved Saved; Ptr *Saved; Wrapped [2]Wrapped }
+type Outer[U any] = Wrapper[struct{ X any ` + "`" + `tstype:"U"` + "`" + ` }]
+type Input struct {
+    Rows [2]Wrapper[Item]
+    Note Note[Author]
+    Saved Saved
+    Ptr *Saved
+    Wrapped [2]Wrapped
+    Nested [2]Outer[Item]
+}
 `})
 	pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
 	mapper := typemap.NewMapper(map[string]typemap.TypeMeta{
@@ -563,6 +571,7 @@ type Input struct { Rows [2]Wrapper[Item]; Note Note[Author]; Saved Saved; Ptr *
 		"example.com/fixture.AuthorNote": {IsAlias: true},
 		"example.com/fixture.Saved":      {IsAlias: true},
 		"example.com/fixture.Wrapped":    {IsAlias: true},
+		"example.com/fixture.Outer":      {IsAlias: true},
 	})
 	input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
 	rows := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type().Underlying().(*types.Struct).Field(0).Type()))
@@ -578,6 +587,7 @@ import { InputSchema } from './schemas';
 export type Items = Assert<Equal<Input["Rows"][number]["Items"], { Tags: string[] | null }[] | null>>;
 export type Data = Assert<Equal<Input["Rows"][number]["Data"], Item[]>>;
 export type Wrapped = Assert<Equal<Input["Wrapped"], Input["Rows"]>>;
+export type Nested = Assert<Equal<Input["Nested"][number]["Data"], { X: Item }[]>>;
 export type Pick = Assert<Equal<Input["Rows"][number]["Pick"], <R>(v: Item) => R>>;
 export type Label = Assert<Equal<NonNullable<Input["Rows"][number]["Meta"]>[number]["Label"], { T: Item; pick<T>(v: T): T }>>;
 export type Result = Assert<Equal<RouterOutputs["list"][number]["Data"], Item[]>>;
