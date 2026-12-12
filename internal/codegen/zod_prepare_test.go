@@ -117,6 +117,7 @@ func TestZodScopeErrorsBeforeOutput(t *testing.T) {
 		path    string
 		message string
 	}{
+		{"missing dive type", field(nil, "slice", "dive"), "Input.value", "dive requires concrete Go type metadata"},
 		{"dive scalar", field(typemap.Prim{Name: "string"}, "string", "dive,min=1"), "Input.value", "dive requires"},
 		{"dive past bytes", field(typemap.Prim{Name: "string"}, "[]byte", "dive,dive"), "Input.value[]", "dive requires an array, slice or map, got number"},
 		{"dive past a reference without elements", field(typemap.Ref{ID: "Forest"}, "slice", "dive,dive"), "Input.value[]", "dive requires concrete Go element metadata"},

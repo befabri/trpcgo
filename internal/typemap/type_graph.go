@@ -182,7 +182,11 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 		info.ArrayLen = &length
 	}
 	if n, ok := t.(*types.Named); ok {
-		info.EnumValues = slices.Clone(m.metas[TypeID(n.Obj())].ConstValues)
+		id := TypeID(n.Obj())
+		info.EnumValues = slices.Clone(m.metas[id].ConstValues)
+		if ref, ok := tree.(Ref); ok && ref.ID != id && n.TypeArgs().Len() == 0 {
+			info.aliasOf = id
+		}
 		if m.stopsAt(t, m.describing) {
 			return info
 		}

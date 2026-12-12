@@ -11,6 +11,10 @@ type GoInfo struct {
 	Equality      *GoEqualityType
 	EnumValues    []string
 
+	// An alias and the collection it names can have distinct schema IDs.
+	// A recursive dive follows the Go declaration through either spelling.
+	aliasOf string
+
 	// Element, Key and Inline are the children dive validates. Arrays,
 	// records and objects hold them as nodes, and an alias in the type it
 	// expands to; only other references keep them here. A second copy

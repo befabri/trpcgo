@@ -189,6 +189,29 @@ func TestApplyValidateRulesFollowsContainerScopes(t *testing.T) {
 	}
 }
 
+func TestRecursiveDiveReusesOnlyCollectionChildren(t *testing.T) {
+	// type Tree map[int8]*Tree. The outer map is a value, every child a
+	// pointer. A second dive needs the key type again for diagnostics.
+	child := Ref{ID: "pkg.Tree", Go: &GoInfo{GoKind: "map", IsPointer: true}}
+	key := Prim{Name: "number", Go: &GoInfo{GoKind: "int8"}}
+	field := Field{Tree: Ref{ID: child.ID, Go: &GoInfo{GoKind: "map", Key: key, Element: child}}}
+	ApplyValidateRules(&field, `validate:"dive,dive,keys,email,endkeys,min=1"`)
+	if len(field.InvalidZod) != 1 || field.InvalidZod[0].Tag != "email" {
+		t.Fatalf("invalid rules = %v, want email for the integer key", field.InvalidZod)
+	}
+	scope, err := FieldValidationScope(field)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := Info(scope.Element.Resolve(child))
+	if !got.IsPointer || Info(got.Key).GoKind != "int8" || got.Element == nil {
+		t.Fatalf("recursive occurrence lost its pointer or children: %+v", got)
+	}
+	if child.Go.hasChildren() {
+		t.Fatal("resolving a scope modified the shared recursive reference")
+	}
+}
+
 func TestZodFieldOptionalRequiredOverride(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

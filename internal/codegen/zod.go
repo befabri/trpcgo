@@ -624,11 +624,12 @@ func (e zodSchemaEmitter) fieldToZod(f typemap.Field) string {
 }
 
 func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.ValidationScope) string {
-	info := f.Go()
 	if e.skipValidation {
 		scope = typemap.ValidationScope{}
 		f.ValidateOmitempty = false
 	}
+	f.Tree = scope.Resolve(f.Tree)
+	info := f.Go()
 	style := e.style
 
 	f.Validate = scope.Rules

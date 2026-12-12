@@ -67,6 +67,37 @@ type ContainerBytesStrictBounds struct {
 	Value []byte `json:"value" validate:"gt=0,lt=2"`
 }
 
+type ContainerForest []ContainerForest
+type ContainerForestAlias = ContainerForest
+
+type ContainerForestBare struct {
+	Values ContainerForest `json:"values" validate:"dive,dive,dive"`
+}
+
+type ContainerForestBound struct {
+	Values ContainerForestAlias `json:"values" validate:"dive,dive,dive,min=1"`
+}
+
+type ContainerTree map[string]ContainerSubtree
+type ContainerSubtree = ContainerTree
+
+type ContainerTreeBound struct {
+	Values ContainerTree `json:"values" validate:"dive,keys,min=2,endkeys,dive,keys,min=3,endkeys,min=1"`
+}
+
+type ContainerBranches []*ContainerLeaves
+type ContainerLeaves map[string]ContainerBranches
+
+type ContainerMutualBound struct {
+	Values ContainerBranches `json:"values" validate:"dive,dive,dive,dive,keys,startswith=inner,endkeys,min=1"`
+}
+
+type ContainerRing [2][]ContainerRing
+
+type ContainerRingBound struct {
+	Values ContainerRing `json:"values" validate:"dive,dive,dive,min=1"`
+}
+
 type UniquePoint struct {
 	Label string  `json:"label,omitempty"`
 	Count float32 `json:"count,omitempty"`

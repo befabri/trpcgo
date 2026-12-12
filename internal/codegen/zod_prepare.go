@@ -158,8 +158,12 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 		return nil
 	}
 	checkField = func(field typemap.Field, scope typemap.ValidationScope, path string) error {
+		field.Tree = scope.Resolve(field.Tree)
 		if field.ValidationError != "" {
 			return fmt.Errorf("zod validation %s: %s", path, field.ValidationError)
+		}
+		if scope.Element != nil && field.Tree == nil {
+			return fmt.Errorf("zod validation %s: dive requires concrete Go type metadata", path)
 		}
 		field.Validate = scope.Rules
 		if err := validateZodConfiguredRules(field, strict); err != nil {

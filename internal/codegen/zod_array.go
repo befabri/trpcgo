@@ -283,6 +283,7 @@ func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, con
 		scope = typemap.ValidationScope{}
 		field.ValidateOmitempty = false
 	}
+	field.Tree = scope.Resolve(field.Tree)
 	field.Validate = scope.Rules
 	field.ElementValidate = nil
 	nullable := context && zodArrayNilPredicate(field) != "false"

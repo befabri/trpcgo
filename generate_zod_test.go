@@ -1576,12 +1576,6 @@ type diveBytesInput struct {
 	Value []byte `json:"value" validate:"dive,dive"`
 }
 
-type diveForest []diveForest
-
-type diveForestInput struct {
-	Value diveForest `json:"value" validate:"dive,dive,dive"`
-}
-
 type diveTree map[string]diveTree
 
 type diveTreeKeysInput struct {
@@ -1593,13 +1587,9 @@ func TestZodDivePastDescribedElementsContract(t *testing.T) {
 		assertZodScopeError(t, "type Input struct { Value []byte `json:\"value\" validate:\"dive,dive\"` }",
 			registerMalformedScope[diveBytesInput], ".value[]: dive requires an array, slice or map, got number")
 	})
-	t.Run("recursive slice", func(t *testing.T) {
-		assertZodScopeError(t, "type Forest []Forest; type Input struct { Value Forest `json:\"value\" validate:\"dive,dive,dive\"` }",
-			registerMalformedScope[diveForestInput], ".value[][]: dive requires concrete Go element metadata")
-	})
 	t.Run("recursive map keys", func(t *testing.T) {
 		assertZodScopeError(t, "type Tree map[string]Tree; type Input struct { Value Tree `json:\"value\" validate:\"dive,dive,keys,dive,endkeys\"` }",
-			registerMalformedScope[diveTreeKeysInput], ".value[]{key}: keys requires concrete Go key metadata")
+			registerMalformedScope[diveTreeKeysInput], ".value[]{key}: dive requires an array, slice or map, got string")
 	})
 }
 

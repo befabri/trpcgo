@@ -1,6 +1,7 @@
 package typemap
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"slices"
@@ -155,6 +156,16 @@ type ValidationScope struct {
 	Rules   []ValidateRule
 	Keys    *ValidationScope
 	Element *ValidationScope
+
+	recursive Type // A closed reference with its children restored for this scope only.
+}
+
+// Resolve returns t with the element and key a rule at this depth needs.
+func (s ValidationScope) Resolve(t Type) Type {
+	if s.recursive != nil {
+		return s.recursive
+	}
+	return t
 }
 
 // ParseValidationScope compiles the structural part of validator's grammar.
@@ -259,13 +270,41 @@ func parseValidationScope(rules []ValidateRule) (ValidationScope, error) {
 // boundaries while callers migrate to the structured scope representation.
 func FieldValidationScope(f Field) (ValidationScope, error) {
 	if f.ElementValidate == nil {
-		return ParseValidationScope(f.Validate)
+		return typedValidationScope(f.Tree, f.Validate)
 	}
 	rules := make([]ValidateRule, 0, len(f.Validate)+len(f.ElementValidate)+1)
 	rules = append(rules, f.Validate...)
 	rules = append(rules, ValidateRule{Tag: "dive"})
 	rules = append(rules, f.ElementValidate...)
-	return ParseValidationScope(rules)
+	return typedValidationScope(f.Tree, rules)
+}
+
+// Both mappers stop recording children when a named collection recurs.
+// A tag can still dive through it a finite number of times. Reuse the
+// children seen earlier on this field's path, keeping the pointer and
+// other metadata of the current occurrence. Never link the tree into a
+// cycle or follow recursion beyond the explicit rules.
+func typedValidationScope(t Type, rules []ValidateRule) (ValidationScope, error) {
+	scope, err := ParseValidationScope(rules)
+	if err != nil || scope.Element == nil {
+		return scope, err
+	}
+	seen := make(map[string]Type)
+	for s := &scope; s != nil && t != nil && (s.Element != nil || len(s.Rules) > 0); s = s.Element {
+		info := Info(t)
+		if ref, ok := Schema(t).(Ref); ok && ref.ID != "" {
+			id := cmp.Or(info.aliasOf, ref.ID)
+			if info.Element != nil {
+				seen[id] = t
+			} else if prior := seen[id]; prior != nil {
+				children := Info(prior)
+				info.Element, info.Key = children.Element, children.Key
+				s.recursive = WithGo(t, info)
+			}
+		}
+		t = info.DiveElement()
+	}
+	return scope, nil
 }
 
 // ApplyValidateRules attaches the ordered rule program and its diagnostics to
@@ -291,7 +330,7 @@ func applyValidateRules(f *Field, rules []ValidateRule) {
 			f.ValidateOmitempty = true
 		}
 	}
-	scope, err := ParseValidationScope(rules)
+	scope, err := typedValidationScope(f.Tree, rules)
 	if err != nil {
 		// The writer reports the malformed tag at the field's path before
 		// writing any output, so no scalar diagnostics are inferred from it.
@@ -300,6 +339,7 @@ func applyValidateRules(f *Field, rules []ValidateRule) {
 	}
 	var collect func(ValidationScope, Type)
 	collect = func(scope ValidationScope, typ Type) {
+		typ = scope.Resolve(typ)
 		f.InvalidZod = append(f.InvalidZod, InvalidZodRules(scope.Rules, Info(typ).GoKind)...)
 		if scope.Keys != nil {
 			collect(*scope.Keys, Info(typ).Key)
