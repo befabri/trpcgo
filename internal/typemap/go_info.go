@@ -11,10 +11,27 @@ type GoInfo struct {
 	Equality      *GoEqualityType
 	EnumValues    []string
 
-	// Only named containers need separate children for dive. Info takes
-	// these directly from the node for arrays, records and objects.
+	// Element, Key and Inline are the children dive validates. Arrays,
+	// records and objects hold them as nodes, and an alias in the type it
+	// expands to; only other references keep them here. A second copy
+	// doubles the tree at every level of nesting.
 	Element, Key Type
 	Inline       *TypeDef
+}
+
+func (info GoInfo) hasChildren() bool {
+	return info.Element != nil || info.Key != nil || info.Inline != nil
+}
+
+// expansion returns the Go metadata of r.Zod and reports whether it holds r's
+// children. It does for an alias, which expands to the same Go type, and not
+// for a generic instance, whose Zod is a bare reference to a declaration.
+func expansion(r Ref) (GoInfo, bool) {
+	if r.Zod == nil {
+		return GoInfo{}, false
+	}
+	info := Info(r.Zod)
+	return info, info.hasChildren()
 }
 
 func (f Field) Go() GoInfo { return Info(f.Tree) }
@@ -34,6 +51,9 @@ func Info(t Type) GoInfo {
 	case Ref:
 		if n.Go != nil {
 			info = *n.Go
+		}
+		if children, ok := expansion(n); ok {
+			info.Element, info.Key, info.Inline = children.Element, children.Key, children.Inline
 		}
 	case Array:
 		if n.Go != nil {
@@ -64,6 +84,9 @@ func WithGo(t Type, info GoInfo) Type {
 		n.Go = &info
 		return n
 	case Ref:
+		if _, ok := expansion(n); ok {
+			info.Element, info.Key, info.Inline = nil, nil, nil
+		}
 		n.Go = &info
 		return n
 	case Opaque:

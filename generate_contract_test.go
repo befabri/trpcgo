@@ -338,21 +338,21 @@ func TestZodFixedArrayClientContract(t *testing.T) {
 					continue
 				}
 				seen[tc.Type] = true
-				typ := pkg.Scope().Lookup(tc.Type).Type()
+				typ := pkg.types[tc.Type]
 				sourceProcs = append(sourceProcs, analysis.Procedure{Path: tc.Type, Type: "query", InputType: typ, OutputType: typ})
 			}
-			generic := pkg.Scope().Lookup("ArrayClientGenericInput").Type()
-			genericBase := pkg.Scope().Lookup("ArrayClientBox").Type().(*types.Named)
+			generic := pkg.types["ArrayClientGenericInput"]
+			genericBase := pkg.types["ArrayClientBox"].(*types.Named)
 			pointerBox, err := types.Instantiate(nil, genericBase, []types.Type{types.NewPointer(types.Typ[types.Int])}, true)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for path, typ := range map[string]types.Type{"generic": generic, "genericPointer": pointerBox, "override": pkg.Scope().Lookup("ArrayClientOverride").Type(), "pointerEcho": pkg.Scope().Lookup("FixedArrayNilPointers").Type(), "structEcho": pkg.Scope().Lookup("FixedArrayNilStructs").Type(), "recursiveEcho": pkg.Scope().Lookup("FixedArrayNilRecursive").Type()} {
+			for path, typ := range map[string]types.Type{"generic": generic, "genericPointer": pointerBox, "override": pkg.types["ArrayClientOverride"], "pointerEcho": pkg.types["FixedArrayNilPointers"], "structEcho": pkg.types["FixedArrayNilStructs"], "recursiveEcho": pkg.types["FixedArrayNilRecursive"]} {
 				sourceProcs = append(sourceProcs, analysis.Procedure{Path: path, Type: "query", InputType: typ, OutputType: typ})
 			}
 			list := types.NewSlice(pointerBox)
 			sourceProcs = append(sourceProcs, analysis.Procedure{Path: "genericPointerList", Type: "query", OutputType: list})
-			gen := codegen.Prepare(&analysis.Result{Procedures: sourceProcs}, nil, nil)
+			gen := codegen.Prepare(&analysis.Result{Procedures: sourceProcs}, pkg.metas, nil)
 			writeStaticContract(t, dir, mini, gen.Procs, gen.Defs, codegen.ZodOptions{})
 		} else {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))

@@ -1,5 +1,7 @@
 package typemap
 
+import "slices"
+
 // A Type is a TypeScript type the generator writes, kept as a tree until a
 // [Printer] writes it.
 type Type interface{ isType() }
@@ -26,7 +28,7 @@ type Ref struct {
 	Go   *GoInfo
 	ID   string
 	Name string // Display name assigned after collecting all declarations.
-	Args []Type
+	Args []Type // Type arguments as [Public] returns them.
 	// Zod is the type a schema validates in place of the declaration: the
 	// specialization of a generic instance, the bare origin of an instance
 	// over a basic type, or what an alias stands for. Nil means the
@@ -73,6 +75,50 @@ type Opaque struct {
 func Validated(t Type) Type {
 	if opaque, ok := t.(Opaque); ok && opaque.Actual != nil {
 		return opaque.Actual
+	}
+	return t
+}
+
+// Public returns t as TypeScript writes it, without schema substitutions or
+// Go metadata. A tstype tag keeps the type it replaces, in the same form, so
+// that [Validated] still finds what a schema of the tagged field validates.
+func Public(t Type) Type {
+	switch n := t.(type) {
+	case Prim:
+		n.Go = nil
+		return n
+	case Param:
+		n.Go = nil
+		return n
+	case Ref:
+		n.Go, n.Zod = nil, nil
+		n.Args = slices.Clone(n.Args)
+		for i, arg := range n.Args {
+			n.Args[i] = Public(arg)
+		}
+		return n
+	case Array:
+		n.Go, n.Elem = nil, Public(n.Elem)
+		return n
+	case Record:
+		n.Go, n.Key, n.Value = nil, Public(n.Key), Public(n.Value)
+		return n
+	case Object:
+		n.Go = nil
+		n.Fields = slices.Clone(n.Fields)
+		for i := range n.Fields {
+			n.Fields[i].Tree = Public(n.Fields[i].Tree)
+		}
+		return n
+	case Union:
+		n.Members = slices.Clone(n.Members)
+		for i, member := range n.Members {
+			n.Members[i] = Public(member)
+		}
+		return n
+	case Opaque:
+		n.Actual = Public(n.Actual)
+		return n
 	}
 	return t
 }

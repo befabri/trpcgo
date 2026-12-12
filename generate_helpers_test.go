@@ -15,9 +15,11 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/befabri/trpcgo"
+	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/tstest"
 	"github.com/befabri/trpcgo/internal/typemap"
@@ -36,9 +38,6 @@ type zodContract struct {
 	// assertions are appended to the validation script. They can use the
 	// generated module as schemas and Assert and Equal from ./assertions.
 	assertions []string
-	// reflectionOnly skips the static mapper when the property under test is
-	// decided in the schema writer, which both mappers share.
-	reflectionOnly bool
 	// absent lists helpers the generated module must not declare, such as
 	// helpers only another fixture family needs.
 	absent []string
@@ -95,15 +94,9 @@ const results = cases.map(test => {
 });
 ` + strings.Join(c.assertions, "\n") + "\nconsole.log(JSON.stringify(results));\n"
 
-	mappers := []bool{false, true}
-	var staticPkg *types.Package
-	if c.reflectionOnly {
-		mappers = mappers[:1]
-	} else {
-		staticPkg = validationContractTypes(t)
-	}
+	staticPkg := validationContractTypes(t)
 	for _, mini := range []bool{false, true} {
-		for _, static := range mappers {
+		for _, static := range []bool{false, true} {
 			t.Run(zodStyleName(mini)+"/"+mapperName(static), func(t *testing.T) {
 				dir := t.TempDir()
 				symlinkNodeModules(t, dir)
@@ -312,20 +305,39 @@ if (calls.size > 0) throw new Error('validation built schemas: ' + JSON.stringif
 	runTypeScript(t, dir, "construction.ts")
 }
 
-// validationContractTypes type-checks the fixture declarations without the
-// *_cases.go files, which import the router.
-func validationContractTypes(t *testing.T) *types.Package {
-	t.Helper()
-	paths, err := filepath.Glob("testdata/validationcontract/*_types.go")
-	if err != nil || len(paths) == 0 {
-		t.Fatalf("finding contract types: %v", err)
-	}
-	return parseFixture(t, "validationcontract", paths...)
+// staticFixture holds a fixture package's types with the declaration metadata
+// the analyzer collects; without it the static mapper expands an alias the
+// CLI keeps as a reference.
+type staticFixture struct {
+	types map[string]types.Type
+	metas map[string]typemap.TypeMeta
 }
 
-func writeStaticValidationContract(t *testing.T, pkg *types.Package, cases []validationcontract.Case, mini bool, path string, config zodconfig.Config) {
+var validationContractFixture = sync.OnceValues(func() (staticFixture, error) {
+	result, err := analysis.Analyze([]string{"."}, filepath.Join("testdata", "validationcontract"), analysis.Options{ExportedTypes: true})
+	if err != nil {
+		return staticFixture{}, err
+	}
+	fixture := staticFixture{types: make(map[string]types.Type), metas: result.TypeMetas}
+	for _, exported := range result.ExportedTypes {
+		fixture.types[exported.Name] = exported.Type
+	}
+	return fixture, nil
+})
+
+// validationContractTypes loads the contract fixture once for every test.
+func validationContractTypes(t *testing.T) staticFixture {
 	t.Helper()
-	m := typemap.NewMapper(nil)
+	fixture, err := validationContractFixture()
+	if err != nil {
+		t.Fatalf("analyzing contract types: %v", err)
+	}
+	return fixture
+}
+
+func writeStaticValidationContract(t *testing.T, pkg staticFixture, cases []validationcontract.Case, mini bool, path string, config zodconfig.Config) {
+	t.Helper()
+	m := typemap.NewMapper(pkg.metas)
 	program, err := typemap.CompileValidation(config)
 	if err != nil {
 		t.Fatal(err)
@@ -338,11 +350,11 @@ func writeStaticValidationContract(t *testing.T, pkg *types.Package, cases []val
 			continue
 		}
 		seen[tc.Type] = true
-		obj := pkg.Scope().Lookup(tc.Type)
-		if obj == nil {
+		typ := pkg.types[tc.Type]
+		if typ == nil {
 			t.Fatalf("missing static fixture type %q", tc.Type)
 		}
-		procs = append(procs, codegen.ProcEntry{Path: tc.Type, ProcType: "query", Input: m.Tree(obj.Type()), Output: typemap.Prim{Name: "string"}})
+		procs = append(procs, codegen.ProcEntry{Path: tc.Type, ProcType: "query", Input: m.Tree(typ), Output: typemap.Prim{Name: "string"}})
 	}
 	for i := range procs {
 		procs[i].Input = m.Resolve(procs[i].Input)

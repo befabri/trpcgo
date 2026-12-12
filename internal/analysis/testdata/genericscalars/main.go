@@ -81,6 +81,13 @@ type HiddenPointer[T any] struct {
 	} `json:"inner"`
 }
 
+// HiddenArgument does it in the argument of another generic type.
+type HiddenArgument[T any] struct {
+	Boxed Tagged[struct {
+		Value T `json:"value" tstype:"string"`
+	}] `json:"boxed"`
+}
+
 // Dropped leaves its T field out of the declaration and of the schema.
 type Dropped[T any] struct {
 	Name  string `json:"name"`

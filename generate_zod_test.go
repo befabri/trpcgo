@@ -1319,7 +1319,8 @@ if (schemas.CustomDynamicInputSchema.safeParse({}).success) throw new Error('mis
 
 // Every alias is a valid module import and also a local in some generated
 // callback or guard, so the original expressions must bind to the import.
-// Hoisting happens in the schema writer, which both mappers share.
+// Both mappers run because only the static one keeps a Go alias as a
+// reference.
 func TestZodCustomPredicateImportHygiene(t *testing.T) {
 	for _, alias := range []string{"check", "value", "result", "data", "integer"} {
 		t.Run(alias, func(t *testing.T) {
@@ -1350,7 +1351,6 @@ if (!schemas.CustomSafeInputSchema.safeParse({value:'changed'}).success) throw n
 			runZodContract(t, zodContract{
 				cases: validationcontract.CustomCases, config: config,
 				files: map[string]string{"custom-validators.ts": source}, assertions: []string{assertions},
-				reflectionOnly: true,
 			})
 		})
 	}

@@ -108,6 +108,25 @@ type Mapper struct {
 	// definition that could stop it; see definitionScope.
 	converting *typeutil.Map
 	describing *typeutil.Map
+
+	// trees memoizes Tree by the identity of the type, which tells an alias
+	// from the type it stands for; see mapped. tested lists the types that
+	// the Tree calls in progress have tested for being in progress. stops
+	// counts the tests that stopped a mapping and the reuses of a tree that
+	// stopped.
+	trees  map[types.Type]mapped
+	tested []types.Type
+	stops  int
+}
+
+// mapped is a memoized tree. Mapping stops at a type in progress, so the tree
+// is what Tree returns wherever none of the types in tested is in progress.
+// A tree that no test stopped lists none and holds everywhere: a type in
+// progress around it that its mapping tested would both contain the tree and
+// be mapped in full within it.
+type mapped struct {
+	tree   Type
+	tested []types.Type
 }
 
 var basicKindNames = map[types.BasicKind]string{
@@ -197,17 +216,48 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 		specializations: make(map[string]TypeDef),
 		converting:      new(typeutil.Map),
 		describing:      new(typeutil.Map),
+		trees:           make(map[types.Type]mapped),
 	}
 }
 
 // definitionScope gives a definition's fields a fresh record of the types in
 // progress and returns the function that restores the enclosing record.
 // Definitions are resolved once and cached, so their metadata must not
-// depend on which reference happened to reach them first.
+// depend on which reference happened to reach them first. A definition is
+// stored and not returned, so the trees being mapped around it do not depend
+// on the tests its fields made.
 func (m *Mapper) definitionScope() (restore func()) {
 	converting, describing := m.converting, m.describing
+	tested, stops := len(m.tested), m.stops
 	m.converting, m.describing = new(typeutil.Map), new(typeutil.Map)
-	return func() { m.converting, m.describing = converting, describing }
+	return func() {
+		m.converting, m.describing = converting, describing
+		m.tested, m.stops = m.tested[:tested], stops
+	}
+}
+
+// stopsAt reports whether t is in progress in one of records, which stops
+// the mapping that asks. The trees being mapped depend on the answer.
+func (m *Mapper) stopsAt(t types.Type, records ...*typeutil.Map) bool {
+	m.tested = append(m.tested, t)
+	for _, record := range records {
+		if record.At(t) != nil {
+			m.stops++
+			return true
+		}
+	}
+	return false
+}
+
+// inProgress reports whether the current definition is converting or
+// describing one of list.
+func (m *Mapper) inProgress(list []types.Type) bool {
+	for _, t := range list {
+		if m.describing.At(t) != nil || m.converting.At(t) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // Defs returns all collected TypeScript type definitions, sorted by name.
@@ -255,10 +305,47 @@ func trackedEventPayload(t types.Type) (types.Type, bool) {
 	return nil, false
 }
 
-// Tree maps t to its public and schema types and collects the declarations it references.
+// Tree maps t to its public and schema types and collects the declarations it
+// references. Later calls return the same tree for the same type, so a caller
+// must not write into it; Resolve and Defs return copies.
 func (m *Mapper) Tree(t types.Type) Type {
+	if hit, ok := m.trees[t]; ok && !m.inProgress(hit.tested) {
+		if hit.tested != nil {
+			// The caller's tree holds this one, and so stops where it does.
+			m.tested = append(m.tested, hit.tested...)
+			m.stops++
+		}
+		return hit.tree
+	}
+	start, stops := len(m.tested), m.stops
 	tree := m.shape(t)
-	return WithGo(tree, m.goInfo(t, tree))
+	tree = WithGo(tree, m.goInfo(t, tree))
+	if m.stops == stops {
+		m.tested = m.tested[:start]
+		m.trees[t] = mapped{tree: tree}
+		return tree
+	}
+	tested := distinctTypes(m.tested[start:])
+	m.tested = append(m.tested[:start], tested...)
+	// A tested type still in progress belongs to a caller, whose progress
+	// is what stopped this mapping.
+	if !m.inProgress(tested) {
+		m.trees[t] = mapped{tree: tree, tested: tested}
+	}
+	return tree
+}
+
+// distinctTypes returns list without repeated types.
+func distinctTypes(list []types.Type) []types.Type {
+	seen := make(map[types.Type]bool, len(list))
+	var distinct []types.Type
+	for _, t := range list {
+		if !seen[t] {
+			seen[t] = true
+			distinct = append(distinct, t)
+		}
+	}
+	return distinct
 }
 
 func (m *Mapper) shape(t types.Type) Type {
@@ -301,6 +388,17 @@ func (m *Mapper) ref(id, name string, args ...Type) Ref {
 	return Ref{ID: id, Args: args}
 }
 
+// arguments returns the type arguments of an instantiation in public form.
+// The schema of the instantiation already holds their full trees; a second
+// copy doubles the tree at each level of nesting.
+func (m *Mapper) arguments(list *types.TypeList) []Type {
+	var args []Type
+	for arg := range list.Types() {
+		args = append(args, Public(m.Tree(arg)))
+	}
+	return args
+}
+
 func (m *Mapper) namedTree(t *types.Named) Type {
 	obj := t.Obj()
 	name := obj.Name()
@@ -312,7 +410,7 @@ func (m *Mapper) namedTree(t *types.Named) Type {
 	if ptr, ok := underlying.(*types.Pointer); ok {
 		// A defined pointer has no declaration to reference. Expand the
 		// instantiated target once, stopping at a recursive occurrence.
-		if m.converting.At(t) != nil {
+		if m.stopsAt(t, m.converting) {
 			return Prim{Name: "unknown"}
 		}
 		m.converting.Set(t, true)
@@ -358,11 +456,7 @@ func (m *Mapper) aliasTree(t *types.Alias) Type {
 	}
 	if t.TypeArgs().Len() > 0 {
 		m.aliasTree(t.Origin())
-		var args []Type
-		for arg := range t.TypeArgs().Types() {
-			args = append(args, m.Tree(arg))
-		}
-		ref := m.ref(id, name, args...)
+		ref := m.ref(id, name, m.arguments(t.TypeArgs())...)
 		ref.Alias = true
 		ref.Zod = m.Tree(t.Rhs())
 		return ref

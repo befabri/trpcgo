@@ -1,6 +1,9 @@
 package typemap
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestPrinterWritesTypeScript(t *testing.T) {
 	text, number, null := Prim{Name: "string"}, Prim{Name: "number"}, Prim{Name: "null"}
@@ -35,5 +38,30 @@ func TestPrinterWritesTypeScript(t *testing.T) {
 	}
 	if got := (Printer{}).Print(Array{Elem: Ref{ID: "User"}}); got != "User[]" {
 		t.Errorf("printed %s, want User[]", got)
+	}
+}
+
+// A type argument is public: it prints as TypeScript and carries no second
+// copy of what the schema of its reference already holds. A schema still
+// looks through a tstype tag in it to the type the tag replaces.
+func TestPublicKeepsWhatATagReplaces(t *testing.T) {
+	item := Ref{
+		ID: "Item", Go: &GoInfo{GoKind: "slice", Element: Prim{Name: "number"}}, Zod: Ref{ID: "Item[int]"},
+		Args: []Type{Prim{Name: "number", Go: &GoInfo{GoKind: "int"}}},
+	}
+	tree := Object{Go: &GoInfo{GoKind: "struct"}, Fields: []Field{
+		{Name: "value", Tree: Opaque{Source: "string", Actual: Param{Name: "T", Go: &GoInfo{GoKind: "unknown"}}}},
+		{Name: "items", Tree: Record{Key: Prim{Name: "string", Go: &GoInfo{GoKind: "string"}}, Value: Array{Elem: item, Go: &GoInfo{GoKind: "slice"}}, Go: &GoInfo{GoKind: "map"}}},
+	}}
+	want := Object{Fields: []Field{
+		{Name: "value", Tree: Opaque{Source: "string", Actual: Param{Name: "T"}}},
+		{Name: "items", Tree: Record{Key: Prim{Name: "string"}, Value: Array{Elem: Ref{ID: "Item", Args: []Type{Prim{Name: "number"}}}}}},
+	}}
+	if got := Public(tree); !reflect.DeepEqual(got, want) {
+		t.Errorf("public type is %#v, want %#v", got, want)
+	}
+	// The mapper shares the tree it took the public form of.
+	if Info(tree.Fields[0].Tree).GoKind != "unknown" || Info(item.Args[0]).GoKind != "int" {
+		t.Errorf("Public changed the tree it was given: %#v", tree)
 	}
 }

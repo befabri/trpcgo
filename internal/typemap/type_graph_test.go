@@ -1,10 +1,12 @@
 package typemap
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -155,6 +157,186 @@ func TestGenericAliasUsesConcreteSchemaType(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A type below aliases or type arguments can be reached in several ways: as a
+// type argument, as what the schema validates, and as the element of a named
+// container. Mapping or keeping it once for each way doubles the work with
+// every level. A recursive type at the bottom must not bring that back: its
+// trees stop at a type in progress and are still mapped once.
+//
+// The depth grows two levels at a time and a shape fails at its first excess,
+// so a mapper that doubles its work fails after a few levels instead of
+// exhausting memory at the next ones.
+func TestNestedTypesAreMappedOnce(t *testing.T) {
+	// nested writes Input with a field of type L[L[...L[leaf]]].
+	nested := func(declarations, leaf string) func(int) string {
+		return func(depth int) string {
+			argument := leaf
+			for range depth {
+				argument = "L[" + argument + "]"
+			}
+			return declarations + "\ntype Input struct{ Rows " + argument + " }"
+		}
+	}
+	// chain writes Input with a field of type A<depth>, where A0 is
+	// rhs("int") and each later alias is rhs of the one before.
+	chain := func(declarations string, rhs func(string) string) func(int) string {
+		return func(depth int) string {
+			var b strings.Builder
+			fmt.Fprintf(&b, "%s\ntype A0 = %s\n", declarations, rhs("int"))
+			for i := 1; i <= depth; i++ {
+				fmt.Fprintf(&b, "type A%d = %s\n", i, rhs(fmt.Sprintf("A%d", i-1)))
+			}
+			fmt.Fprintf(&b, "type Input struct{ Rows A%d }", depth)
+			return b.String()
+		}
+	}
+	allocations := func(t *testing.T, source string, resolve bool) float64 {
+		pkg := graphTypes(t, source)
+		input := pkg.Scope().Lookup("Input").Type()
+		metas := aliasMetas(pkg)
+		return testing.AllocsPerRun(1, func() {
+			mapper := NewMapper(metas)
+			tree := mapper.Tree(input)
+			if resolve {
+				mapper.Resolve(tree)
+				mapper.Defs()
+			}
+		})
+	}
+	const (
+		recursiveSlice = "type Forest []Forest\n"
+		recursiveMaps  = "type Nodes map[string]Edges\ntype Edges []Nodes\n"
+		recursiveNode  = "type Node *struct{ Next Node }\n"
+	)
+	for _, shape := range []struct {
+		name   string
+		source func(depth int) string
+		// inline marks a shape whose schema is written out at each use. Its
+		// resolved tree doubles with every level as that text does, so only
+		// its mapping is measured.
+		inline bool
+	}{
+		{name: "alias chain", source: chain("", func(argument string) string { return "[]" + argument })},
+		{name: "alias chain of instances", source: chain("type L[T any] []T", func(argument string) string { return "L[" + argument + "]" })},
+		{name: "generic alias", source: nested("type L[T any] = []T", "int")},
+		{name: "generic map alias", source: nested("type L[T any] = map[string]T", "int")},
+		{name: "generic alias of slice", source: nested("type S[T any] []T\ntype L[T any] = S[T]", "int")},
+		{name: "generic slice", source: nested("type L[T any] []T", "int")},
+		{name: "generic struct", source: nested("type L[T any] struct{ One T; Many []T }", "int")},
+		{name: "generic alias of struct", source: nested("type L[T any] = struct{ One T; Many []T }", "int"), inline: true},
+		{name: "generic alias over recursive slice", source: nested(recursiveSlice+"type L[T any] = []T", "Forest")},
+		{name: "generic alias of slice over recursive slice", source: nested(recursiveSlice+"type S[T any] []T\ntype L[T any] = S[T]", "Forest")},
+		{name: "generic slice over recursive slice", source: nested(recursiveSlice+"type L[T any] []T", "Forest")},
+		{name: "generic struct over recursive slice", source: nested(recursiveSlice+"type L[T any] struct{ One T; Many []T }", "Forest")},
+		{name: "generic alias over recursive maps", source: nested(recursiveMaps+"type L[T any] = []T", "Nodes")},
+		{name: "generic alias over recursive pointer", source: nested(recursiveNode+"type L[T any] = []T", "Node")},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			// A tree with one more node at each level takes work in proportion
+			// to its depth, or to the square of it where each node also lists
+			// its arguments: two levels on from depth 4 that is at most 9/4 of
+			// the work. Work that doubles with each level is four times as
+			// much.
+			const first, last, step, limit = 4, 12, 2, 3
+			before := allocations(t, shape.source(first), !shape.inline)
+			for depth := first + step; depth <= last; depth += step {
+				after := allocations(t, shape.source(depth), !shape.inline)
+				if after > limit*before {
+					t.Fatalf("%.0f allocations at depth %d and %.0f at depth %d: more than %d times as many", before, depth-step, after, depth, limit)
+				}
+				before = after
+			}
+		})
+	}
+}
+
+// aliasMetas marks the aliases of pkg as declared ones, which the analyzer
+// does for an alias the generator keeps as a reference.
+func aliasMetas(pkg *types.Package) map[string]TypeMeta {
+	metas := make(map[string]TypeMeta)
+	for _, name := range pkg.Scope().Names() {
+		if object, ok := pkg.Scope().Lookup(name).(*types.TypeName); ok && object.IsAlias() {
+			metas[TypeID(object)] = TypeMeta{IsAlias: true}
+		}
+	}
+	return metas
+}
+
+// The tree of a recursive type stops where the type recurs, which depends on
+// the types in progress around it. A tree kept from an earlier reference must
+// not stand in where a later one stops elsewhere.
+func TestRecursiveTreesStopWhereTheirTypeRecurs(t *testing.T) {
+	pkg := graphTypes(t, `
+type Row = struct{ Items Nodes }
+type Nodes map[string]Edges
+type Edges []Row
+type Link *struct{ Next Link; Rows []Row }
+type L[T any] = []T
+type S[T any] []T
+type Table = L[S[Row]]
+type Chain = S[L[Link]]`)
+	expansions := map[string]string{
+		"Nodes": "Nodes(string Edges(Row(Nodes)))",
+		"Edges": "Edges(Row(Nodes(string Edges)))",
+		"Row":   "Row(Nodes(string Edges(Row(Nodes))))",
+		"Link":  "struct(unknown [](Row(Nodes(string Edges(Row(Nodes))))))",
+		"Table": "Table(S(Row(Nodes(string Edges(Row(Nodes))))))",
+		"Chain": "Chain(L(struct(unknown [](Row(Nodes(string Edges(Row(Nodes))))))))",
+	}
+	names := slices.Sorted(maps.Keys(expansions))
+	metas := aliasMetas(pkg)
+	for shift := range names {
+		order := append(slices.Clone(names[shift:]), names[:shift]...)
+		for range 2 {
+			mapper := NewMapper(metas)
+			trees := make(map[string]Type)
+			for _, name := range order {
+				trees[name] = mapper.Tree(pkg.Scope().Lookup(name).Type())
+			}
+			for _, name := range order {
+				if got := diveTree(mapper.Resolve(trees[name])); got != expansions[name] {
+					t.Errorf("mapped in the order %v, %s expands to %s, want %s", order, name, got, expansions[name])
+				}
+			}
+			slices.Reverse(order)
+		}
+	}
+}
+
+// diveTree writes a resolved tree with the children dive validates, so a
+// reference shows how far it is expanded.
+func diveTree(t Type) string {
+	var name string
+	switch n := Validated(t).(type) {
+	case Ref:
+		name = n.Name
+	case Array:
+		name = "[]"
+	case Record:
+		name = "map"
+	case Object:
+		name = "struct"
+	case Prim:
+		name = n.Name
+	}
+	info := Info(t)
+	var children []string
+	for _, child := range []Type{info.Key, info.Element} {
+		if child != nil {
+			children = append(children, diveTree(child))
+		}
+	}
+	if info.Inline != nil {
+		for _, f := range info.Inline.Fields {
+			children = append(children, diveTree(f.Tree))
+		}
+	}
+	if len(children) == 0 {
+		return name
+	}
+	return name + "(" + strings.Join(children, " ") + ")"
 }
 
 // Every Go type cycle passes through a named type. A cycle through an

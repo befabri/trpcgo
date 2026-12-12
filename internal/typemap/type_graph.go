@@ -169,7 +169,7 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 			break
 		}
 		if _, named := t.(*types.Named); named {
-			if m.describing.At(t) != nil || m.converting.At(t) != nil {
+			if m.stopsAt(t, m.describing, m.converting) {
 				return info
 			}
 			m.describing.Set(t, true)
@@ -180,7 +180,7 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 	info.GoType = types.TypeString(t, func(p *types.Package) string { return p.Name() })
 	if n, ok := t.(*types.Named); ok {
 		info.EnumValues = slices.Clone(m.metas[TypeID(n.Obj())].ConstValues)
-		if m.describing.At(t) != nil {
+		if m.stopsAt(t, m.describing) {
 			return info
 		}
 		m.describing.Set(t, true)
@@ -191,12 +191,8 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 		info.ArrayLen = &length
 	}
 	if ref, ok := tree.(Ref); ok {
-		if other := Schema(ref); ref.Zod != nil {
-			if _, named := other.(Ref); !named {
-				rhs := Info(other)
-				info.Element, info.Key, info.Inline = rhs.Element, rhs.Key, rhs.Inline
-				return info
-			}
+		if _, ok := expansion(ref); ok {
+			return info // Info reads the children from ref.Zod.
 		}
 		switch u := t.Underlying().(type) {
 		case *types.Array:
@@ -293,11 +289,7 @@ func (m *Mapper) instanceTree(t *types.Named) Type {
 	if !m.seen[originID] {
 		return m.Tree(t.Underlying())
 	}
-	var args []Type
-	for arg := range t.TypeArgs().Types() {
-		args = append(args, m.Tree(arg))
-	}
-	ref := m.ref(originID, name, args...)
+	ref := m.ref(originID, name, m.arguments(t.TypeArgs())...)
 	switch {
 	case basicInstance(t):
 		ref.Zod = Ref{ID: originID}
