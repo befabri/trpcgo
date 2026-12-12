@@ -2,7 +2,6 @@ package typemap
 
 import (
 	"cmp"
-	"go/token"
 	"go/types"
 	"maps"
 	"reflect"
@@ -112,25 +111,39 @@ type Mapper struct {
 	converting *typeutil.Map
 	describing *typeutil.Map
 
-	// trees memoizes Tree by the identity of the type, which tells an alias
-	// from the type it stands for; see mapped. tested lists the types that
-	// the Tree calls in progress have tested for being in progress. stops
-	// counts the tests that stopped a mapping and the reuses of a tree that
-	// stopped.
-	trees  map[types.Type]mapped
-	tested []types.Type
-	stops  int
+	// trees and arguments memoize Tree and argument by the identity of the
+	// type, which tells an alias from the type it stands for; see mapped.
+	// tested lists the types that the mappings in progress have tested for
+	// being in progress. stops counts the tests that stopped a mapping and
+	// the reuses of a tree that stopped.
+	trees, arguments map[types.Type][]mapped
+	tested           []types.Type
+	stops            int
 }
 
-// mapped is a memoized tree. Mapping stops at a type in progress, so the tree
-// is what Tree returns wherever none of the types in tested is in progress.
+// mapped is a memoized tree. Mapping stops at a type in progress, so a tree
+// that a test stopped is what its mapping returns wherever each type in
+// tested is in progress as it was when the mapping began: the tests then give
+// the same answers in the same order. progress holds that state by tested
+// type. A recursive declaration is in progress for its whole body, and the
+// types below it are still mapped once for that body.
+//
 // A tree that no test stopped lists none and holds everywhere: a type in
 // progress around it that its mapping tested would both contain the tree and
 // be mapped in full within it.
 type mapped struct {
-	tree   Type
-	tested []types.Type
+	tree     Type
+	tested   []types.Type
+	progress []progress
 }
+
+// progress tells which records of the current definition hold a type.
+type progress uint8
+
+const (
+	beingConverted progress = 1 << iota
+	beingDescribed
+)
 
 var basicKindNames = map[types.BasicKind]string{
 	types.String:  "string",
@@ -220,7 +233,8 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 		nestedTags:      make(tagBindings),
 		converting:      new(typeutil.Map),
 		describing:      new(typeutil.Map),
-		trees:           make(map[types.Type]mapped),
+		trees:           make(map[types.Type][]mapped),
+		arguments:       make(map[types.Type][]mapped),
 	}
 }
 
@@ -253,15 +267,52 @@ func (m *Mapper) stopsAt(t types.Type, records ...*typeutil.Map) bool {
 	return false
 }
 
-// inProgress reports whether the current definition is converting or
-// describing one of list.
-func (m *Mapper) inProgress(list []types.Type) bool {
-	for _, t := range list {
-		if m.describing.At(t) != nil || m.converting.At(t) != nil {
-			return true
-		}
+// progress returns the records of the current definition that hold t.
+func (m *Mapper) progress(t types.Type) progress {
+	var p progress
+	if m.converting.At(t) != nil {
+		p |= beingConverted
 	}
-	return false
+	if m.describing.At(t) != nil {
+		p |= beingDescribed
+	}
+	return p
+}
+
+// memoized returns what mapType returns for t, from table where an earlier
+// mapping of t holds.
+func (m *Mapper) memoized(table map[types.Type][]mapped, t types.Type, mapType func() Type) Type {
+hits:
+	for _, hit := range table[t] {
+		for i, tested := range hit.tested {
+			if m.progress(tested) != hit.progress[i] {
+				continue hits
+			}
+		}
+		if hit.tested != nil {
+			// The caller's tree holds this one, and so stops where it does.
+			m.tested = append(m.tested, hit.tested...)
+			m.stops++
+		}
+		return hit.tree
+	}
+	start, stops := len(m.tested), m.stops
+	tree := mapType()
+	if m.stops == stops {
+		m.tested = m.tested[:start]
+		table[t] = append(table[t], mapped{tree: tree})
+		return tree
+	}
+	tested := distinctTypes(m.tested[start:])
+	m.tested = append(m.tested[:start], tested...)
+	// Every mark set during the mapping is cleared by now, so the records
+	// hold the tested types as they did when it began.
+	entry := mapped{tree: tree, tested: tested, progress: make([]progress, len(tested))}
+	for i, t := range tested {
+		entry.progress[i] = m.progress(t)
+	}
+	table[t] = append(table[t], entry)
+	return tree
 }
 
 // Only the mapper needs the scope of a declaration's type parameters.
@@ -363,30 +414,19 @@ func trackedEventPayload(t types.Type) (types.Type, bool) {
 // references. Later calls return the same tree for the same type, so a caller
 // must not write into it; Resolve and Defs return copies.
 func (m *Mapper) Tree(t types.Type) Type {
-	if hit, ok := m.trees[t]; ok && !m.inProgress(hit.tested) {
-		if hit.tested != nil {
-			// The caller's tree holds this one, and so stops where it does.
-			m.tested = append(m.tested, hit.tested...)
-			m.stops++
-		}
-		return hit.tree
-	}
-	start, stops := len(m.tested), m.stops
-	tree := m.shape(t)
-	tree = WithGo(tree, m.goInfo(t, tree))
-	if m.stops == stops {
-		m.tested = m.tested[:start]
-		m.trees[t] = mapped{tree: tree}
-		return tree
-	}
-	tested := distinctTypes(m.tested[start:])
-	m.tested = append(m.tested[:start], tested...)
-	// A tested type still in progress belongs to a caller, whose progress
-	// is what stopped this mapping.
-	if !m.inProgress(tested) {
-		m.trees[t] = mapped{tree: tree, tested: tested}
-	}
-	return tree
+	return m.memoized(m.trees, t, func() Type {
+		tree := m.shape(t, false)
+		return WithGo(tree, m.goInfo(t, tree))
+	})
+}
+
+// argument returns Public(m.Tree(t)) without mapping what Public drops: the
+// children a schema validates. Those depend on the types in progress around
+// t, and every instantiation above a type argument names it again, so
+// mapping them here would repeat the types below an open recursion once for
+// each state the instantiations above leave them in.
+func (m *Mapper) argument(t types.Type) Type {
+	return m.memoized(m.arguments, t, func() Type { return Public(m.shape(t, true)) })
 }
 
 // distinctTypes returns list without repeated types.
@@ -402,25 +442,31 @@ func distinctTypes(list []types.Type) []types.Type {
 	return distinct
 }
 
-func (m *Mapper) shape(t types.Type) Type {
+// shape returns the type t is written as. Its children are trees a schema
+// validates, or for a type that is only written, arguments.
+func (m *Mapper) shape(t types.Type, written bool) Type {
+	child := m.Tree
+	if written {
+		child = m.argument
+	}
 	switch t := t.(type) {
 	case *types.Named:
-		return m.namedTree(t)
+		return m.namedTree(t, written)
 	case *types.Alias:
-		return m.aliasTree(t)
+		return m.aliasTree(t, written)
 	case *types.TypeParam:
 		return Param{Name: typeScriptIdentifier(t.Obj().Name())}
 	case *types.Pointer:
-		return m.shape(t.Elem())
+		return m.shape(t.Elem(), written)
 	case *types.Slice:
 		if basic, ok := types.Unalias(t.Elem()).Underlying().(*types.Basic); ok && basic.Kind() == types.Byte {
 			return Prim{Name: "string"}
 		}
-		return Array{Elem: m.Tree(t.Elem())}
+		return Array{Elem: child(t.Elem())}
 	case *types.Array:
-		return Array{Elem: m.Tree(t.Elem())}
+		return Array{Elem: child(t.Elem())}
 	case *types.Map:
-		record := Record{Key: m.Tree(t.Key()), Value: m.Tree(t.Elem())}
+		record := Record{Key: child(t.Key()), Value: child(t.Elem())}
 		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[TypeID(named.Obj())].ConstValues) > 0 {
 			record.Partial = true
 		}
@@ -442,13 +488,13 @@ func (m *Mapper) ref(id, name string, args ...Type) Ref {
 	return Ref{ID: id, Args: args}
 }
 
-// arguments returns the type arguments of an instantiation in public form.
-// The schema of the instantiation already holds their full trees; a second
-// copy doubles the tree at each level of nesting.
-func (m *Mapper) arguments(list *types.TypeList) []Type {
+// typeArguments returns the type arguments of an instantiation in public
+// form. The schema of the instantiation already holds their full trees; a
+// second copy doubles the tree at each level of nesting.
+func (m *Mapper) typeArguments(list *types.TypeList) []Type {
 	var args []Type
 	for arg := range list.Types() {
-		args = append(args, Public(m.Tree(arg)))
+		args = append(args, m.argument(arg))
 	}
 	return args
 }
@@ -488,7 +534,7 @@ func (m *Mapper) bindTypeArguments(t, origin Type, params *types.TypeParamList, 
 	return b.bind(t, origin)
 }
 
-func (m *Mapper) namedTree(t *types.Named) Type {
+func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 	obj := t.Obj()
 	name := obj.Name()
 	id := TypeID(obj)
@@ -504,7 +550,7 @@ func (m *Mapper) namedTree(t *types.Named) Type {
 		}
 		m.converting.Set(t, true)
 		defer m.converting.Delete(t)
-		return m.shape(ptr.Elem())
+		return m.shape(ptr.Elem(), written)
 	}
 	if t.TypeArgs().Len() > 0 {
 		return m.instanceTree(t)
@@ -528,11 +574,12 @@ func (m *Mapper) namedTree(t *types.Named) Type {
 		m.registerAlias(id, name, underlying, m.metas[id], obj)
 		return m.ref(id, name)
 	}
-	return m.shape(underlying)
+	return m.shape(underlying, written)
 }
 
-// A generic alias has no concrete schema of its own. Validate its right-hand side.
-func (m *Mapper) aliasTree(t *types.Alias) Type {
+// A generic alias has no concrete schema of its own. Validate its right-hand
+// side. A type that is only written names a declared alias and no more.
+func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 	obj := t.Obj()
 	name := obj.Name()
 	id := TypeID(obj)
@@ -543,22 +590,30 @@ func (m *Mapper) aliasTree(t *types.Alias) Type {
 	if t.TypeArgs().Len() > 0 {
 		origin := t.Origin()
 		if meta.IsAlias {
-			m.aliasTree(origin)
+			m.aliasTree(origin, false)
+		}
+		if written && meta.IsAlias {
+			ref := m.ref(id, name, m.typeArguments(t.TypeArgs())...)
+			ref.Alias = true
+			return ref
 		}
 		rhs := m.bindTypeArguments(m.Tree(t.Rhs()), m.Tree(origin.Rhs()), origin.TypeParams(), t.TypeArgs())
 		if !meta.IsAlias {
 			return rhs
 		}
-		ref := m.ref(id, name, m.arguments(t.TypeArgs())...)
+		ref := m.ref(id, name, m.typeArguments(t.TypeArgs())...)
 		ref.Alias = true
 		ref.Zod = rhs
 		return ref
 	}
 	if !meta.IsAlias {
-		return m.Tree(t.Rhs())
+		return m.shape(t.Rhs(), written)
 	}
 	m.registerAlias(id, name, t.Rhs(), meta, obj)
 	ref := m.ref(id, name)
+	if written {
+		return ref
+	}
 	switch rhs := types.Unalias(t).(type) {
 	case *types.Pointer, *types.Slice, *types.Array, *types.Map:
 		ref.Zod = m.Tree(rhs)
@@ -787,18 +842,18 @@ func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty 
 		f.Tree = WithGo(Prim{Name: "string"}, f.Go())
 	}
 	ApplyValidation(&f, tag, m.validation)
-	applyTSTypeTag(&f, tstag, hasTSTag, field.Pos())
+	applyTSTypeTag(&f, tstag, hasTSTag, field)
 	f.Comment = fieldComment(tag, fieldComments, index)
 	f.ZodOmit = ParseZodOmitTag(tag)
 	return f
 }
 
-func applyTSTypeTag(f *Field, tstag TSTypeTag, ok bool, site token.Pos) {
+func applyTSTypeTag(f *Field, tstag TSTypeTag, ok bool, site *tagSite) {
 	if !ok {
 		return
 	}
 	if tstag.Type != "" {
-		f.Tree = Opaque{Source: tstag.Type, Actual: f.Tree, site: &tagSite{site}}
+		f.Tree = Opaque{Source: tstag.Type, Actual: f.Tree, site: site}
 	}
 	f.Readonly = tstag.Readonly
 	if tstag.Required {

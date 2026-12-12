@@ -297,11 +297,11 @@ func SpecializationName(name, id string) string {
 func (m *Mapper) instanceTree(t *types.Named) Type {
 	origin := t.Origin()
 	originID, name := TypeID(origin.Obj()), origin.Obj().Name()
-	m.namedTree(origin)
+	m.namedTree(origin, false)
 	if !m.seen[originID] {
 		return m.Tree(t.Underlying())
 	}
-	ref := m.ref(originID, name, m.arguments(t.TypeArgs())...)
+	ref := m.ref(originID, name, m.typeArguments(t.TypeArgs())...)
 	switch {
 	case basicInstance(t):
 		ref.Zod = Ref{ID: originID}

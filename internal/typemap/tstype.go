@@ -1,7 +1,6 @@
 package typemap
 
 import (
-	"go/token"
 	"go/types"
 	"maps"
 	"reflect"
@@ -78,10 +77,12 @@ type Opaque struct {
 	site      *tagSite
 }
 
-// Copies of a single mapped tag share its site through Public and
-// ResolveType. Its source position alone cannot distinguish the fields
-// of two different instantiations of the same anonymous struct.
-type tagSite struct{ pos token.Pos }
+// A tagSite is the Go field that declares a tag. Its source position alone
+// cannot distinguish the fields of two instantiations of one anonymous
+// struct, and Go gives each instantiation fields of its own. Every mapping
+// of a field finds the same site, so a binding made through one tree of a
+// type reaches the others.
+type tagSite = types.Var
 
 // A tag in an anonymous argument can name a parameter of the enclosing
 // declaration. Remember its binding for the concrete schema that receives
@@ -143,7 +144,7 @@ func (b *tagBinder) bind(t, origin Type) Type {
 		}
 		// A tag in an anonymous argument can occur alongside tags
 		// from the declaration it is passed to. Only bind the former.
-		if b.scope != nil && n.site != nil && n.site.pos.IsValid() && !b.scope.Contains(n.site.pos) {
+		if b.scope != nil && n.site != nil && n.site.Pos().IsValid() && !b.scope.Contains(n.site.Pos()) {
 			return n
 		}
 		for name := range n.References() {

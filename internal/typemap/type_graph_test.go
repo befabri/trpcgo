@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
@@ -370,7 +371,8 @@ func TestExpandedAliasKeepsPackageNamesInNestedTags(t *testing.T) {
 // type argument, as what the schema validates, and as the element of a named
 // container. Mapping or keeping it once for each way doubles the work with
 // every level. A recursive type at the bottom must not bring that back: its
-// trees stop at a type in progress and are still mapped once.
+// trees stop at a type in progress and are still mapped once. Nor must a
+// recursive type around the nest: it is in progress for all of its body.
 //
 // The depth grows two levels at a time and a shape fails at its first excess,
 // so a mapper that doubles its work fails after a few levels instead of
@@ -462,6 +464,13 @@ func nestedTypes() []nestedType {
 			return b.String()
 		}
 	}
+	// enclosed writes Input with a field of the recursive type F, a slice of
+	// L[L[...L[F]]].
+	enclosed := func(declarations string) func(int) string {
+		return func(depth int) string {
+			return nested(declarations, "F")(depth) + "\ntype F []" + strings.Repeat("L[", depth) + "F" + strings.Repeat("]", depth)
+		}
+	}
 	const (
 		recursiveSlice = "type Forest []Forest\n"
 		recursiveMaps  = "type Nodes map[string]Edges\ntype Edges []Nodes\n"
@@ -490,6 +499,12 @@ func nestedTypes() []nestedType {
 		{name: "generic struct over recursive slice", source: nested(recursiveSlice+"type L[T any] struct{ One T; Many []T }", "Forest")},
 		{name: "generic alias over recursive maps", source: nested(recursiveMaps+"type L[T any] = []T", "Nodes")},
 		{name: "generic alias over recursive pointer", source: nested(recursiveNode+"type L[T any] = []T", "Node")},
+		{name: "generic alias in a recursive slice", source: enclosed("type L[T any] = []T")},
+		{name: "generic slice in a recursive slice", source: enclosed("type L[T any] []T")},
+		{name: "generic map in a recursive slice", source: enclosed("type L[T any] map[string]T")},
+		{name: "generic struct in a recursive slice", source: enclosed("type L[T any] struct{ One T; Many []T }")},
+		{name: "generic alias of struct in a recursive slice", source: enclosed("type L[T any] = struct{ One T; Many []T }"), inline: true},
+		{name: "tagged generic alias in a recursive slice", source: enclosed(taggedAlias)},
 	}
 }
 
@@ -542,6 +557,92 @@ type Chain = S[L[Link]]`)
 				}
 			}
 			slices.Reverse(order)
+		}
+	}
+}
+
+// A tree kept from an earlier mapping stands in wherever the types it tested
+// are in progress as they were then. The trees of every type must therefore
+// be those a fresh mapper returns, in whatever order the types are mapped,
+// and so must the declarations.
+func TestMemoizedTreesMatchAFreshMapper(t *testing.T) {
+	for _, source := range []string{`
+type Row = struct{ Items Nodes }
+type Nodes map[string]Edges
+type Edges []Row
+type Link *struct{ Next Link; Rows []Row }
+type L[T any] = []T
+type S[T any] []T
+type Table = L[S[Row]]
+type Chain = S[L[Link]]
+type P *A1
+type A0 = struct{ Next P; V int; R []Row }
+type A1 = struct{ X A0; Y A0 }
+type Box[T any] struct{ V T; W []T }
+type BoxF = Box[Forest]
+type Forest []Box[Forest]
+type M = map[string]*Forest
+type PP *PP2
+type PP2 = struct{ A PP; B *PP; C []PP }`, `
+type L[T any] = []T
+type G[T any] []T
+type F []L[L[F]]
+type H []G[G[H]]
+type Mix = struct{ A F; B H; C L[H]; D G[F] }
+type Q *struct{ A Mix; B Q; C []Q }
+type QS = L[Q]`, `
+type Forest []Rows
+type Rows = []Forest
+type M = map[string]Forest
+type PF *struct{ A Rows; B PF; C M; D *PF }
+type G[T any] []T
+type GR = G[Rows]
+type Tree2 []G[Rows]
+type Arr = [2]Tree2
+type PArr *[2]PArr2
+type PArr2 = struct{ X PArr; Y Arr; Z []Rows }
+type MM map[string]*MM
+type MMA = map[string]MM
+type Tagged[T any] struct{ V any ` + "`tstype:\"ReadonlyArray<T>\"`" + ` }
+type Holder []Tagged[struct{ Next Holder; Note any ` + "`tstype:\"string\"`" + ` }]`} {
+		pkg := graphTypes(t, source)
+		metas := aliasMetas(pkg)
+		var names []string
+		alone := make(map[string]Type)
+		for _, name := range pkg.Scope().Names() {
+			declared := pkg.Scope().Lookup(name).Type()
+			if generic, ok := declared.(genericOwner); ok && generic.TypeParams().Len() > 0 && generic.TypeArgs().Len() == 0 {
+				continue
+			}
+			mapper := NewMapper(metas)
+			alone[name] = mapper.Resolve(mapper.Tree(declared))
+			names = append(names, name)
+		}
+		random := rand.New(rand.NewPCG(1, uint64(len(names))))
+		var declarations []TypeDef
+		for range 40 {
+			order := slices.Clone(names)
+			random.Shuffle(len(order), func(i, j int) { order[i], order[j] = order[j], order[i] })
+			mapper := NewMapper(metas)
+			trees := make(map[string]Type)
+			for _, name := range order {
+				trees[name] = mapper.Tree(pkg.Scope().Lookup(name).Type())
+			}
+			defs := mapper.Defs()
+			for _, name := range order {
+				mapper.Tree(pkg.Scope().Lookup(name).Type())
+				if got := mapper.Resolve(trees[name]); !reflect.DeepEqual(got, alone[name]) {
+					t.Errorf("mapped in the order %v, %s is %s, and alone %s", order, name, diveTree(got), diveTree(alone[name]))
+				}
+			}
+			if again := mapper.Defs(); !reflect.DeepEqual(again, defs) {
+				t.Errorf("mapped in the order %v, the declarations change when their types are mapped again", order)
+			}
+			if declarations == nil {
+				declarations = defs
+			} else if !reflect.DeepEqual(defs, declarations) {
+				t.Errorf("the declarations depend on the order %v", order)
+			}
 		}
 	}
 }
