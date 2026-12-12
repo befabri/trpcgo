@@ -147,7 +147,9 @@ func zodZeroValue(field typemap.Field) string {
 		}
 		return typemap.ZodStringLiteral(zero)
 	}
-	if info.ArrayLen != nil {
+	// A recursive array reference has a length but no children. Its named
+	// zero helper below knows the element type.
+	if info.ArrayLen != nil && info.Element != nil {
 		return "Array.from({length: " + strconv.FormatInt(*info.ArrayLen, 10) + "}, () => " + zodZeroValue(typemap.Field{Tree: info.Element}) + ")"
 	}
 	if info.Inline != nil {
@@ -488,7 +490,8 @@ func zodArrayZeroExpr(field typemap.Field, value string) string {
 		}
 		return "((value: unknown) => " + null + " || " + zodArrayIsZero(plain, decoded) + ")(" + value + ")"
 	}
-	if info.ArrayLen != nil {
+	// As in zodZeroValue, use the named helper at a recursive reference.
+	if info.ArrayLen != nil && info.Element != nil {
 		child := typemap.Field{Tree: info.Element}
 		return "((value: unknown) => value == null || (Array.isArray(value) && value.slice(0, " + strconv.FormatInt(*info.ArrayLen, 10) + ").every((item: unknown) => " + zodArrayIsZero(child, "item") + ")))(" + value + ")"
 	}

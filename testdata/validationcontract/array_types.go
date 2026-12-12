@@ -218,6 +218,16 @@ type FixedArrayNilRecursive struct {
 	Values [1]FixedArrayNilNode `json:"values" validate:"dive"`
 }
 
+// A non-nil Next points to an array of length two, so only a zero array
+// can pass: omitzero skips the length check for it.
+type FixedArrayNilRing [2]struct {
+	Next *FixedArrayNilRing `json:"next" validate:"omitzero,min=3"`
+}
+
+type FixedArrayNilRings struct {
+	Values FixedArrayNilRing `json:"values" validate:"dive"`
+}
+
 type FixedArrayNilSlice []int
 
 type FixedArrayNilAliases struct {

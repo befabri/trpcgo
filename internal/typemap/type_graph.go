@@ -177,6 +177,10 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 		t = types.Unalias(ptr.Elem())
 	}
 	info.GoType = types.TypeString(t, func(p *types.Package) string { return p.Name() })
+	if a, ok := t.Underlying().(*types.Array); ok {
+		length := a.Len()
+		info.ArrayLen = &length
+	}
 	if n, ok := t.(*types.Named); ok {
 		info.EnumValues = slices.Clone(m.metas[TypeID(n.Obj())].ConstValues)
 		if m.stopsAt(t, m.describing) {
@@ -184,10 +188,6 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 		}
 		m.describing.Set(t, true)
 		defer m.describing.Delete(t)
-	}
-	if a, ok := t.Underlying().(*types.Array); ok {
-		length := a.Len()
-		info.ArrayLen = &length
 	}
 	if ref, ok := tree.(Ref); ok {
 		if _, ok := expansion(ref); ok {

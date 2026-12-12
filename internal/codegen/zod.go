@@ -759,6 +759,13 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 				wireField := f
 				wireField.Optional, wireField.ValidateOmitempty = false, false
 				wireField.WhenAnyPresent = nil
+				// wrap handles a nil pointer separately. Keep the omission
+				// branch an array, so later rules can read its length.
+				if info.IsPointer {
+					array := info
+					array.IsPointer = false
+					wireField.Tree = typemap.WithGo(wireField.Tree, array)
+				}
 				zeroSchema = wireEmitter.scopedFieldToZod(wireField, typemap.ValidationScope{})
 				break
 			}
