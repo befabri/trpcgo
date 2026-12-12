@@ -103,6 +103,9 @@ type Mapper struct {
 	resolved        map[string]string         // cached: TypeID → display name
 	specializations map[string]specialization // Fully qualified instantiated type → concrete schema definition.
 
+	// Tags bound in arguments of generic aliases and promoted fields.
+	nestedTags tagBindings
+
 	// Types being converted or described within the current definition.
 	// Recursion through an anonymous struct re-enters them without passing a
 	// definition that could stop it; see definitionScope.
@@ -214,6 +217,7 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 		names:           make(map[string]string),
 		metas:           metas,
 		specializations: make(map[string]specialization),
+		nestedTags:      make(tagBindings),
 		converting:      new(typeutil.Map),
 		describing:      new(typeutil.Map),
 		trees:           make(map[types.Type]mapped),
@@ -271,6 +275,12 @@ type specialization struct {
 func (m *Mapper) Defs() []TypeDef {
 	display := m.displayNames()
 	var result []TypeDef
+	bindings := make(tagBindings)
+	for site, names := range m.nestedTags {
+		for name, arg := range names {
+			bindings.remember(site, name, ResolveType(arg, display))
+		}
+	}
 	for _, d := range m.defs {
 		if name, ok := display[d.ID]; ok {
 			d.Name = name
@@ -279,12 +289,21 @@ func (m *Mapper) Defs() []TypeDef {
 		for _, instance := range m.specializations {
 			if strings.HasPrefix(instance.ID, d.ID+"[") {
 				resolved := ResolveTypeDef(instance.TypeDef, display)
-				bindSpecialization(&resolved, d, instance.scope)
+				bindSpecialization(&resolved, d, instance.scope, bindings)
 				d.Specializations = append(d.Specializations, resolved)
 			}
 		}
 		slices.SortFunc(d.Specializations, func(a, b TypeDef) int { return cmp.Compare(a.Name, b.Name) })
 		result = append(result, d)
+	}
+	// All callers must contribute before a shared schema uses a tag.
+	if len(bindings) != 0 {
+		b := tagBinder{argument: func(site *tagSite, name string) Type { return bindings[site][name] }}
+		for _, d := range result {
+			for i, instance := range d.Specializations {
+				b.definition(&d.Specializations[i], instance)
+			}
+		}
 	}
 	slices.SortFunc(result, func(a, b TypeDef) int {
 		return cmp.Compare(a.Name, b.Name)
@@ -295,15 +314,22 @@ func (m *Mapper) Defs() []TypeDef {
 // A concrete specialization no longer declares its type parameters. Bind
 // free uses in its tags before either generator copies fields into another
 // declaration, where a name can mean something else.
-func bindSpecialization(d *TypeDef, origin TypeDef, scope *types.Scope) {
+func bindSpecialization(d *TypeDef, origin TypeDef, scope *types.Scope, bindings tagBindings) {
 	args := d.Instance.(Ref).Args
-	argument := func(name string) Type {
+	b := tagBinder{scope: scope}
+	b.argument = func(site *tagSite, name string) Type {
 		if i := slices.Index(origin.TypeParams, name); i >= 0 && name != "_" {
+			if b.inArgument && site != nil {
+				bindings.remember(site, name, args[i])
+			}
 			return args[i]
 		}
 		return nil
 	}
-	b := tagBinder{argument: argument, scope: scope}
+	b.definition(d, origin)
+}
+
+func (b *tagBinder) definition(d *TypeDef, origin TypeDef) {
 	if d.Alias != nil {
 		d.Alias = b.bind(d.Alias, origin.Alias)
 		d.Underlying.Tree = d.Alias
@@ -446,15 +472,19 @@ func (m *Mapper) bindTypeArguments(t, origin Type, params *types.TypeParamList, 
 	if args.Len() == 0 {
 		return t
 	}
-	argument := func(name string) Type {
+	b := tagBinder{scope: typeParameterScope(params)}
+	b.argument = func(site *tagSite, name string) Type {
 		for i := range params.Len() {
 			if name != "_" && typeScriptIdentifier(params.At(i).Obj().Name()) == name {
-				return m.Tree(args.At(i))
+				arg := m.Tree(args.At(i))
+				if b.inArgument && site != nil && !containsTypeParameter(args.At(i), make(map[types.Type]bool)) {
+					m.nestedTags.remember(site, name, publicType(arg, false))
+				}
+				return arg
 			}
 		}
 		return nil
 	}
-	b := tagBinder{argument: argument, scope: typeParameterScope(params)}
 	return b.bind(t, origin)
 }
 
@@ -768,7 +798,7 @@ func applyTSTypeTag(f *Field, tstag TSTypeTag, ok bool, site token.Pos) {
 		return
 	}
 	if tstag.Type != "" {
-		f.Tree = Opaque{Source: tstag.Type, Actual: f.Tree, site: site}
+		f.Tree = Opaque{Source: tstag.Type, Actual: f.Tree, site: &tagSite{site}}
 	}
 	f.Readonly = tstag.Readonly
 	if tstag.Required {

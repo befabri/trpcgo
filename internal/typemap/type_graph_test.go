@@ -166,6 +166,50 @@ func TestSpecializationBindsTagsWithoutPositions(t *testing.T) {
 	}
 }
 
+// A tag in a struct passed as a type argument still uses the parameters
+// of the enclosing declaration. A tag alone does not distinguish two Go
+// instantiations that require different TypeScript types.
+func TestNestedArgumentTagBindings(t *testing.T) {
+	pkg := graphTypes(t, `
+type Box[V any] struct { Value V `+"`tstype:\"V\" zod_omit:\"true\"`"+` }
+type Chain[U any] struct { Next Box[U] }
+type Outer[T any] struct {
+    Direct Box[struct { Data T `+"`tstype:\"T\" zod_omit:\"true\"`"+` }]
+    Indirect Chain[struct { Rows []T `+"`tstype:\"ReadonlyArray<T>\" zod_omit:\"true\"`"+` }]
+    Shared Box[struct { Phantom any `+"`tstype:\"T\" zod_omit:\"true\"`"+` }]
+}
+type Alias[T any] = struct { A Box[struct { Via T `+"`tstype:\"T\" zod_omit:\"true\"`"+` }] }
+type Input struct { A Outer[string]; B Outer[int]; C Alias[bool] }`)
+	input := pkg.Scope().Lookup("Input").Type().Underlying().(*types.Struct)
+	for _, order := range [][]int{{0, 1, 2}, {2, 1, 0}} {
+		m := NewMapper(aliasMetas(pkg))
+		for _, i := range order {
+			m.Tree(input.Field(i).Type())
+		}
+		want := map[string]bool{
+			"{ Data: string }": true, "{ Data: number }": true,
+			"{ Rows: ReadonlyArray<string> }": true, "{ Rows: ReadonlyArray<number> }": true,
+			"{ Phantom: unknown }": true, "{ Via: boolean }": true,
+		}
+		for _, d := range m.Defs() {
+			if d.Name != "Box" {
+				continue
+			}
+			for _, instance := range d.Specializations {
+				field := instance.Fields[0]
+				got := Print(field.Tree)
+				if !want[got] || Print(Validated(field.Tree)) != got {
+					t.Errorf("order %v: Box has %s, actual %s", order, got, Print(Validated(field.Tree)))
+				}
+				delete(want, got)
+			}
+		}
+		if len(want) != 0 {
+			t.Errorf("order %v: missing types %v", order, want)
+		}
+	}
+}
+
 func TestAnonymousFieldMetadataAndNameResolution(t *testing.T) {
 	pkg := graphTypes(t, "type Node struct { Inline struct { Count int8 `json:\"count\" validate:\"min=1\"`; Secret string `json:\"secret\" zod_omit:\"true\"`; Next *Node }; Items []struct { Count int8 `validate:\"min=1\"` } }")
 	mapper := NewMapper(nil)

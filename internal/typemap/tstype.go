@@ -4,6 +4,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"reflect"
 	"slices"
 )
 
@@ -74,7 +75,28 @@ type Opaque struct {
 	Source    string
 	Actual    Type
 	Arguments map[string]Type // Free type parameters bound where the tag was declared.
-	site      token.Pos       // Field declaring the tag, when available.
+	site      *tagSite
+}
+
+// Copies of a single mapped tag share its site through Public and
+// ResolveType. Its source position alone cannot distinguish the fields
+// of two different instantiations of the same anonymous struct.
+type tagSite struct{ pos token.Pos }
+
+// A tag in an anonymous argument can name a parameter of the enclosing
+// declaration. Remember its binding for the concrete schema that receives
+// the argument. If the parameter appears only in the tag, two different
+// bindings can share the same Go type and neither is safe to assume.
+type tagBindings map[*tagSite]map[string]Type
+
+func (bindings tagBindings) remember(site *tagSite, name string, arg Type) {
+	if bindings[site] == nil {
+		bindings[site] = make(map[string]Type)
+	}
+	if prior := bindings[site][name]; prior != nil && !reflect.DeepEqual(prior, arg) {
+		arg = Prim{Name: "unknown"}
+	}
+	bindings[site][name] = arg
 }
 
 // References returns the type names a tag still needs from the enclosing
@@ -98,9 +120,10 @@ func (o Opaque) References() map[string]bool {
 // as written. Stop where the origin used a parameter. Its argument can have
 // tags of its own, in a different scope.
 type tagBinder struct {
-	argument func(string) Type
-	scope    *types.Scope
-	bound    int
+	argument   func(*tagSite, string) Type
+	scope      *types.Scope
+	bound      int
+	inArgument bool
 }
 
 func (b *tagBinder) bind(t, origin Type) Type {
@@ -120,11 +143,11 @@ func (b *tagBinder) bind(t, origin Type) Type {
 		}
 		// A tag in an anonymous argument can occur alongside tags
 		// from the declaration it is passed to. Only bind the former.
-		if b.scope != nil && n.site.IsValid() && !b.scope.Contains(n.site) {
+		if b.scope != nil && n.site != nil && n.site.pos.IsValid() && !b.scope.Contains(n.site.pos) {
 			return n
 		}
 		for name := range n.References() {
-			if arg := b.argument(name); arg != nil {
+			if arg := b.argument(n.site, name); arg != nil {
 				if n.Arguments == nil {
 					n.Arguments = make(map[string]Type)
 				}
@@ -160,10 +183,12 @@ func (b *tagBinder) bind(t, origin Type) Type {
 			return t
 		}
 		n.Args = slices.Clone(n.Args)
-		before := b.bound
+		before, enclosing := b.bound, b.inArgument
+		b.inArgument = true
 		for i, arg := range n.Args {
 			n.Args[i] = b.bind(arg, source.Args[i])
 		}
+		b.inArgument = enclosing
 		// Visit the expanded copy of an argument only when it has a
 		// binding. Repeatedly copying an untouched alias can double
 		// the work with each level of nesting.
