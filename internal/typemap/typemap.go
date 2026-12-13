@@ -968,7 +968,14 @@ func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 		}
 		m.converting.Set(t, true)
 		defer m.converting.Delete(t)
-		return expandedFrom(m.shape(ptr.Elem(), written), nil)
+		target := m.shape(ptr.Elem(), written)
+		if t.TypeArgs().Len() == 0 {
+			return expandedFrom(target, nil)
+		}
+		// The tags of the target are those of the generic declaration, as
+		// they are behind a generic alias.
+		origin := m.Tree(t.Origin())
+		return expandedFrom(m.bindTypeArguments(target, origin, t.Origin().TypeParams(), t.TypeArgs()), origin)
 	}
 	if t.TypeArgs().Len() > 0 {
 		return m.instanceTree(t)

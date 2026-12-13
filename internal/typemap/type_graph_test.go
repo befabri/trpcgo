@@ -277,6 +277,23 @@ type Input struct { A A[Item]; B B[int]; P Plain }`)
 	}
 }
 
+// The tags behind a generic defined pointer name its parameters, as those
+// behind a generic alias do.
+func TestGenericDefinedPointerBindsItsTags(t *testing.T) {
+	pkg := graphTypes(t, `
+type T struct{ ID int }
+type Pointer[T any] *struct {
+	Items []T
+	Data any `+"`tstype:\"Array<T>\"`"+`
+}
+type Input struct { A Pointer[int8]; B T }`)
+	m := NewMapper(nil)
+	tree := m.Resolve(m.Tree(pkg.Scope().Lookup("Input").Type().Underlying().(*types.Struct).Field(0).Type()))
+	if got, want := Print(tree), "{ Items: number[]; Data: Array<number> }"; got != want {
+		t.Errorf("the pointer expands to %s, want %s", got, want)
+	}
+}
+
 func TestAnonymousFieldMetadataAndNameResolution(t *testing.T) {
 	pkg := graphTypes(t, "type Node struct { Inline struct { Count int8 `json:\"count\" validate:\"min=1\"`; Secret string `json:\"secret\" zod_omit:\"true\"`; Next *Node }; Items []struct { Count int8 `validate:\"min=1\"` } }")
 	mapper := NewMapper(nil)
