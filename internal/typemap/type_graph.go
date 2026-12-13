@@ -100,6 +100,10 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	for i := range d.Specializations {
 		d.Specializations[i] = ResolveTypeDef(d.Specializations[i], display)
 	}
+	d.Expansions = maps.Clone(d.Expansions)
+	for instance, expansion := range d.Expansions {
+		d.Expansions[instance] = ResolveType(expansion, display)
+	}
 	return d
 }
 
@@ -272,7 +276,7 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 	m.specializations[id] = specialization{} // Register before walking a recursive body.
 	defer m.definitionScope()()
 	m.names[id] = name
-	m.resolved = nil
+	m.resolved, m.finished = nil, nil
 	d := TypeDef{ID: id, Name: name, PkgPath: pkgPath(t.Obj()), PkgName: pkgName(t.Obj()), Kind: TypeDefInterface, Instance: instance}
 	meta := m.metas[instance.ID]
 	d.Comment = meta.Comment
@@ -284,15 +288,19 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 		d.Alias = m.Tree(t.Underlying())
 		d.Underlying = &Field{Tree: d.Alias}
 	}
-	m.specializations[id] = specialization{d, typeParameterScope(t.TypeParams())}
+	m.specializations[id] = specialization{d, t.TypeArgs()}
 }
 
 // SpecializationName returns the schema name of id, an instantiation of the
 // generic type name. It depends on id alone, so the static and reflection
 // mappers agree on it in any traversal order.
 func SpecializationName(name, id string) string {
+	return name + specializationSuffix(id)
+}
+
+func specializationSuffix(id string) string {
 	digest := sha256.Sum256([]byte(id))
-	return fmt.Sprintf("%s_%x", name, digest[:8])
+	return fmt.Sprintf("_%x", digest[:8])
 }
 
 // instanceTree is the tree of a generic instance. Its schema type is its

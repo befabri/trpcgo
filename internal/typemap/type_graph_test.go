@@ -167,9 +167,10 @@ func TestSpecializationBindsTagsWithoutPositions(t *testing.T) {
 	}
 }
 
-// A tag in a struct passed as a type argument still uses the parameters
-// of the enclosing declaration. A tag alone does not distinguish two Go
-// instantiations that require different TypeScript types.
+// A tag in a struct passed as a type argument still uses the parameters of
+// the enclosing declaration. A tag alone does not distinguish two Go
+// instantiations that require different TypeScript types, so each reference
+// names a schema with the bindings of its own arguments.
 func TestNestedArgumentTagBindings(t *testing.T) {
 	pkg := graphTypes(t, `
 type Box[V any] struct { Value V `+"`tstype:\"V\" zod_omit:\"true\"`"+` }
@@ -184,29 +185,94 @@ type Input struct { A Outer[string]; B Outer[int]; C Alias[bool] }`)
 	input := pkg.Scope().Lookup("Input").Type().Underlying().(*types.Struct)
 	for _, order := range [][]int{{0, 1, 2}, {2, 1, 0}} {
 		m := NewMapper(aliasMetas(pkg))
+		var fields []Type
 		for _, i := range order {
-			m.Tree(input.Field(i).Type())
+			fields = append(fields, m.Tree(input.Field(i).Type()))
+		}
+		for i, field := range fields {
+			fields[i] = m.Resolve(field)
 		}
 		want := map[string]bool{
 			"{ Data: string }": true, "{ Data: number }": true,
 			"{ Rows: ReadonlyArray<string> }": true, "{ Rows: ReadonlyArray<number> }": true,
-			"{ Phantom: unknown }": true, "{ Via: boolean }": true,
+			"{ Phantom: string }": true, "{ Phantom: number }": true, "{ Via: boolean }": true,
 		}
+		schemas := make(map[string]TypeDef)
 		for _, d := range m.Defs() {
-			if d.Name != "Box" {
-				continue
-			}
 			for _, instance := range d.Specializations {
-				field := instance.Fields[0]
-				got := Print(field.Tree)
-				if !want[got] || Print(Validated(field.Tree)) != got {
-					t.Errorf("order %v: Box has %s, actual %s", order, got, Print(Validated(field.Tree)))
-				}
-				delete(want, got)
+				schemas[instance.ID] = instance
 			}
+		}
+		// Every schema of Box that the fields of Input reach.
+		var visit func(Type)
+		visit = func(tree Type) {
+			members := Info(tree).Inline
+			if ref, ok := Schema(tree).(Ref); ok {
+				schema := schemas[ref.ID]
+				members = &schema
+				if strings.Contains(ref.ID, ".Box[") {
+					got := Print(schema.Fields[0].Tree)
+					if !want[got] || Print(Validated(schema.Fields[0].Tree)) != got {
+						t.Errorf("order %v: Box has %s, actual %s", order, got, Print(Validated(schema.Fields[0].Tree)))
+					}
+					delete(want, got)
+					return
+				}
+			}
+			if members != nil {
+				for _, field := range members.Fields {
+					visit(field.Tree)
+				}
+			}
+		}
+		for _, field := range fields {
+			visit(field)
 		}
 		if len(want) != 0 {
 			t.Errorf("order %v: missing types %v", order, want)
+		}
+	}
+}
+
+// Go keeps one instance for two identical struct literals written as type
+// arguments, so the three declarations below hold the same field type. Each
+// still binds the tag of the literal it wrote, whichever is mapped first: a
+// parameter of its own, or the package type of that name.
+func TestIdenticalLiteralArgumentsKeepTheirTagScope(t *testing.T) {
+	pkg := graphTypes(t, `
+type Scope struct{ ID int }
+type Item struct{ Name string }
+type Box[V any] struct { Value V }
+type A[Scope any] struct { F Box[struct { P any `+"`tstype:\"Scope\" zod_omit:\"true\"`"+` }] }
+type B[Scope any] struct { F Box[struct { P any `+"`tstype:\"Scope\" zod_omit:\"true\"`"+` }] }
+type Plain struct { F Box[struct { P any `+"`tstype:\"Scope\" zod_omit:\"true\"`"+` }] }
+type Input struct { A A[Item]; B B[int]; P Plain }`)
+	input := pkg.Scope().Lookup("Input").Type().Underlying().(*types.Struct)
+	want := []string{"Item", "number", "Scope"}
+	for _, order := range [][]int{{0, 1, 2}, {2, 1, 0}, {1, 2, 0}} {
+		m := NewMapper(nil)
+		fields := make([]Type, input.NumFields())
+		for _, i := range order {
+			fields[i] = m.Tree(input.Field(i).Type())
+		}
+		for i := range fields {
+			fields[i] = m.Resolve(fields[i])
+		}
+		declared := make(map[string]TypeDef)
+		for _, d := range m.Defs() {
+			declared[d.ID] = d
+			for _, instance := range d.Specializations {
+				declared[instance.ID] = instance
+			}
+		}
+		for i, field := range fields {
+			holder := declared[Schema(field).(Ref).ID]
+			box := declared[Schema(holder.Fields[0].Tree).(Ref).ID]
+			client := Print(holder.Fields[0].Tree)
+			schema := Print(Validated(box.Fields[0].Tree).(Object).Fields[0].Tree)
+			if schema != want[i] || client != "Box<{ P: "+want[i]+" }>" {
+				t.Errorf("mapped in the order %v, %s has the tag %s in its schema and the field %s, want %s", order, input.Field(i).Name(), schema, client, want[i])
+			}
 		}
 	}
 }

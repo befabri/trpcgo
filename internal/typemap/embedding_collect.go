@@ -109,6 +109,7 @@ func CollectJSONFields[T comparable](root T, a FieldAdapter[T], allowExtends boo
 				candidate := FieldCandidate{Field: Field{Name: name}, Depth: parent.depth, Tagged: tagged, Inherited: parent.inherited, Excluded: excluded, Path: path, OptionalScope: parent.scope}
 				if !excluded {
 					candidate.Field = a.Map(parent.typ, index, name, omitted, tag, hasTag)
+					candidate.Field.promoted = parent.depth > 0
 					if parent.scope != "" {
 						candidate.Field.Optional = true
 					}

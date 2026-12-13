@@ -43,6 +43,10 @@ type TypeDef struct {
 	Bases           []Extend  // Embedded types that the interface extends.
 	Instance        Type      // Fully applied generic type of a concrete schema.
 	Bounds          []Type    // Constraints by parameter, nil where unconstrained.
+	// Expansions holds what the instances of a generic alias stand for, by
+	// [Ref.Instance], for those a tstype tag names as an argument: the tag
+	// holds the reference alone.
+	Expansions map[string]Type
 }
 
 // IsStringUnion reports whether this is a non-empty string-literal union.
@@ -90,6 +94,10 @@ type Field struct {
 	UnsupportedZod []ValidateRule // validate rules with no Zod equivalent
 	InvalidZod     []ValidateRule // validate rules that cannot be emitted safely
 	ZodOmit        bool           // zod_omit:"true" — exclude from Zod schema
+
+	// promoted marks a field of an embedded struct, which another
+	// declaration wrote.
+	promoted bool
 }
 
 // Mapper maps Go types to TypeScript types and collects interface definitions.
@@ -102,8 +110,13 @@ type Mapper struct {
 	resolved        map[string]string         // cached: TypeID → display name
 	specializations map[string]specialization // Fully qualified instantiated type → concrete schema definition.
 
-	// Tags bound in arguments of generic aliases and promoted fields.
-	nestedTags tagBindings
+	// expansions holds the generic alias instances a tag names as an
+	// argument, by [Ref.Instance], with what each stands for.
+	expansions map[string]Ref
+	// finished holds the declarations as Defs returns them, until another
+	// type is mapped. requested lists the schema copies made for them.
+	finished  *definitions
+	requested map[string]boundSchema
 
 	// Types being converted or described within the current definition.
 	// Recursion through an anonymous struct re-enters them without passing a
@@ -216,9 +229,6 @@ func (m *Mapper) displayNames() map[string]string {
 	return m.resolved
 }
 
-// Resolve assigns display names once all reachable types have been collected.
-func (m *Mapper) Resolve(tree Type) Type { return ResolveType(tree, m.displayNames()) }
-
 // NewMapper creates a Mapper. Pass nil for metas if no AST metadata is available.
 func NewMapper(metas map[string]TypeMeta) *Mapper {
 	if metas == nil {
@@ -230,7 +240,8 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 		names:           make(map[string]string),
 		metas:           metas,
 		specializations: make(map[string]specialization),
-		nestedTags:      make(tagBindings),
+		expansions:      make(map[string]Ref),
+		requested:       make(map[string]boundSchema),
 		converting:      new(typeutil.Map),
 		describing:      new(typeutil.Map),
 		trees:           make(map[types.Type][]mapped),
@@ -315,46 +326,27 @@ hits:
 	return tree
 }
 
-// Only the mapper needs the scope of a declaration's type parameters.
+// Only the mapper needs the Go type arguments of an instance.
 type specialization struct {
 	TypeDef
-	scope *types.Scope
+	args *types.TypeList
 }
 
 // Defs returns all collected TypeScript type definitions, sorted by name.
 // References use the final display names.
 func (m *Mapper) Defs() []TypeDef {
-	display := m.displayNames()
+	f := m.finish()
 	var result []TypeDef
-	bindings := make(tagBindings)
-	for site, names := range m.nestedTags {
-		for name, arg := range names {
-			bindings.remember(site, name, ResolveType(arg, display))
-		}
-	}
-	for _, d := range m.defs {
-		if name, ok := display[d.ID]; ok {
-			d.Name = name
-		}
-		d = ResolveTypeDef(d, display)
-		for _, instance := range m.specializations {
-			if strings.HasPrefix(instance.ID, d.ID+"[") {
-				resolved := ResolveTypeDef(instance.TypeDef, display)
-				bindSpecialization(&resolved, d, instance.scope, bindings)
-				d.Specializations = append(d.Specializations, resolved)
+	for _, id := range slices.Sorted(maps.Keys(f.origins)) {
+		d := f.origins[id]
+		for _, schema := range f.schemas {
+			if strings.HasPrefix(schema.ID, d.ID+"[") {
+				d.Specializations = append(d.Specializations, schema)
 			}
 		}
 		slices.SortFunc(d.Specializations, func(a, b TypeDef) int { return cmp.Compare(a.Name, b.Name) })
-		result = append(result, d)
-	}
-	// All callers must contribute before a shared schema uses a tag.
-	if len(bindings) != 0 {
-		b := tagBinder{argument: func(site *tagSite, name string) Type { return bindings[site][name] }}
-		for _, d := range result {
-			for i, instance := range d.Specializations {
-				b.definition(&d.Specializations[i], instance)
-			}
-		}
+		// The caller owns what it gets: the next call returns the same.
+		result = append(result, ResolveTypeDef(d, nil))
 	}
 	slices.SortFunc(result, func(a, b TypeDef) int {
 		return cmp.Compare(a.Name, b.Name)
@@ -362,25 +354,98 @@ func (m *Mapper) Defs() []TypeDef {
 	return result
 }
 
+// Resolve assigns display names once all reachable types have been collected.
+// A reference in tree can name a schema of its own, which Defs returns when
+// it is called after Resolve.
+func (m *Mapper) Resolve(tree Type) Type {
+	f := m.finish()
+	resolved, _ := f.references(ResolveType(tree, f.display))
+	return resolved
+}
+
+// definitions holds the declarations of a mapper as its callers get them:
+// with display names, with the tags of each concrete schema bound, and with
+// a schema of its own for every reference whose arguments hold bound tags.
+type definitions struct {
+	display map[string]string
+	// origins holds the declarations by ID, and schemas the concrete
+	// schemas of generic instances: the specializations and their copies.
+	origins, schemas map[string]TypeDef
+	// requested records the copies made, for the definitions that replace
+	// these when more types are mapped. unchanged maps the ID of a copy no
+	// tag reached to the schema it would have copied.
+	requested map[string]boundSchema
+	unchanged map[string]string
+}
+
+// boundSchema is the schema of a generic instance with the tags of one
+// reference's arguments.
+type boundSchema struct {
+	id   string
+	args []Type
+}
+
+// finish returns the declarations mapped so far.
+func (m *Mapper) finish() *definitions {
+	if m.finished != nil {
+		return m.finished
+	}
+	// A tag can name a parameter that no field uses. Map its argument
+	// before the names are settled.
+	for _, id := range slices.Sorted(maps.Keys(m.specializations)) {
+		if args := m.specializations[id].args; args != nil {
+			for arg := range args.Types() {
+				m.Tree(arg)
+			}
+		}
+	}
+	f := &definitions{display: m.displayNames(), origins: make(map[string]TypeDef), schemas: make(map[string]TypeDef), requested: m.requested}
+	for id, d := range m.defs {
+		f.origins[id] = ResolveTypeDef(d, f.display)
+	}
+	for id, instance := range m.specializations {
+		resolved := ResolveTypeDef(instance.TypeDef, f.display)
+		if ref, ok := resolved.Instance.(Ref); ok {
+			m.bindSpecialization(&resolved, f.origins[ref.ID], instance, f.display)
+		}
+		f.schemas[id] = resolved
+	}
+	for instance, ref := range m.expansions {
+		origin, declared := f.origins[ref.ID]
+		if !declared {
+			continue
+		}
+		if origin.Expansions == nil {
+			origin.Expansions = make(map[string]Type)
+		}
+		origin.Expansions[instance] = ResolveType(ref.Zod, f.display)
+		f.origins[ref.ID] = origin
+	}
+	// The copies are made from schemas whose own references are settled.
+	for _, id := range slices.Sorted(maps.Keys(f.schemas)) {
+		f.schemas[id] = f.definition(f.schemas[id])
+	}
+	for _, id := range slices.Sorted(maps.Keys(f.origins)) {
+		f.origins[id] = f.definition(f.origins[id])
+	}
+	for _, key := range slices.Sorted(maps.Keys(m.requested)) {
+		f.bound(m.requested[key].id, m.requested[key].args)
+	}
+	m.finished = f
+	return f
+}
+
 // A concrete specialization no longer declares its type parameters. Bind
 // free uses in its tags before either generator copies fields into another
 // declaration, where a name can mean something else.
-func bindSpecialization(d *TypeDef, origin TypeDef, scope *types.Scope, bindings tagBindings) {
-	args := d.Instance.(Ref).Args
-	b := tagBinder{scope: scope}
-	b.argument = func(site *tagSite, name string) Type {
-		if i := slices.Index(origin.TypeParams, name); i >= 0 && name != "_" {
-			if b.inArgument && site != nil {
-				bindings.remember(site, name, args[i])
-			}
-			return args[i]
+func (m *Mapper) bindSpecialization(d *TypeDef, origin TypeDef, instance specialization, display map[string]string) {
+	var b tagBinder
+	b.argument = func(name string) Type {
+		if i := slices.Index(origin.TypeParams, name); i >= 0 && name != "_" && instance.args != nil && i < instance.args.Len() {
+			return ResolveType(m.tagArgument(m.Tree(instance.args.At(i))), display)
 		}
 		return nil
 	}
-	b.definition(d, origin)
-}
-
-func (b *tagBinder) definition(d *TypeDef, origin TypeDef) {
 	if d.Alias != nil {
 		d.Alias = b.bind(d.Alias, origin.Alias)
 		d.Underlying.Tree = d.Alias
@@ -392,6 +457,375 @@ func (b *tagBinder) definition(d *TypeDef, origin TypeDef) {
 			d.Bases[i].Base = b.bind(base.Base, origin.Bases[i].Base)
 		}
 	}
+}
+
+// tagArgument returns t as a tag holds an argument, and keeps what each
+// generic alias instance in it stands for.
+func (m *Mapper) tagArgument(t Type) Type {
+	return tagArgument(t, func(instance Ref) {
+		if _, kept := m.expansions[instance.Instance]; !kept && instance.Instance != "" {
+			m.expansions[instance.Instance] = instance
+		}
+	})
+}
+
+// definition returns d with the schemas its references name.
+func (f *definitions) definition(d TypeDef) TypeDef {
+	if fields, changed := f.fields(d.Fields); changed {
+		d.Fields = fields
+	}
+	if alias, changed := f.references(d.Alias); changed {
+		d.Alias = alias
+		if d.Underlying != nil {
+			underlying := *d.Underlying
+			underlying.Tree = alias
+			d.Underlying = &underlying
+		}
+	}
+	for i, base := range d.Bases {
+		if tree, changed := f.references(base.Base); changed {
+			d.Bases = slices.Clone(d.Bases)
+			d.Bases[i].Base = tree
+		}
+	}
+	for instance, expansion := range d.Expansions {
+		if tree, changed := f.references(expansion); changed {
+			d.Expansions[instance] = tree
+		}
+	}
+	return d
+}
+
+func (f *definitions) fields(fields []Field) ([]Field, bool) {
+	changed := false
+	for i, field := range fields {
+		if tree, ok := f.references(field.Tree); ok {
+			if !changed {
+				fields, changed = slices.Clone(fields), true
+			}
+			fields[i].Tree = tree
+		}
+	}
+	return fields, changed
+}
+
+// references returns t with the schema each reference in it names, and
+// whether that differs from t. Two references to one Go instance share its
+// schema unless a tag in their arguments is bound: a struct written as a
+// type argument inside a generic declaration can name that declaration's
+// parameters in its tags, and Go's type does not hold what they are bound
+// to. Such a reference names a copy of the schema with its own bindings.
+func (f *definitions) references(t Type) (Type, bool) {
+	switch n := t.(type) {
+	case Opaque:
+		actual, changed := f.references(n.Actual)
+		n.Actual = actual
+		return n, changed
+	case Array:
+		elem, changed := f.references(n.Elem)
+		n.Elem = elem
+		return n, changed
+	case Record:
+		value, changed := f.references(n.Value)
+		n.Value = value
+		return n, changed
+	case Object:
+		fields, changed := f.fields(n.Fields)
+		n.Fields = fields
+		return n, changed
+	case Ref:
+		changed := false
+		zod, concrete := n.Zod.(Ref)
+		switch {
+		case concrete && !n.Alias && len(zod.Args) == 0 && zod.Zod == nil:
+			if bindsTags(n.Args...) {
+				transfer := tagTransfer{f: f}
+				n, changed = transfer.reference(n, n.Args), true
+			}
+		case n.Zod != nil:
+			if tree, ok := f.references(n.Zod); ok {
+				n.Zod, changed = tree, true
+			}
+		}
+		if n.Go != nil && n.Go.hasChildren() {
+			info, below := *n.Go, false
+			if element, ok := f.references(info.Element); ok {
+				info.Element, below = element, true
+			}
+			if key, ok := f.references(info.Key); ok {
+				info.Key, below = key, true
+			}
+			if info.Inline != nil {
+				if fields, ok := f.fields(info.Inline.Fields); ok {
+					inline := *info.Inline
+					inline.Fields = fields
+					info.Inline, below = &inline, true
+				}
+			}
+			if below {
+				n.Go, changed = &info, true
+			}
+		}
+		return n, changed
+	}
+	return t, false
+}
+
+// bound returns the ID of the schema that a reference with the arguments
+// args names for the instance id: a copy of the instance's schema in which
+// the types that came in as arguments have the tags of args. A reference
+// whose arguments bind no tag names the instance's own schema, which the
+// reflection generator has too.
+func (f *definitions) bound(id string, args []Type) string {
+	base, declared := f.schemas[id]
+	if !declared || !bindsTags(args...) {
+		return id
+	}
+	instance, _ := base.Instance.(Ref)
+	origin, declared := f.origins[instance.ID]
+	if !declared || len(origin.TypeParams) != len(args) {
+		return id
+	}
+	var key strings.Builder
+	key.WriteString(id + "{")
+	for _, arg := range args {
+		writeTypeKey(&key, arg)
+		key.WriteByte(';')
+	}
+	key.WriteByte('}')
+	copyID := key.String()
+	if same, decided := f.unchanged[copyID]; decided {
+		return same
+	}
+	if _, exists := f.schemas[copyID]; exists {
+		return copyID
+	}
+	copied := base
+	copied.ID = copyID
+	copied.Name = strings.TrimSuffix(base.Name, specializationSuffix(id)) + specializationSuffix(copyID)
+	instance.Args = args
+	copied.Instance = instance
+	f.schemas[copyID] = copied // Registered before a recursive body returns here.
+	transfer := tagTransfer{f: f, params: origin.TypeParams, args: args}
+	transfer.definition(&copied, origin)
+	if transfer.tagged == 0 {
+		// No tag of the arguments reaches the schema.
+		delete(f.schemas, copyID)
+		if f.unchanged == nil {
+			f.unchanged = make(map[string]string)
+		}
+		f.unchanged[copyID] = id
+		return id
+	}
+	f.schemas[copyID] = copied
+	f.requested[copyID] = boundSchema{id, args}
+	return copyID
+}
+
+// A tagTransfer gives a part of a generic instance's schema the tags of the
+// arguments one reference wrote. The schema was mapped from Go's instance,
+// which is the same for every reference. Where the generic declaration has
+// a type parameter, the schema has the type that came in as its argument,
+// with the tags of whichever reference was mapped first.
+type tagTransfer struct {
+	f      *definitions
+	params []string
+	args   []Type
+	tagged int // The tags that took an argument.
+}
+
+func (x *tagTransfer) definition(d *TypeDef, origin TypeDef) {
+	if d.Alias != nil {
+		d.Alias = x.instantiated(d.Alias, origin.Alias)
+		if d.Underlying != nil {
+			underlying := *d.Underlying
+			underlying.Tree = d.Alias
+			d.Underlying = &underlying
+		}
+		return
+	}
+	d.Fields = x.instantiated(Object{Fields: d.Fields}, Object{Fields: origin.Fields}).(Object).Fields
+	d.Bases = slices.Clone(d.Bases)
+	for i, base := range d.Bases {
+		if i < len(origin.Bases) {
+			d.Bases[i].Base = x.instantiated(base.Base, origin.Bases[i].Base)
+		}
+	}
+}
+
+// instantiated returns t, a part of the schema, where origin is the same
+// part of the generic declaration.
+func (x *tagTransfer) instantiated(t, origin Type) Type {
+	if param, ok := origin.(Param); ok {
+		if i := slices.Index(x.params, param.Name); i >= 0 {
+			return x.withTags(t, x.args[i])
+		}
+		return t
+	}
+	if origin == nil {
+		return t
+	}
+	switch n := t.(type) {
+	case Opaque:
+		source, ok := origin.(Opaque)
+		if !ok {
+			return t
+		}
+		n.Actual = x.instantiated(n.Actual, source.Actual)
+		// A tag of the declaration itself holds the argument of a
+		// parameter, which has the tags this reference wrote.
+		for name := range n.Arguments {
+			if i := slices.Index(x.params, name); i >= 0 && bindsTags(x.args[i]) {
+				n.Arguments = maps.Clone(n.Arguments)
+				n.Arguments[name] = tagArgument(x.args[i], func(Ref) {})
+				x.tagged++
+			}
+		}
+		return n
+	case Object:
+		source, ok := origin.(Object)
+		if !ok || len(source.Fields) != len(n.Fields) {
+			return t
+		}
+		n.Fields = slices.Clone(n.Fields)
+		for i, field := range n.Fields {
+			n.Fields[i].Tree = x.instantiated(field.Tree, source.Fields[i].Tree)
+		}
+		return n
+	case Array:
+		if source, ok := origin.(Array); ok {
+			n.Elem = x.instantiated(n.Elem, source.Elem)
+		}
+		return n
+	case Record:
+		if source, ok := origin.(Record); ok {
+			n.Key, n.Value = x.instantiated(n.Key, source.Key), x.instantiated(n.Value, source.Value)
+		}
+		return n
+	case Ref:
+		source, ok := origin.(Ref)
+		if !ok || len(source.Args) != len(n.Args) {
+			return t
+		}
+		args := make([]Type, len(n.Args))
+		for i, arg := range n.Args {
+			args[i] = x.argument(arg, source.Args[i])
+		}
+		return x.reference(n, args)
+	}
+	return t
+}
+
+// argument returns t, an argument of a reference in the schema, where
+// origin is the argument the generic declaration wrote: a type parameter
+// there is the argument this transfer has for it.
+func (x *tagTransfer) argument(t, origin Type) Type {
+	switch source := origin.(type) {
+	case Param:
+		if i := slices.Index(x.params, source.Name); i >= 0 {
+			return x.args[i]
+		}
+	case Ref:
+		if n, ok := t.(Ref); ok && len(n.Args) == len(source.Args) {
+			n.Args = slices.Clone(n.Args)
+			for i, arg := range n.Args {
+				n.Args[i] = x.argument(arg, source.Args[i])
+			}
+			return n
+		}
+	case Array:
+		if n, ok := t.(Array); ok {
+			n.Elem = x.argument(n.Elem, source.Elem)
+			return n
+		}
+	case Record:
+		if n, ok := t.(Record); ok {
+			n.Key, n.Value = x.argument(n.Key, source.Key), x.argument(n.Value, source.Value)
+			return n
+		}
+	case Object:
+		if n, ok := t.(Object); ok && len(n.Fields) == len(source.Fields) {
+			n.Fields = slices.Clone(n.Fields)
+			for i, field := range n.Fields {
+				n.Fields[i].Tree = x.argument(field.Tree, source.Fields[i].Tree)
+			}
+			return n
+		}
+	}
+	return t
+}
+
+// withTags returns t, a type that came in as an argument, with the tags of
+// arg: the same type as the reference wrote it.
+func (x *tagTransfer) withTags(t, arg Type) Type {
+	switch n := t.(type) {
+	case Opaque:
+		written, ok := arg.(Opaque)
+		if !ok {
+			return t
+		}
+		if len(written.Arguments) > 0 {
+			n.Arguments = written.Arguments
+			x.tagged++
+		}
+		if written.Actual != nil {
+			n.Actual = x.withTags(n.Actual, written.Actual)
+		}
+		return n
+	case Object:
+		written, ok := arg.(Object)
+		if !ok || len(written.Fields) != len(n.Fields) {
+			return t
+		}
+		n.Fields = slices.Clone(n.Fields)
+		for i, field := range n.Fields {
+			n.Fields[i].Tree = x.withTags(field.Tree, written.Fields[i].Tree)
+		}
+		return n
+	case Array:
+		if written, ok := arg.(Array); ok {
+			n.Elem = x.withTags(n.Elem, written.Elem)
+		}
+		return n
+	case Record:
+		if written, ok := arg.(Record); ok {
+			n.Key, n.Value = x.withTags(n.Key, written.Key), x.withTags(n.Value, written.Value)
+		}
+		return n
+	case Ref:
+		if written, ok := arg.(Ref); ok && len(written.Args) == len(n.Args) {
+			return x.reference(n, written.Args)
+		}
+	}
+	return t
+}
+
+// reference returns the reference n with args for its arguments, and with
+// what those arguments give it: the schema it names, what it stands for as
+// a generic alias, and the children of a generic collection.
+func (x *tagTransfer) reference(n Ref, args []Type) Ref {
+	n.Args = args
+	if !bindsTags(args...) {
+		return n
+	}
+	origin, declared := x.f.origins[n.ID]
+	declared = declared && len(origin.TypeParams) == len(args)
+	inner := tagTransfer{f: x.f, params: origin.TypeParams, args: args}
+	if zod, ok := n.Zod.(Ref); ok && !n.Alias && len(zod.Args) == 0 && zod.Zod == nil {
+		if id := x.f.bound(zod.ID, args); id != zod.ID {
+			n.Zod = Ref{ID: id, Name: x.f.schemas[id].Name}
+			inner.tagged++
+		}
+	} else if n.Alias && n.Zod != nil && declared {
+		n.Zod = inner.instantiated(n.Zod, origin.Alias)
+	}
+	if declared && origin.Alias != nil && n.Go != nil && (n.Go.Element != nil || n.Go.Key != nil) {
+		info, children := *n.Go, Info(origin.Alias)
+		info.Element, info.Key = inner.instantiated(info.Element, children.Element), inner.instantiated(info.Key, children.Key)
+		n.Go = &info
+	}
+	x.tagged += inner.tagged
+	return n
 }
 
 // trackedEventPayload returns T for a trpcgo.TrackedEvent[T] or a pointer to
@@ -484,7 +918,7 @@ func (m *Mapper) shape(t types.Type, written bool) Type {
 // ref returns a reference to the declaration id, written name.
 func (m *Mapper) ref(id, name string, args ...Type) Ref {
 	m.names[id] = name
-	m.resolved = nil
+	m.resolved, m.finished = nil, nil
 	return Ref{ID: id, Args: args}
 }
 
@@ -499,18 +933,6 @@ func (m *Mapper) typeArguments(list *types.TypeList) []Type {
 	return args
 }
 
-// typeParameterScope returns the scope in which the type parameters are
-// declared. A blank parameter has no parent, and imported declarations
-// may have no source positions.
-func typeParameterScope(params *types.TypeParamList) *types.Scope {
-	for param := range params.TypeParams() {
-		if scope := param.Obj().Parent(); scope != nil && scope.Pos().IsValid() {
-			return scope
-		}
-	}
-	return nil
-}
-
 // A tag is the only part of an expanded type that can still need one of
 // its arguments. Look it up on use, as a parameter used nowhere else may
 // name a type the generator would otherwise never visit.
@@ -518,15 +940,11 @@ func (m *Mapper) bindTypeArguments(t, origin Type, params *types.TypeParamList, 
 	if args.Len() == 0 {
 		return t
 	}
-	b := tagBinder{scope: typeParameterScope(params)}
-	b.argument = func(site *tagSite, name string) Type {
+	var b tagBinder
+	b.argument = func(name string) Type {
 		for i := range params.Len() {
 			if name != "_" && typeScriptIdentifier(params.At(i).Obj().Name()) == name {
-				arg := m.Tree(args.At(i))
-				if b.inArgument && site != nil && !containsTypeParameter(args.At(i), make(map[types.Type]bool)) {
-					m.nestedTags.remember(site, name, publicType(arg, false))
-				}
-				return arg
+				return m.tagArgument(m.Tree(args.At(i)))
 			}
 		}
 		return nil
@@ -550,7 +968,7 @@ func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 		}
 		m.converting.Set(t, true)
 		defer m.converting.Delete(t)
-		return m.shape(ptr.Elem(), written)
+		return expandedFrom(m.shape(ptr.Elem(), written), nil)
 	}
 	if t.TypeArgs().Len() > 0 {
 		return m.instanceTree(t)
@@ -597,7 +1015,8 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 			ref.Alias, ref.Instance = true, aliasInstanceID(t)
 			return ref
 		}
-		rhs := m.bindTypeArguments(m.Tree(t.Rhs()), m.Tree(origin.Rhs()), origin.TypeParams(), t.TypeArgs())
+		declared := m.Tree(origin.Rhs())
+		rhs := expandedFrom(m.bindTypeArguments(m.Tree(t.Rhs()), declared, origin.TypeParams(), t.TypeArgs()), declared)
 		if !meta.IsAlias {
 			return rhs
 		}
@@ -607,7 +1026,7 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 		return ref
 	}
 	if !meta.IsAlias {
-		return m.shape(t.Rhs(), written)
+		return expandedFrom(m.shape(t.Rhs(), written), nil)
 	}
 	m.registerAlias(id, name, t.Rhs(), meta, obj)
 	ref := m.ref(id, name)
@@ -842,18 +1261,18 @@ func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty 
 		f.Tree = WithGo(Prim{Name: "string"}, f.Go())
 	}
 	ApplyValidation(&f, tag, m.validation)
-	applyTSTypeTag(&f, tstag, hasTSTag, field)
+	applyTSTypeTag(&f, tstag, hasTSTag)
 	f.Comment = fieldComment(tag, fieldComments, index)
 	f.ZodOmit = ParseZodOmitTag(tag)
 	return f
 }
 
-func applyTSTypeTag(f *Field, tstag TSTypeTag, ok bool, site *tagSite) {
+func applyTSTypeTag(f *Field, tstag TSTypeTag, ok bool) {
 	if !ok {
 		return
 	}
 	if tstag.Type != "" {
-		f.Tree = Opaque{Source: tstag.Type, Actual: f.Tree, site: site}
+		f.Tree = Opaque{Source: tstag.Type, Actual: f.Tree}
 	}
 	f.Readonly = tstag.Readonly
 	if tstag.Required {
