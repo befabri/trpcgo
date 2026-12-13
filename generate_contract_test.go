@@ -594,6 +594,52 @@ void [assigned, items, first, pick, byKey, element, declared];
 	})
 }
 
+// A tag is bound in the scope of the declaration that wrote it, whichever
+// reference is mapped first: Go keeps one instance for the identical struct
+// literals of ScopedItems, ScopedCounts and ScopedPlain. The argument a tag
+// takes is written as a field of its type is. Reflection does not retain
+// the parameter name in a tstype tag.
+func TestZodTagArgumentsFollowTheirDeclaration(t *testing.T) {
+	script := `
+import type { output } from 'zod';
+import { ScopedInputSchema } from './schemas';
+import type { ScopedInput, Scope, ScopeItem } from './trpc';
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+type Parsed = output<typeof ScopedInputSchema>;
+type Tag<T extends { held: { value: { tagged?: unknown } } }> = NonNullable<T['held']['value']['tagged']>;
+const items: Equal<Tag<ScopedInput['items']>, ScopeItem> = true;
+const counts: Equal<Tag<ScopedInput['counts']>, number> = true;
+const plain: Equal<Tag<ScopedInput['plain']>, Scope> = true;
+const parsedItems: Equal<Tag<Parsed['items']>, ScopeItem> = true;
+const parsedCounts: Equal<Tag<Parsed['counts']>, number> = true;
+const parsedPlain: Equal<Tag<Parsed['plain']>, Scope> = true;
+// One binding reached twice is still that binding.
+const promoted: Equal<Tag<Parsed>, { note: string }> = true;
+const other: Equal<Tag<Parsed['other']>, { note: string }> = true;
+const pointer: Equal<NonNullable<NonNullable<ScopedInput['pointer']>['tagged']>, ScopeItem[]> = true;
+const parsedPointer: Equal<NonNullable<NonNullable<Parsed['pointer']>['tagged']>, ScopeItem[]> = true;
+// The element of the tag is the type of the field beside it.
+const bytes: Equal<NonNullable<ScopedInput['bytes']['tagged']>[number], ScopedInput['bytes']['value']> = true;
+const padded: Equal<NonNullable<ScopedInput['padded']['tagged']>[number], (number | null)[]> = true;
+const text: Equal<NonNullable<ScopedInput['text']['tagged']>, ReadonlyArray<string>> = true;
+const parsedBytes: Equal<NonNullable<Parsed['bytes']['tagged']>, NonNullable<ScopedInput['bytes']['tagged']>> = true;
+const parsedPadded: Equal<NonNullable<Parsed['padded']['tagged']>, NonNullable<ScopedInput['padded']['tagged']>> = true;
+const held = { value: {} };
+const input: ScopedInput = {
+  held, other: { held }, items: { held: { value: { tagged: { name: 'a' } } } }, counts: { held: { value: { tagged: 1 } } },
+  plain: { held: { value: { tagged: { id: 1 } } } }, scope: { id: 1 }, pointer: { items: [{ name: 'a' }], tagged: [{ name: 'b' }] },
+  bytes: { value: { payload: 'AQ==', check: [1, 2] } }, padded: { value: [null, 1] }, text: { value: 'AQ==' },
+};
+const parsed = ScopedInputSchema.parse(input);
+const assigned: ScopedInput = parsed;
+if (parsed.items.held.value.tagged !== input.items.held.value.tagged) throw new Error('unvalidated field was not preserved');
+void [items, counts, plain, parsedItems, parsedCounts, parsedPlain, promoted, other, pointer, parsedPointer, bytes, padded, text, parsedBytes, parsedPadded, assigned];
+`
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		generateTypeGraphContract(t, mini, true, []string{"ScopedInput"}, script)
+	})
+}
+
 func TestZodAnonymousMetadataContract(t *testing.T) {
 	script := `
 import { InlineInputSchema } from './schemas';

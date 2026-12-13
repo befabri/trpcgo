@@ -543,6 +543,9 @@ type goArrayPlan struct {
 	changed bool
 	// expanded holds what an alias instance that is not kept is written as.
 	expanded map[goInstance]typemap.Type
+	// aliases holds what the alias instances stand for that a tstype tag
+	// names as an argument, by [typemap.Ref.Instance].
+	aliases map[string]typemap.Type
 }
 
 // goInstance is a generic instance in a context: the name of a
@@ -559,12 +562,14 @@ func newGoArrayPlan(defs []typemap.TypeDef) *goArrayPlan {
 		kept:     make(map[goInstance]bool),
 		differs:  make(map[goInstance]bool),
 		expanded: make(map[goInstance]typemap.Type),
+		aliases:  make(map[string]typemap.Type),
 	}
 	for _, def := range defs {
 		p.byName[def.Name] = def
 		for _, instance := range def.Specializations {
 			p.byName[instance.Name] = instance
 		}
+		maps.Copy(p.aliases, def.Expansions)
 	}
 	return p
 }
@@ -804,6 +809,10 @@ func instantiate(t typemap.Type, arguments map[string]typemap.Type) typemap.Type
 // the type it stands for.
 func (p *goArrayPlan) expansion(n typemap.Ref, context bool) (typemap.Type, bool) {
 	if n.Zod == nil {
+		// The argument of a tag holds the reference alone.
+		n.Zod = p.aliases[n.Instance]
+	}
+	if n.Zod == nil {
 		return n, false
 	}
 	same := func() bool {
@@ -891,11 +900,24 @@ func (p *goArrayPlan) shape(t typemap.Type, context bool) (typemap.Type, bool) {
 }
 
 // fieldType returns the type of a member, an element or a procedure in
-// context, and whether it differs from t. A tstype tag stands as written. The
-// null of a nil Go zero is added here, once, even through a chain of aliases.
+// context, and whether it differs from t. A tstype tag stands as written,
+// with the arguments of its parameters as a field of each argument's type
+// writes them. The null of a nil Go zero is added here, once, even through a
+// chain of aliases.
 func (p *goArrayPlan) fieldType(t typemap.Type, context bool) (typemap.Type, bool) {
-	if _, override := t.(typemap.Opaque); override {
-		return t, false
+	if tag, override := t.(typemap.Opaque); override {
+		changed := false
+		for name, argument := range tag.Arguments {
+			// A tag is not a position Go decodes into: its argument is
+			// the type outside any array.
+			if written, ok := p.fieldType(argument, false); ok {
+				if !changed {
+					tag.Arguments, changed = maps.Clone(tag.Arguments), true
+				}
+				tag.Arguments[name] = written
+			}
+		}
+		return tag, changed
 	}
 	result, changed := p.shape(t, context)
 	if context && goArrayNilEligible(typemap.Info(t)) {

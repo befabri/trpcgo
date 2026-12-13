@@ -397,3 +397,70 @@ type Page[T any] struct {
 type PageInput struct {
 	Regions Page[Region] `json:"regions"`
 }
+
+// A tag names the parameter of the declaration that wrote it. The three
+// structs below hold one Go type, a Scoped of the same struct literal, and
+// the tag of each literal is in a scope of its own: the parameter of
+// ScopedItems, the parameter of ScopedCounts, and the package type Scope.
+type Scope struct {
+	ID int `json:"id"`
+}
+
+type ScopeItem struct {
+	Name string `json:"name"`
+}
+
+type Scoped[V any] struct {
+	Value V `json:"value"`
+}
+
+type ScopedItems[Scope any] struct {
+	Held Scoped[struct {
+		Tagged any `json:"tagged,omitempty" tstype:"Scope" zod_omit:"true"`
+	}] `json:"held"`
+}
+
+type ScopedCounts[Scope any] struct {
+	Held Scoped[struct {
+		Tagged any `json:"tagged,omitempty" tstype:"Scope" zod_omit:"true"`
+	}] `json:"held"`
+}
+
+type ScopedPlain struct {
+	Held Scoped[struct {
+		Tagged any `json:"tagged,omitempty" tstype:"Scope" zod_omit:"true"`
+	}] `json:"held"`
+}
+
+// ScopedPointer is a generic defined pointer. Its tag is bound as one
+// behind a generic alias is.
+type ScopedPointer[Scope any] *struct {
+	Items  []Scope `json:"items"`
+	Tagged any     `json:"tagged,omitempty" tstype:"Array<Scope>" zod_omit:"true"`
+}
+
+// ScopedHolder writes its argument in a tag and in a field. Both have the
+// type Go's JSON has for the argument.
+type ScopedHolder[Scope any] struct {
+	Tagged any   `json:"tagged,omitempty" tstype:"ReadonlyArray<Scope>" zod_omit:"true"`
+	Value  Scope `json:"value"`
+}
+
+// ScopedInput reaches the same instance of ScopedItems through a promoted
+// field and through Other.
+type ScopedInput struct {
+	ScopedItems[struct {
+		Note any `json:"note" tstype:"string"`
+	}]
+	Other ScopedItems[struct {
+		Note any `json:"note" tstype:"string"`
+	}] `json:"other"`
+	Items   ScopedItems[ScopeItem]     `json:"items"`
+	Counts  ScopedCounts[int]          `json:"counts"`
+	Plain   ScopedPlain                `json:"plain"`
+	Scope   Scope                      `json:"scope"`
+	Pointer ScopedPointer[ScopeItem]   `json:"pointer"`
+	Bytes   ScopedHolder[Packet[byte]] `json:"bytes"`
+	Padded  ScopedHolder[[2]*int]      `json:"padded"`
+	Text    ScopedHolder[[]byte]       `json:"text"`
+}
