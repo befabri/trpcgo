@@ -669,6 +669,73 @@ export type PointerList = Assert<Equal<NonNullable<ReturnType<typeof InputSchema
 	})
 }
 
+// The generated files grow with the types they describe and no faster. A
+// generic level around a recursive type adds one schema, and an alias that
+// holds the one below twice doubles the text it is written out as, whatever
+// leads back to the top of the nest.
+func TestGeneratedSizeFollowsTheTypes(t *testing.T) {
+	nested := func(declaration string) func(int) string {
+		return func(depth int) string {
+			return declaration + "\ntype F []" + strings.Repeat("L[", depth) + "F" + strings.Repeat("]", depth) + "\ntype Input struct{ Rows F }"
+		}
+	}
+	for _, shape := range []struct {
+		name   string
+		source func(depth int) string
+		// from and to are the depths compared, and limit the growth allowed
+		// from one to the next.
+		from, to int
+		limit    float64
+	}{
+		{"generic slice in a recursive slice", nested("type L[T any] []T"), 6, 12, 1.5},
+		{"generic alias in a recursive slice", nested("type L[T any] = []T"), 6, 12, 1.5},
+		{"generic struct in a recursive slice", nested("type L[T any] struct{ One T; Many []T }"), 6, 12, 1.5},
+		{"defined pointer to nested aliases", func(depth int) string {
+			var b strings.Builder
+			fmt.Fprintf(&b, "type P *A%d\ntype A0 = struct{ Next P; V int }\n", depth)
+			for i := 1; i <= depth; i++ {
+				fmt.Fprintf(&b, "type A%d = struct{ X, Y A%d }\n", i, i-1)
+			}
+			fmt.Fprintf(&b, "type Input struct{ Rows A%d }", depth)
+			return b.String()
+		}, 3, 6, 2.5},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			size := func(depth int) int {
+				dir := t.TempDir()
+				writeTestSources(t, dir, map[string]string{"fixture.go": "package fixture\n" + shape.source(depth)})
+				pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
+				metas := make(map[string]typemap.TypeMeta)
+				for _, name := range pkg.Scope().Names() {
+					if object, ok := pkg.Scope().Lookup(name).(*types.TypeName); ok && object.IsAlias() {
+						metas[typemap.TypeID(object)] = typemap.TypeMeta{IsAlias: true}
+					}
+				}
+				mapper := typemap.NewMapper(metas)
+				input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
+				procs := []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: input}}
+				defs := mapper.Defs()
+				var router, schemas bytes.Buffer
+				if err := codegen.WriteAppRouter(&router, procs, defs); err != nil {
+					t.Fatal(err)
+				}
+				if err := codegen.WriteZodSchemas(&schemas, procs, defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				return router.Len() + schemas.Len()
+			}
+			before := size(shape.from)
+			for depth := shape.from + 1; depth <= shape.to; depth++ {
+				after := size(depth)
+				if float64(after) > shape.limit*float64(before) {
+					t.Fatalf("%d bytes at depth %d and %d at depth %d: more than %.1f times as many", before, depth-1, after, depth, shape.limit)
+				}
+				before = after
+			}
+		})
+	}
+}
+
 func TestGenerateDisambiguatesSamePackageNames(t *testing.T) {
 	forEachGeneration(t, func(t *testing.T, mini, static bool) {
 		dir := t.TempDir()
