@@ -278,6 +278,90 @@ type RootMenuField struct {
 	Menu RootMenu `json:"menu"`
 }
 
+// The dive rules below sit on a field of the collection's own element, so
+// they apply again at every depth. A rule after dive adds to what the
+// collection's own schema validates: each element, each key, or the inner
+// slice a single dive stops at.
+type RecursiveNodes []struct {
+	ID   int            `json:"id" validate:"min=1"`
+	Kids RecursiveNodes `json:"kids" validate:"dive,required"`
+}
+
+type RecursiveNodesInput struct {
+	Values RecursiveNodes `json:"values" validate:"dive"`
+}
+
+type RecursiveMenu []*struct {
+	Label    string        `json:"label" validate:"required"`
+	Children RecursiveMenu `json:"children" validate:"max=2,dive,required"`
+}
+
+type RecursiveMenuInput struct {
+	Values RecursiveMenu `json:"values" validate:"dive"`
+}
+
+type RecursiveMenuField struct {
+	Values RecursiveMenu `json:"values"`
+}
+
+type RecursiveList[T any] []struct {
+	Value T                `json:"value" validate:"min=1"`
+	Next  RecursiveList[T] `json:"next" validate:"dive,required"`
+}
+
+type RecursiveListInput struct {
+	Values RecursiveList[int8] `json:"values" validate:"dive"`
+}
+
+type RecursiveGroups map[string]struct {
+	Sub RecursiveGroups `json:"sub" validate:"dive,keys,min=2,endkeys"`
+}
+
+type RecursiveGroupsInput struct {
+	Values RecursiveGroups `json:"values" validate:"dive"`
+}
+
+type RecursiveChain []*struct {
+	Value int            `json:"value" validate:"min=1"`
+	Next  RecursiveChain `json:"next" validate:"dive,omitnil"`
+}
+
+type RecursiveChainInput struct {
+	Values RecursiveChain `json:"values" validate:"dive"`
+}
+
+// One dive stops at the inner slice: validator does not enter its structs.
+type RecursiveGrid [][]struct {
+	Value int           `json:"value" validate:"min=1"`
+	Kids  RecursiveGrid `json:"kids" validate:"dive,min=1"`
+}
+
+type RecursiveGridInput struct {
+	Values RecursiveGrid `json:"values" validate:"dive,dive"`
+}
+
+type RecursiveGridDeep [][]struct {
+	Value int               `json:"value" validate:"min=1"`
+	Kids  RecursiveGridDeep `json:"kids" validate:"dive,min=1,dive"`
+}
+
+type RecursiveGridDeepInput struct {
+	Values RecursiveGridDeep `json:"values" validate:"dive,dive"`
+}
+
+type RecursiveOuter []struct {
+	Inner RecursiveInner `json:"inner" validate:"dive"`
+}
+
+type RecursiveInner []struct {
+	Label string         `json:"label" validate:"required"`
+	Outer RecursiveOuter `json:"outer" validate:"min=1,dive,required"`
+}
+
+type RecursiveOuterInput struct {
+	Values RecursiveOuter `json:"values" validate:"dive"`
+}
+
 // The element is a named struct, whose schema refers to itself through the
 // dive on its own field.
 type RecursiveEntries []*RecursiveEntry

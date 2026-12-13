@@ -11,10 +11,6 @@ type GoInfo struct {
 	Equality      *GoEqualityType
 	EnumValues    []string
 
-	// An alias and the collection it names can have distinct schema IDs.
-	// A recursive dive follows the Go declaration through either spelling.
-	aliasOf string
-
 	// Element, Key and Inline are the children dive validates. Arrays,
 	// records and objects hold them as nodes, and an alias in the type it
 	// expands to; only other references keep them here. A second copy
@@ -85,6 +81,37 @@ func Info(t Type) GoInfo {
 		info.Inline = &TypeDef{Fields: n.Fields, Refinements: n.Refinements}
 	}
 	return info
+}
+
+// WithChildren returns a copy of t whose element, key and inline struct are
+// those of children, written where [Info] reads them.
+func WithChildren(t Type, children GoInfo) Type {
+	switch n := t.(type) {
+	case Opaque:
+		n.Actual = WithChildren(n.Actual, children)
+		return n
+	case Ref:
+		if _, ok := expansion(n); ok {
+			n.Zod = WithChildren(n.Zod, children)
+			return n
+		}
+		info := Info(n)
+		info.Element, info.Key, info.Inline = children.Element, children.Key, children.Inline
+		n.Go = &info
+		return n
+	case Array:
+		n.Elem = children.Element
+		return n
+	case Record:
+		n.Key, n.Value = children.Key, children.Element
+		return n
+	case Object:
+		if children.Inline != nil {
+			n.Fields, n.Refinements = children.Inline.Fields, children.Inline.Refinements
+		}
+		return n
+	}
+	return t
 }
 
 // WithGo returns a copy of t annotated with its Go semantics.

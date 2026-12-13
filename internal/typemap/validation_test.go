@@ -189,26 +189,30 @@ func TestApplyValidateRulesFollowsContainerScopes(t *testing.T) {
 	}
 }
 
-func TestRecursiveDiveReusesOnlyCollectionChildren(t *testing.T) {
+// A reference that closes a recursion holds no children. The schema writer
+// gives it those of its declaration: it keeps its own pointer, the shared
+// reference stays closed, and the rules below it meet their Go kinds.
+func TestRecursiveReferenceTakesItsDeclaredChildren(t *testing.T) {
 	// type Tree map[int8]*Tree. The outer map is a value, every child a
 	// pointer. A second dive needs the key type again for diagnostics.
 	child := Ref{ID: "pkg.Tree", Go: &GoInfo{GoKind: "map", IsPointer: true}}
 	key := Prim{Name: "number", Go: &GoInfo{GoKind: "int8"}}
 	field := Field{Tree: Ref{ID: child.ID, Go: &GoInfo{GoKind: "map", Key: key, Element: child}}}
 	ApplyValidateRules(&field, `validate:"dive,dive,keys,email,endkeys,min=1"`)
-	if len(field.InvalidZod) != 1 || field.InvalidZod[0].Tag != "email" {
-		t.Fatalf("invalid rules = %v, want email for the integer key", field.InvalidZod)
-	}
 	scope, err := FieldValidationScope(field)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := Info(scope.Element.Resolve(child))
-	if !got.IsPointer || Info(got.Key).GoKind != "int8" || got.Element == nil {
+	restored := WithChildren(child, GoInfo{Key: key, Element: child})
+	if got := Info(restored); !got.IsPointer || Info(got.Key).GoKind != "int8" || got.Element == nil {
 		t.Fatalf("recursive occurrence lost its pointer or children: %+v", got)
 	}
 	if child.Go.hasChildren() {
-		t.Fatal("resolving a scope modified the shared recursive reference")
+		t.Fatal("giving a reference children modified the shared recursive reference")
+	}
+	invalid := InvalidZodScopeRules(scope, WithChildren(field.Tree, GoInfo{Key: key, Element: restored}))
+	if len(invalid) != 1 || invalid[0].Tag != "email" {
+		t.Fatalf("invalid rules = %v, want email for the integer key", invalid)
 	}
 }
 

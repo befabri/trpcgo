@@ -197,12 +197,10 @@ func zodArrayTypes(declarations []typemap.TypeDef, defs map[string]typemap.TypeD
 			return
 		}
 		ts := schemaName(field.Tree)
-		if field.Go().Element != nil {
-			if _, array := typemap.Schema(field.Tree).(typemap.Array); field.Go().ArrayLen != nil || array {
-				visitField(typemap.Field{Tree: field.Go().Element}, context || field.Go().ArrayLen != nil, params)
-			} else if _, ok := typemap.Schema(field.Tree).(typemap.Record); ok {
-				visitField(typemap.Field{Tree: field.Go().Element}, context, params)
-			}
+		// A dive writes a named collection out from the elements its
+		// reference holds, which its definition may not name.
+		if element := field.Go().Element; element != nil {
+			visitField(typemap.Field{Tree: element}, context || field.Go().ArrayLen != nil, params)
 		}
 		if context {
 			if def, exists := defs[ts]; exists && def.Kind != typemap.TypeDefUnion && !contexts[ts] {
@@ -294,7 +292,6 @@ func zodArrayDeclaredShape(field typemap.Field, scope typemap.ValidationScope, c
 		scope = typemap.ValidationScope{}
 		field.ValidateOmitempty = false
 	}
-	field.Tree = scope.Resolve(field.Tree)
 	field.Validate = scope.Rules
 	field.ElementValidate = nil
 	nullable = context && zodArrayNilPredicate(field) != "false"

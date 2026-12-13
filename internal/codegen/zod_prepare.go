@@ -120,6 +120,222 @@ func expandZodInheritance(defs map[string]typemap.TypeDef, reachable map[string]
 	return expanded, nil
 }
 
+// zodDives gives a reference that closes a recursion the element and key its
+// dive rules reach.
+//
+// Both mappers stop a recursive collection at its own name: the reference
+// holds no children, and the declaration does. A rule after dive applies to
+// those children, so the field's schema writes the collection out from them,
+// one level for each dive. Every consumer of a field reads them from its
+// type, where this pass puts them once, so the checks, the dependencies, the
+// shapes and the schema agree on what a dive reaches.
+//
+// The element of a collection of anonymous structs holds the field that
+// dives back into the collection, so written out it would hold itself. A
+// struct in a restored element is therefore named: a declared alias by its
+// own schema, an anonymous struct by a schema declared for the purpose.
+type zodDives struct {
+	defs map[string]typemap.TypeDef
+	// probe writes two schemas for the same value to compare them.
+	probe zodSchemaEmitter
+	// declared lists the element schemas declared so far, by name.
+	declared []string
+}
+
+// zodElementPrefix names the schema of the anonymous struct a recursive
+// collection holds.
+const zodElementPrefix = "$goElement$"
+
+// resolveZodDives returns the reachable definitions with the children their
+// dive rules reach, and the element schemas those rules name.
+func resolveZodDives(defs map[string]typemap.TypeDef, reachable map[string]bool, style typemap.ZodStyle, allowUnknownFields bool) map[string]typemap.TypeDef {
+	d := zodDives{defs: maps.Clone(defs), probe: zodSchemaEmitter{style: style, allowUnknownFields: allowUnknownFields, checks: newZodSchemaChecks()}}
+	resolved := maps.Clone(defs)
+	names := slices.Sorted(maps.Keys(reachable))
+	for len(names) > 0 {
+		for _, name := range names {
+			if def, ok := d.defs[name]; ok {
+				resolved[name] = d.definition(def)
+			}
+		}
+		// An element schema holds fields with dive rules of their own.
+		names, d.declared = d.declared, nil
+	}
+	return resolved
+}
+
+func (d *zodDives) definition(def typemap.TypeDef) typemap.TypeDef {
+	def.Fields, _ = d.fields(def.Fields)
+	if def.Alias == nil && def.Underlying == nil {
+		return def
+	}
+	underlying := typemap.Field{Tree: def.Alias}
+	if def.Underlying != nil {
+		underlying = *def.Underlying
+	}
+	scope, err := typemap.FieldValidationScope(underlying)
+	if err != nil {
+		return def
+	}
+	if scope.Element == nil {
+		// The exported schema of a collection validates every struct its
+		// elements reach.
+		scope.Element = zodRootScope(underlying.Go().Element).Element
+	}
+	tree, changed := d.resolve(underlying.Tree, scope)
+	if !changed {
+		return def
+	}
+	underlying.Tree = tree
+	if def.Alias != nil {
+		def.Alias = tree
+	}
+	if def.Underlying != nil {
+		def.Underlying = &underlying
+	}
+	return def
+}
+
+// fields resolves the types of the fields a schema holds. A field that no
+// rule reaches is resolved as well: its tag is checked all the same.
+func (d *zodDives) fields(fields []typemap.Field) ([]typemap.Field, bool) {
+	changed := false
+	for i, f := range fields {
+		if f.ZodOmit {
+			continue
+		}
+		scope, err := typemap.FieldValidationScope(f)
+		if err != nil {
+			continue
+		}
+		tree, ok := d.resolve(f.Tree, scope)
+		if !ok {
+			continue
+		}
+		if !changed {
+			fields, changed = slices.Clone(fields), true
+		}
+		fields[i].Tree = tree
+		fields[i].InvalidZod = typemap.InvalidZodScopeRules(scope, tree)
+	}
+	return fields, changed
+}
+
+// resolve returns t with the children the rules of scope reach, and whether
+// that differs from t.
+func (d *zodDives) resolve(t typemap.Type, scope typemap.ValidationScope) (typemap.Type, bool) {
+	if t == nil {
+		return nil, false
+	}
+	info := typemap.Info(t)
+	children := typemap.GoInfo{Element: info.Element, Key: info.Key, Inline: info.Inline}
+	changed := false
+	if info.Inline != nil {
+		if fields, ok := d.fields(info.Inline.Fields); ok {
+			inline := *info.Inline
+			inline.Fields = fields
+			children.Inline, changed = &inline, true
+		}
+	}
+	if scope.Element != nil || scope.Keys != nil {
+		_, named := schemaFieldType(t).(typemap.Ref)
+		if named && children.Element == nil && (info.GoKind == "slice" || info.GoKind == "array" || info.GoKind == "map") {
+			if element, key, ok := d.children(t); ok && !d.declaresDive(element, scope) {
+				children.Element, children.Key, changed = element, key, true
+			}
+		}
+	}
+	var below typemap.ValidationScope
+	if scope.Element != nil {
+		below = *scope.Element
+	}
+	if element, ok := d.resolve(children.Element, below); ok {
+		children.Element, changed = element, true
+	}
+	if !changed {
+		return t, false
+	}
+	return typemap.WithChildren(t, children), true
+}
+
+// children returns the element and key of the collection t names, from its
+// declaration. Nothing declares a reference written by hand.
+func (d *zodDives) children(t typemap.Type) (element, key typemap.Type, ok bool) {
+	seen := make(map[string]bool)
+	for {
+		name := schemaName(t)
+		def, declared := d.defs[name]
+		if !declared || seen[name] || def.Kind != typemap.TypeDefAlias {
+			return nil, nil, false
+		}
+		seen[name] = true
+		t = def.Alias
+		if def.Underlying != nil {
+			t = def.Underlying.Tree
+		}
+		if info := typemap.Info(t); info.Element != nil {
+			return d.element(name, info.Element), info.Key, true
+		}
+		// An alias of another collection.
+	}
+}
+
+// element returns t, an element of the collection owner as its declaration
+// holds it, for a dive to write out: with every struct named, and with a
+// collection it holds closed again, so that a further dive takes that
+// collection's own children.
+func (d *zodDives) element(owner string, t typemap.Type) typemap.Type {
+	switch n := t.(type) {
+	case typemap.Array:
+		n.Elem = d.element(owner, n.Elem)
+		return n
+	case typemap.Record:
+		n.Value = d.element(owner, n.Value)
+		return n
+	}
+	info := typemap.Info(t)
+	switch n := schemaFieldType(t).(type) {
+	case typemap.Object:
+		if def, declared := d.defs[schemaName(t)]; declared && def.Kind == typemap.TypeDefAlias {
+			return typemap.WithChildren(t, typemap.GoInfo{})
+		}
+		name := zodElementPrefix + owner
+		if _, declared := d.defs[name]; !declared {
+			d.defs[name] = typemap.TypeDef{ID: name, Name: name, Kind: typemap.TypeDefInterface, Fields: n.Fields, Refinements: n.Refinements}
+			d.declared = append(d.declared, name)
+		}
+		info.Element, info.Key, info.Inline = nil, nil, nil
+		return typemap.WithGo(typemap.Ref{ID: name}, info)
+	case typemap.Ref:
+		if info.Element != nil || info.Key != nil {
+			return typemap.WithChildren(t, typemap.GoInfo{})
+		}
+	}
+	return t
+}
+
+// declaresDive reports whether a dive with the rules of scope validates
+// what the schema of the collection itself validates: it enters the structs
+// the collection holds and adds no rule to them. The field then names that
+// schema, with its own rules on the collection.
+func (d *zodDives) declaresDive(element typemap.Type, scope typemap.ValidationScope) bool {
+	if scope.Keys != nil || scope.Element == nil || scope.Element.Element != nil || scope.Element.Keys != nil {
+		return false
+	}
+	if typemap.Info(element).GoKind != "struct" {
+		return false
+	}
+	field := typemap.Field{Tree: element}
+	for _, context := range []bool{false, true} {
+		probe := d.probe
+		probe.arrayContext = context
+		if probe.scopedFieldToZod(field, *scope.Element) != probe.scopedFieldToZod(field, typemap.ValidationScope{}) {
+			return false
+		}
+	}
+	return true
+}
+
 // validateZodScopes runs before writing the module, so malformed structural
 // rules produce a field-specific generation error and never a partial schema.
 func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict bool) error {
@@ -155,7 +371,6 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 		return nil
 	}
 	checkField = func(field typemap.Field, scope typemap.ValidationScope, path string) error {
-		field.Tree = scope.Resolve(field.Tree)
 		if field.ValidationError != "" {
 			return fmt.Errorf("zod validation %s: %s", path, field.ValidationError)
 		}
@@ -222,9 +437,11 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 			}
 			element := info.DiveElement()
 			if element == nil {
-				// A reference can close a cycle. Its schema handles a bare
-				// dive, but a further rule needs the actual element type.
-				if len(child.Rules) > 0 || child.Element != nil {
+				// A reference that closes a cycle keeps no element when the
+				// dive validates what its declaration's schema does, which
+				// the field then names. When nothing declares it, a further
+				// rule has no element to apply to.
+				if _, declared := defs[schemaName(field.Tree)]; !declared && (len(child.Rules) > 0 || child.Element != nil) {
 					return fmt.Errorf("zod validation %s[]: dive requires concrete Go element metadata", path)
 				}
 				return nil

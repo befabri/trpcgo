@@ -103,6 +103,10 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, declarations []typemap.Type
 	if err != nil {
 		return err
 	}
+	defsByName = resolveZodDives(defsByName, reachable, style, opts.AllowUnknownFields)
+	// A dive can name the schema of a recursive collection's element. The
+	// bases flattened above stay reachable.
+	maps.Copy(reachable, transitiveReachable(roots, defsByName))
 
 	plan := topologicalSort(reachable, defsByName)
 	if err := validateZodScopes(plan.Order, defsByName, config.Strict); err != nil {
@@ -639,7 +643,6 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		scope = typemap.ValidationScope{}
 		f.ValidateOmitempty = false
 	}
-	f.Tree = scope.Resolve(f.Tree)
 	info := f.Go()
 	style := e.style
 

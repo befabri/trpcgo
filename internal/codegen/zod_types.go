@@ -445,9 +445,11 @@ func zodUnvalidatedTypes(defs map[string]typemap.TypeDef, reachable, collections
 		}
 		ts := schemaName(field.Tree)
 		if field.Go().Element != nil {
-			_, record := typemap.Schema(field.Tree).(typemap.Record)
-			_, array := typemap.Schema(field.Tree).(typemap.Array)
-			if field.Go().ArrayLen != nil || array || record {
+			// A dive writes a named slice or map out from its elements. With
+			// no dive the field names its schema, whose own definition
+			// reaches them.
+			_, named := typemap.Schema(field.Tree).(typemap.Ref)
+			if !named || field.Go().ArrayLen != nil || scope.Element != nil {
 				child := typemap.ValidationScope{}
 				if scope.Element != nil {
 					child = *scope.Element

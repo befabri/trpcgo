@@ -250,6 +250,12 @@ type FixedArrayForestRows struct {
 	Rows [2]FixedArrayForestRow `json:"rows" validate:"dive"`
 }
 
+// In a fixed array the menus and their children can be nil, and required
+// still rejects a nil child at every depth.
+type FixedArrayMenus struct {
+	Values [2]RecursiveMenu `json:"values" validate:"dive,dive"`
+}
+
 type FixedArrayTree map[string]FixedArrayTree
 
 type FixedArrayTreeNode struct {
