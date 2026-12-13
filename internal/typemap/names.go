@@ -387,10 +387,13 @@ func readTypeScope(s string, tokens []typeToken) typeScope {
 	for i, token := range tokens {
 		switch {
 		case scope.word(i, "infer") && scope.isWord(i+1) && !token.member && !scope.is(i-1, '.'):
-			// Declared for the true branch alone: the rest of the extends
-			// clause still reads the outer name.
+			// Declared for the true branch and for its own constraint: the
+			// rest of the extends clause still reads the outer name.
 			start, end := scope.trueBranch(i)
 			scope.bind(i+1, start, end)
+			if scope.word(i+2, "extends") {
+				scope.bind(i+1, token.end, scope.constraintEnd(i+2))
+			}
 		case token.kind == '[' && scope.isWord(i+1) && scope.word(i+2, "in"):
 			// The key of a mapped type, declared for the braces around it.
 			start, end := scope.extent(scope.parents[i])
@@ -499,6 +502,20 @@ func (sc *typeScope) signatureEnd(i int) int {
 				return sc.tokens[j].start
 			}
 			depth--
+		}
+	}
+	return end
+}
+
+// constraintEnd returns where the constraint ends that follows the extends
+// at token i: at the separator or the branch that ends it, or with the
+// bracket it stands in.
+func (sc *typeScope) constraintEnd(i int) int {
+	parent := sc.parents[i]
+	_, end := sc.extent(parent)
+	for j := i + 1; j < len(sc.tokens) && sc.tokens[j].start < end; j++ {
+		if sc.parents[j] == parent && (sc.separates(j) || sc.is(j, '?') || sc.is(j, ':')) {
+			return sc.tokens[j].start
 		}
 	}
 	return end

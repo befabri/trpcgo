@@ -456,6 +456,10 @@ type $Item = { name: string; tags: string[] };
 		`T extends [K, infer K] ? K : never`,
 		`T extends [infer K, K] ? K : never`,
 		`T extends { a: infer K extends string; b: K } ? K : K`,
+		// The name infer declares is in scope in its own constraint, where
+		// an argument that holds the same name must not be captured.
+		`[Item] extends [infer $Item extends Item] ? [$Item] : never`,
+		`T extends Array<infer $Item extends Item | string> ? [$Item, Item] : never`,
 		// A parameter may be written as a pattern.
 		`({ Item, K }: { Item: Item; K: K }, [T]: [T]) => V`,
 		`(...[Item, K]: [Item, K]) => T`,
