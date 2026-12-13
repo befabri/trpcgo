@@ -586,6 +586,10 @@ type Wrapped = Wrapper[Item]
 type MappedFlags[T any] = struct {
     Value any ` + "`" + `tstype:"{ [K in keyof T]: boolean }"` + "`" + `
 }
+type Choice[T any] = struct {
+    Items []T
+    Kind any ` + "`" + `tstype:"T extends true ? 'yes' : 'no'"` + "`" + `
+}
 type NumericFlags = MappedFlags[[]int]
 type MappedData[T any] = struct {
     Items []T
@@ -612,6 +616,8 @@ type Input struct {
     Options Options[[]int]
     Labels Labels[string]
     Named Labels[T]
+    Choices [2]Choice[bool]
+    Choice Choice[bool]
 }
 `})
 	pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
@@ -625,6 +631,7 @@ type Input struct {
 		"example.com/fixture.MappedFlags":  {IsAlias: true},
 		"example.com/fixture.NumericFlags": {IsAlias: true},
 		"example.com/fixture.MappedData":   {IsAlias: true},
+		"example.com/fixture.Choice":       {IsAlias: true},
 	})
 	input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
 	rows := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type().Underlying().(*types.Struct).Field(0).Type()))
@@ -645,6 +652,9 @@ export type Nested = Assert<Equal<Input["Nested"][number]["Data"], { X: Item }[]
 export type Direct = Assert<Equal<Input["Direct"][number]["Value"], boolean[]>>;
 export type Chained = Assert<Equal<Input["Flags"][number]["Value"], boolean[]>>;
 export type Expanded = Assert<Equal<Input["Expanded"][number]["Value"], boolean[]>>;
+// A conditional type that tests T distributes over its argument.
+export type Distributed = Assert<Equal<Input["Choices"][number]["Kind"], 'yes' | 'no'>>;
+export type Instantiated = Assert<Equal<Input["Choices"][number]["Kind"], Input["Choice"]["Kind"]>>;
 export type Enabled = Assert<Equal<ReturnType<typeof InputSchema.parse>["Options"]["enabled"], boolean[] | undefined>>;
 export type Values = Assert<Equal<ReturnType<typeof InputSchema.parse>["Labels"]["values"], string | undefined>>;
 export type Named = Assert<Equal<ReturnType<typeof InputSchema.parse>["Named"]["values"], string | undefined>>;

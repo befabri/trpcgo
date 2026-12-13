@@ -29,6 +29,29 @@ func TestPrinterWritesTypeScript(t *testing.T) {
 		`{ [K in keyof U]: boolean }`: Opaque{
 			Source: `{ [K in keyof T]: boolean }`, Arguments: map[string]Type{"T": Param{Name: "U"}},
 		},
+		// A conditional type distributes over the argument of the
+		// parameter it tests, and tests any longer type as a whole.
+		`([boolean] extends [infer $T extends boolean] ? ($T extends true ? 1 : 2) : never)`: Opaque{
+			Source: `T extends true ? 1 : 2`, Arguments: map[string]Type{"T": Prim{Name: "boolean"}},
+		},
+		`([boolean] extends [infer $T extends boolean] ? ({ a: ($T) extends true ? $T : never }) : never)`: Opaque{
+			Source: `{ a: (T) extends true ? T : never }`, Arguments: map[string]Type{"T": Prim{Name: "boolean"}},
+		},
+		`U extends true ? 1 : 2`: Opaque{
+			Source: `T extends true ? 1 : 2`, Arguments: map[string]Type{"T": Param{Name: "U"}},
+		},
+		`boolean[] extends true ? 1 : 2`: Opaque{
+			Source: `T[] extends true ? 1 : 2`, Arguments: map[string]Type{"T": Prim{Name: "boolean"}},
+		},
+		`string extends boolean ? 1 : 2`: Opaque{
+			Source: `string extends T ? 1 : 2`, Arguments: map[string]Type{"T": Prim{Name: "boolean"}},
+		},
+		`string | boolean extends true ? 1 : 2`: Opaque{
+			Source: `string | T extends true ? 1 : 2`, Arguments: map[string]Type{"T": Prim{Name: "boolean"}},
+		},
+		`<A extends boolean>(a: A) => A`: Opaque{
+			Source: `<A extends T>(a: A) => A`, Arguments: map[string]Type{"T": Prim{Name: "boolean"}},
+		},
 		`Record<string, never>`: Object{},
 		`{ id: string; readonly "content-type"?: User[]; meta: { n: number } }`: Object{Fields: []Field{
 			{Name: "id", Tree: text},

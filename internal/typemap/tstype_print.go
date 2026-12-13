@@ -92,19 +92,22 @@ func (p Printer) Print(t Type) string {
 	panic(fmt.Sprintf("typemap: no TypeScript for %T", t))
 }
 
-// A mapped type over keyof T preserves arrays when T is a type parameter.
-// Substituting number[] directly would also map the array's length and
-// methods. Let TypeScript bind T with infer instead. The tuple keeps the
-// argument intact even if it is a union. The argument also constrains
-// the inferred type, so a key of type T stays valid in Record<T, ...>.
+// TypeScript instantiates a type parameter in two places where the text of
+// its argument means something else. A mapped type over keyof T preserves
+// arrays: substituting number[] directly would also map the array's length
+// and methods. A conditional type that tests T alone distributes over a
+// union: substituting boolean directly tests the union as a whole. Let
+// TypeScript bind T with infer there instead. The tuple keeps the argument
+// intact even if it is a union. The argument also constrains the inferred
+// type, so a key of type T stays valid in Record<T, ...>.
 func (t Opaque) instantiate(rename func(string) string) string {
 	scope := readTypeScope(t.Source, typeTokens(t.Source))
-	if len(t.Arguments) == 0 || !strings.Contains(t.Source, "keyof") {
+	if len(t.Arguments) == 0 {
 		return scope.rename(rename)
 	}
 	var params []string
 	for i, tok := range scope.tokens {
-		if !scope.mappedOperand(i) || !scope.refersOutside(i) {
+		if !scope.mappedOperand(i) && !scope.conditionalOperand(i) || !scope.refersOutside(i) {
 			continue
 		}
 		name := t.Source[tok.start:tok.end]

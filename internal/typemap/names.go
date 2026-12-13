@@ -454,6 +454,30 @@ func (sc *typeScope) mappedOperand(i int) bool {
 	return sc.word(left, "in") && (sc.is(right, ']') || sc.word(right, "as"))
 }
 
+// conditionalOperand reports whether word i alone is the type a conditional
+// type tests, as T in T extends U ? X : Y. TypeScript distributes such a
+// type over a union when T is a type parameter. The operand can be
+// parenthesized. A longer type such as T[] or keyof T is different.
+func (sc *typeScope) conditionalOperand(i int) bool {
+	left, right := i-1, i+1
+	for sc.is(left, '(') && sc.closes[left] == right {
+		left--
+		right++
+	}
+	if !sc.word(right, "extends") || sc.constrains(right) {
+		return false
+	}
+	// Nothing else stands before the extends in its clause.
+	switch {
+	case left < 0 || left == sc.parents[right]:
+		return true
+	case sc.separates(left) || sc.is(left, '?') || sc.is(left, ':'):
+		return true
+	}
+	// The arrow before the type a function returns.
+	return sc.is(left, '>') && sc.is(left-1, '=') && sc.tokens[left-1].end == sc.tokens[left].start
+}
+
 // typeParameters reports whether token i opens the type parameters of a
 // signature. In a type, only they are followed by a parameter list.
 func (sc *typeScope) typeParameters(i int) bool {
