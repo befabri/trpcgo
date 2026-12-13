@@ -383,8 +383,9 @@ func reflectFieldAdapter(defs *reflectDefs) typemap.FieldAdapter[reflect.Type] {
 			}
 			return t, t.Kind() == reflect.Struct, pointer
 		},
-		Base:   defs.tree,
-		Lookup: func(t reflect.Type, name string) ([]int, bool) { f, ok := t.FieldByName(name); return f.Index, ok },
+		Declared: func(t reflect.Type) bool { return t.Name() != "" },
+		Base:     defs.tree,
+		Lookup:   func(t reflect.Type, name string) ([]int, bool) { f, ok := t.FieldByName(name); return f.Index, ok },
 		Describe: func(t reflect.Type, index int) typemap.Field {
 			f := t.Field(index)
 			field := typemap.Field{Tree: typemap.Prim{Go: &typemap.GoInfo{GoKind: reflectGoKind(f.Type), IsPointer: f.Type.Kind() == reflect.Pointer, GoType: f.Type.String()}}}

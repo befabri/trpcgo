@@ -40,6 +40,29 @@ func TestEmbeddedFieldShadowedByOuterJSONField(t *testing.T) {
 	t.Fatal("Input definition was not generated")
 }
 
+// An alias of an anonymous struct has no interface to extend, so a struct
+// that embeds one as a base keeps its fields. The alias is not declared for
+// that: an unused declaration would still take a name from another type.
+func TestFlattenedAliasBaseDeclaresNothing(t *testing.T) {
+	pkg := graphTypes(t, `
+type Row[T any] = struct { V T `+"`json:\"v\"`"+` }
+type Plain = struct { W int `+"`json:\"w\"`"+` }
+type Derived struct {
+	Row[string] `+"`tstype:\",extends\"`"+`
+	*Plain `+"`tstype:\",extends\"`"+`
+	Label string `+"`json:\"label\"`"+`
+}`)
+	m := NewMapper(aliasMetas(pkg))
+	m.Tree(pkg.Scope().Lookup("Derived").Type())
+	defs := m.Defs()
+	if len(defs) != 1 || defs[0].Name != "Derived" || len(defs[0].Bases) != 0 {
+		t.Fatalf("declarations = %+v, want Derived alone, without bases", defs)
+	}
+	if got, want := Print(Object{Fields: defs[0].Fields}), "{ v: string; w?: number; label: string }"; got != want {
+		t.Errorf("Derived = %s, want %s", got, want)
+	}
+}
+
 func TestJSONFieldDominance(t *testing.T) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "testdata/embedding/types.go", nil, 0)

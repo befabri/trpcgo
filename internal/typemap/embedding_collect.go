@@ -20,9 +20,15 @@ type EmbeddedField[T comparable] struct {
 type FieldAdapter[T comparable] struct {
 	Fields func(T) []EmbeddedField[T]
 	Struct func(T) (base T, isStruct, pointer bool)
-	Base   func(T) Type
-	Map    func(owner T, index int, name string, omitted bool, tag TSTypeTag, hasTag bool) Field
-	Lookup func(T, string) ([]int, bool)
+	// Declared reports whether an embedded struct has a declaration that an
+	// interface can extend. An alias of an anonymous struct has none in
+	// either generator, so its fields stay with the struct that embeds it.
+	// Mapping it as a base first would declare the alias for nothing, and
+	// an unused declaration still takes part in naming the others. Optional.
+	Declared func(T) bool
+	Base     func(T) Type
+	Map      func(owner T, index int, name string, omitted bool, tag TSTypeTag, hasTag bool) Field
+	Lookup   func(T, string) ([]int, bool)
 	// Describe returns the Go kind metadata of a field JSON never sets, such
 	// as an unexported field or one tagged json:"-", so a cross-field rule can
 	// compare against the zero value it always holds. Optional.
@@ -87,10 +93,8 @@ func CollectJSONFields[T comparable](root T, a FieldAdapter[T], allowExtends boo
 					if pointer && !tag.Required {
 						child.scope = path
 					}
-					if !excluded && !parent.inherited && allowExtends && tag.Extends {
+					if !excluded && !parent.inherited && allowExtends && tag.Extends && (a.Declared == nil || a.Declared(base)) {
 						ext := Extend{Base: a.Base(base), Partial: pointer && !tag.Required}
-						// An alias of an anonymous struct has no interface for
-						// both generators to extend. Keep its fields here.
 						if _, inline := Schema(ext.Base).(Object); !inline {
 							extends = append(extends, ExtendsCandidate{Type: ext, Path: path})
 							child.inherited = true

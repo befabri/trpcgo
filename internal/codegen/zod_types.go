@@ -274,8 +274,10 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 // zodTypeNames names the types a Zod module prints. declared returns the
 // module's own declaration of a generated type. A tstype tag can also name a
 // type parameter of the generic declaration it was written in: bound lists
-// the parameters the declaration being printed declares, and typeParams
-// those of a generic declaration the module only has an instance of.
+// the parameters the declaration being printed declares. typeParams lists
+// those of a generic declaration whose schema is written without them, as
+// the schema of an exported generic type that uses none is: a concrete
+// schema has its tags bound and lists nothing.
 type zodTypeNames struct {
 	declared   func(name string) (string, bool)
 	bound      []string

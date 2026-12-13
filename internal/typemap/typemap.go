@@ -1216,6 +1216,10 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends 
 			_, ok := t.Underlying().(*types.Struct)
 			return t, ok, pointer
 		},
+		Declared: func(t types.Type) bool {
+			_, anonymous := types.Unalias(t).(*types.Struct)
+			return !anonymous
+		},
 		Base: m.Tree,
 		Lookup: func(t types.Type, name string) ([]int, bool) {
 			obj, indexes, _ := types.LookupFieldOrMethod(t, false, structPackage(t), name)
