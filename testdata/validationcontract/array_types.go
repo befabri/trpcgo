@@ -250,6 +250,18 @@ type FixedArrayForestRows struct {
 	Rows [2]FixedArrayForestRow `json:"rows" validate:"dive"`
 }
 
+// The rows below hold a slice of anonymous structs, whose elements are merged
+// by a callback inside the row's own.
+type FixedArrayItemRow struct {
+	Items []struct {
+		Label string `json:"label"`
+	} `json:"items"`
+}
+
+type FixedArrayItemRows struct {
+	Rows [2]FixedArrayItemRow `json:"rows"`
+}
+
 // In a fixed array the menus and their children can be nil, and required
 // still rejects a nil child at every depth.
 type FixedArrayMenus struct {

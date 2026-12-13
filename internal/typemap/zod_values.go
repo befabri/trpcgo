@@ -75,12 +75,82 @@ func ZodParameters(params []string, body string) string {
 	rendered := make([]string, len(params))
 	for i, param := range params {
 		name, _, _ := strings.Cut(param, ":")
-		if !used[strings.TrimSpace(name)] {
+		name = strings.TrimSpace(name)
+		if !used[name] || parameterHidden(body, name) {
 			param = "_" + param
 		}
 		rendered[i] = param
 	}
 	return "(" + strings.Join(rendered, ", ") + ")"
+}
+
+// parameterHidden reports whether every use of name in body stands in a
+// nested function that declares a parameter of that name. Generated
+// callbacks nest with the same parameter names, and the inner one is not a
+// use of the outer.
+func parameterHidden(body, name string) bool {
+	var tokens []typeToken
+	scanner := identifierScanner{source: body, identifiers: make(map[string]bool)}
+	scanner.token = func(token typeToken) { tokens = append(tokens, token) }
+	scanner.code(false)
+	is := func(i int, kind byte) bool { return i >= 0 && i < len(tokens) && tokens[i].kind == kind }
+	named := func(i int) bool { return is(i, wordToken) && body[tokens[i].start:tokens[i].end] == name }
+	closes := make([]int, len(tokens))
+	var open []int
+	for i, token := range tokens {
+		closes[i] = len(tokens)
+		switch token.kind {
+		case '(', '[', '{':
+			open = append(open, i)
+		case ')', ']', '}':
+			if last := len(open) - 1; last >= 0 {
+				closes[open[last]] = i
+				open = open[:last]
+			}
+		}
+	}
+	hidden := make([]bool, len(tokens))
+	for i := range tokens {
+		// The parameter list of an arrow function.
+		end := closes[i]
+		if !is(i, '(') || !is(end+1, '=') || !is(end+2, '>') {
+			continue
+		}
+		declares := false
+		for j := i + 1; j < end; j++ {
+			declares = declares || named(j) && (j == i+1 || is(j-1, ','))
+		}
+		if !declares {
+			continue
+		}
+		// The function ends with the expression it begins.
+		stop, depth := end+3, 0
+	body:
+		for ; stop < len(tokens); stop++ {
+			switch tokens[stop].kind {
+			case '(', '[', '{':
+				depth++
+			case ')', ']', '}':
+				if depth == 0 {
+					break body
+				}
+				depth--
+			case ',', ';':
+				if depth == 0 {
+					break body
+				}
+			}
+		}
+		for j := i; j < stop; j++ {
+			hidden[j] = true
+		}
+	}
+	for i := range tokens {
+		if named(i) && !hidden[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // ZodGoStringValue evaluates a JavaScript string as encoding/json decodes it in
