@@ -277,3 +277,16 @@ type RootMenu []struct {
 type RootMenuField struct {
 	Menu RootMenu `json:"menu"`
 }
+
+// The element is a named struct, whose schema refers to itself through the
+// dive on its own field.
+type RecursiveEntries []*RecursiveEntry
+
+type RecursiveEntry struct {
+	Label    string           `json:"label" validate:"required"`
+	Children RecursiveEntries `json:"children" validate:"max=2,dive,required"`
+}
+
+type RecursiveEntriesInput struct {
+	Values RecursiveEntries `json:"values" validate:"dive"`
+}

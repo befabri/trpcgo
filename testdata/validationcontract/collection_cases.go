@@ -117,6 +117,12 @@ var RootCollectionCases = []Case{
 	{Name: "root/recursive-field-without-dive", Type: "RootMenuField", JSON: `{"menu":[{"label":"","children":[{"label":"","children":[]}]}]}`, Valid: true},
 }
 
+var RecursiveDiveCases = []Case{
+	{Name: "recursive-dive/named-element/nested", Type: "RecursiveEntriesInput", JSON: `{"values":[{"label":"a","children":[{"label":"b","children":[]}]}]}`, Valid: true},
+	{Name: "recursive-dive/named-element/nested-rule", Type: "RecursiveEntriesInput", JSON: `{"values":[{"label":"a","children":[{"label":"b","children":[{"label":"","children":[]}]}]}]}`},
+	{Name: "recursive-dive/named-element/nested-length", Type: "RecursiveEntriesInput", JSON: `{"values":[{"label":"a","children":[{"label":"b","children":[{"label":"c","children":[]},{"label":"d","children":[]},{"label":"e","children":[]}]}]}]}`},
+}
+
 var UniqueCases = []Case{
 	{Name: "unique/selected-array/omitted-zero-duplicate", Type: "UniqueSelectedArrays", JSON: `{"values":[{"label":"a"},{"pair":[0,0],"label":"b"}]}`},
 	{Name: "unique/selected-array/omitted-zero-distinct", Type: "UniqueSelectedArrays", JSON: `{"values":[{"label":"a"},{"pair":[0,1],"label":"b"}]}`, Valid: true},
@@ -215,7 +221,7 @@ var MapDecodingCases = []Case{
 }
 
 func init() {
-	defineCases(slices.Concat(ContainerCases, RootCollectionCases, UniqueCases, MapDecodingCases),
+	defineCases(slices.Concat(ContainerCases, RootCollectionCases, RecursiveDiveCases, UniqueCases, MapDecodingCases),
 		inputFixture[ContainerArrayBounds](),
 		inputFixture[ContainerBytes](),
 		inputFixture[ContainerBytesRequired](),
@@ -242,6 +248,7 @@ func init() {
 		inputFixture[MapStruct](),
 		inputFixture[MapSurrogateKeys](),
 		inputFixture[MapUnique](),
+		inputFixture[RecursiveEntriesInput](),
 		inputFixture[RootItemArray](),
 		inputFixture[RootItemBatches](),
 		inputFixture[RootItemGroups](),

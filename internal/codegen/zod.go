@@ -399,9 +399,9 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 			continue
 		}
 		zodType := e.fieldToZod(f)
-		// Dependency discovery reads the same concrete metadata; an anonymous
-		// generic body can reference a specialization absent from the public TS type.
-		for _, ref := range schemaRefs(f.Tree) {
+		// The schemas this field names are those its dependencies are read
+		// from, so one that is not yet initialized is always found here.
+		for _, ref := range fieldSchemaRefs(f) {
 			if cycles[def.Name][ref] {
 				// z.lazy needs an explicit type annotation or TypeScript cannot
 				// infer a schema that refers to itself.
@@ -835,7 +835,7 @@ func transitiveReachable(roots map[string]bool, defs map[string]typemap.TypeDef)
 		if !ok {
 			return
 		}
-		for _, ref := range definitionRefs(def) {
+		for _, ref := range definitionRefs(def, defs) {
 			visit(ref)
 		}
 	}
@@ -854,7 +854,7 @@ func topologicalSort(reachable map[string]bool, defs map[string]typemap.TypeDef)
 		if !ok {
 			continue
 		}
-		for _, ref := range definitionRefs(def) {
+		for _, ref := range definitionRefs(def, defs) {
 			if reachable[ref] && ref != name {
 				deps[name] = append(deps[name], ref)
 			}
@@ -902,7 +902,7 @@ func topologicalSort(reachable map[string]bool, defs map[string]typemap.TypeDef)
 	}
 	cycles := make(map[string]map[string]bool)
 	for i, name := range order {
-		for _, ref := range definitionRefs(defs[name]) {
+		for _, ref := range definitionRefs(defs[name], defs) {
 			if j, ok := position[ref]; ok && j >= i {
 				if cycles[name] == nil {
 					cycles[name] = make(map[string]bool)

@@ -38,23 +38,81 @@ func schemaFieldType(t typemap.Type) typemap.Type {
 	return t
 }
 
-func schemaRefs(t typemap.Type) []string {
-	var refs []string
-	visitType(t, schemaView, func(node typemap.Type) {
-		if r, ok := node.(typemap.Ref); ok {
-			refs = append(refs, r.DisplayName())
+// fieldSchemaRefs returns the names of the schemas the schema of f refers
+// to. The order of the schemas and the references that wait for a schema not
+// yet initialized are both read from these names.
+func fieldSchemaRefs(f typemap.Field) []string {
+	scope, _ := typemap.FieldValidationScope(f)
+	return scopedSchemaRefs(nil, f.Tree, scope)
+}
+
+// scopedSchemaRefs adds the schemas that a value of type t names under the
+// rules of scope. A dive writes a named collection out from its elements, so
+// it names their schemas. The collection's own is listed as well: the
+// variant that applies no rule names it.
+func scopedSchemaRefs(refs []string, t typemap.Type, scope typemap.ValidationScope) []string {
+	if t == nil {
+		return refs
+	}
+	var element typemap.ValidationScope
+	if scope.Element != nil {
+		element = *scope.Element
+	}
+	switch n := schemaFieldType(t).(type) {
+	case typemap.Ref:
+		refs = append(refs, n.DisplayName())
+		for _, arg := range n.Args {
+			refs = scopedSchemaRefs(refs, arg, typemap.ValidationScope{})
 		}
-	})
+		if info := typemap.Info(t); scope.Element != nil && info.Element != nil {
+			refs = scopedSchemaRefs(refs, info.Key, typemap.ValidationScope{})
+			refs = scopedSchemaRefs(refs, info.Element, element)
+		}
+	case typemap.Array:
+		refs = scopedSchemaRefs(refs, n.Elem, element)
+	case typemap.Record:
+		refs = scopedSchemaRefs(refs, n.Key, typemap.ValidationScope{})
+		refs = scopedSchemaRefs(refs, n.Value, element)
+	case typemap.Object:
+		for _, f := range n.Fields {
+			if !f.ZodOmit {
+				refs = append(refs, fieldSchemaRefs(f)...)
+			}
+		}
+	case typemap.Union:
+		for _, member := range n.Members {
+			refs = scopedSchemaRefs(refs, member, typemap.ValidationScope{})
+		}
+	}
 	return refs
 }
 
-func definitionRefs(def typemap.TypeDef) []string {
+// definitionRefs returns the names of the schemas the schemas of def refer
+// to.
+func definitionRefs(def typemap.TypeDef, defs map[string]typemap.TypeDef) []string {
 	var refs []string
-	visitDeclaration(def, schemaView, func(node typemap.Type) {
-		if r, ok := node.(typemap.Ref); ok {
-			refs = append(refs, r.DisplayName())
+	for _, f := range def.Fields {
+		if !f.ZodOmit {
+			refs = append(refs, fieldSchemaRefs(f)...)
 		}
-	})
+	}
+	underlying := typemap.Field{Tree: def.Alias}
+	if def.Underlying != nil {
+		underlying = *def.Underlying
+	}
+	if underlying.Tree != nil {
+		refs = append(refs, fieldSchemaRefs(underlying)...)
+		if zodRootCollection(def, defs) {
+			refs = scopedSchemaRefs(refs, underlying.Tree, zodRootScope(underlying.Go().Element))
+		}
+	}
+	for _, base := range def.Bases {
+		visitType(base.Base, schemaView, func(node typemap.Type) {
+			if r, ok := node.(typemap.Ref); ok {
+				refs = append(refs, r.DisplayName())
+			}
+		})
+	}
 	return refs
 }
 
@@ -313,6 +371,17 @@ type zodVariants struct {
 // never enters them.
 func zodRootCollections(defs map[string]typemap.TypeDef, reachable map[string]bool) map[string]bool {
 	collections := make(map[string]bool)
+	for name := range reachable {
+		if zodRootCollection(defs[name], defs) {
+			collections[name] = true
+		}
+	}
+	return collections
+}
+
+// zodRootCollection reports whether def is a named collection whose elements
+// reach a struct.
+func zodRootCollection(def typemap.TypeDef, defs map[string]typemap.TypeDef) bool {
 	var reachesStruct func(typemap.Field, map[string]bool) bool
 	reachesStruct = func(field typemap.Field, visiting map[string]bool) bool {
 		if field.Go().Inline != nil {
@@ -331,14 +400,8 @@ func zodRootCollections(defs map[string]typemap.TypeDef, reachable map[string]bo
 		}
 		return field.Go().Element != nil && reachesStruct(typemap.Field{Tree: field.Go().Element}, visiting)
 	}
-	for name := range reachable {
-		def := defs[name]
-		if def.Kind == typemap.TypeDefAlias && def.Underlying != nil && def.Underlying.Go().Element != nil &&
-			reachesStruct(typemap.Field{Tree: def.Underlying.Go().Element}, map[string]bool{name: true}) {
-			collections[name] = true
-		}
-	}
-	return collections
+	return def.Kind == typemap.TypeDefAlias && def.Underlying != nil && def.Underlying.Go().Element != nil &&
+		reachesStruct(typemap.Field{Tree: def.Underlying.Go().Element}, map[string]bool{def.Name: true})
 }
 
 // zodRootScope dives into every element level below a collection input, the
