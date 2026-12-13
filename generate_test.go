@@ -513,6 +513,22 @@ func TestGeneratedClientContracts(t *testing.T) {
 					}
 				}
 			}
+			// The value Go sends, for the contracts to hold the generic
+			// instances to, and to parse with both schema modules.
+			sent, err := json.Marshal(typecontracts.WireValue())
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTestSources(t, dir, map[string]string{
+				"wire.ts": "export const goWire = " + string(sent) + ";\n",
+				"wire.run.ts": `import { WireSchema } from './schemas';
+import { WireSchema as WireMini } from './schemas-mini';
+import { goWire } from './wire';
+for (const schema of [WireSchema, WireMini]) {
+  if (JSON.stringify(schema.parse(goWire)) !== JSON.stringify(goWire)) throw new Error('the schema changed what Go sent');
+}
+`,
+			})
 			// Procedures and fields write arrays of anonymous structs
 			// inline, even when an alias names the element.
 			router, err := os.ReadFile(filepath.Join(dir, "trpc.ts"))
@@ -527,7 +543,20 @@ func TestGeneratedClientContracts(t *testing.T) {
 					t.Errorf("trpc.ts lacks %s", want)
 				}
 			}
-			assertTypeScriptCompiles(t, dir, "client.ts", "schemas.contract.ts")
+			if static {
+				// An instance keeps its generic name where TypeScript
+				// instantiates the declaration to Go's type.
+				for _, want := range []string{
+					"numbers: Payload<number>;", "plain: PayloadAlias<number>;", "text: Quoted<string>;", "value: Holder<Item>;",
+					"alias: { data: string; check: number[] };",
+				} {
+					if !strings.Contains(string(router), want) {
+						t.Errorf("trpc.ts lacks %s", want)
+					}
+				}
+			}
+			assertTypeScriptCompiles(t, dir, "client.ts", "schemas.contract.ts", "wire.run.ts")
+			runTypeScript(t, dir, "wire.run.ts")
 		})
 	}
 }

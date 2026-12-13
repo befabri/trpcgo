@@ -594,7 +594,7 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 		}
 		if written && meta.IsAlias {
 			ref := m.ref(id, name, m.typeArguments(t.TypeArgs())...)
-			ref.Alias = true
+			ref.Alias, ref.Instance = true, aliasInstanceID(t)
 			return ref
 		}
 		rhs := m.bindTypeArguments(m.Tree(t.Rhs()), m.Tree(origin.Rhs()), origin.TypeParams(), t.TypeArgs())
@@ -602,7 +602,7 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 			return rhs
 		}
 		ref := m.ref(id, name, m.typeArguments(t.TypeArgs())...)
-		ref.Alias = true
+		ref.Alias, ref.Instance = true, aliasInstanceID(t)
 		ref.Zod = rhs
 		return ref
 	}

@@ -124,6 +124,54 @@ type Frame[T any] = struct {
 	Items []T `json:"items"`
 }
 
+// A generic type is written as TypeScript instantiates its declaration only
+// where that is the type Go's JSON has. A slice of T travels as base64 text
+// at T = byte, the string option quotes a number, and a pointer argument
+// makes its field optional. Both byte and int are number in TypeScript.
+type Payload[T any] struct {
+	Data []T `json:"data"`
+}
+
+type PayloadAlias[T any] = struct {
+	Data  []T  `json:"data"`
+	Check [2]T `json:"check"`
+}
+
+type Quoted[T any] struct {
+	Value T `json:"value,string"`
+}
+
+type Holder[T any] struct {
+	Value T `json:"value"`
+}
+
+type Wire struct {
+	Bytes   Payload[byte]         `json:"bytes"`
+	Numbers Payload[int]          `json:"numbers"`
+	Alias   PayloadAlias[byte]    `json:"alias"`
+	Plain   PayloadAlias[int]     `json:"plain"`
+	Quoted  Quoted[int]           `json:"quoted"`
+	Text    Quoted[string]        `json:"text"`
+	Pointer Holder[*Item]         `json:"pointer"`
+	Value   Holder[Item]          `json:"value"`
+	Nested  Holder[Payload[byte]] `json:"nested"`
+}
+
+// WireValue is a value whose JSON has every one of those types.
+func WireValue() Wire {
+	return Wire{
+		Bytes:   Payload[byte]{Data: []byte{1}},
+		Numbers: Payload[int]{Data: []int{1}},
+		Alias:   PayloadAlias[byte]{Data: []byte{1}, Check: [2]byte{2, 3}},
+		Plain:   PayloadAlias[int]{Data: []int{1}, Check: [2]int{2, 3}},
+		Quoted:  Quoted[int]{Value: 7},
+		Text:    Quoted[string]{Value: "seven"},
+		Pointer: Holder[*Item]{Value: &Item{Tags: []string{"a"}}},
+		Value:   Holder[Item]{Value: Item{Tags: []string{"b"}}},
+		Nested:  Holder[Payload[byte]]{Value: Payload[byte]{Data: []byte{4}}},
+	}
+}
+
 type Shelf struct {
 	Labels   [2]ItemLabel   `json:"labels"`
 	Discount [2]*ShelfLabel `json:"discount"`
@@ -183,6 +231,9 @@ func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 	})
 	trpcgo.MustMutation(r, "lookup.shelf", func(_ context.Context, shelf Shelf) (Shelf, error) {
 		return shelf, nil
+	})
+	trpcgo.MustMutation(r, "wire.echo", func(_ context.Context, wire Wire) (Wire, error) {
+		return wire, nil
 	})
 	// An anonymous struct holds the generic types of LookupInput, and two
 	// instantiations TypeScript writes alike.

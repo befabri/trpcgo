@@ -140,7 +140,8 @@ type GenericExtendedInput struct {
 }
 
 // Both byte and int map to number, but their slices have different JSON
-// types. Check makes the client choose concrete declarations for Packet.
+// types. The client writes Packet<number> for the int instance alone, and
+// the byte instance from its concrete type.
 type Packet[T any] struct {
 	Payload []T        `json:"payload"`
 	Check   [2]T       `json:"check"`

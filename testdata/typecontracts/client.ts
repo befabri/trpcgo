@@ -1,6 +1,7 @@
 import { createTRPCClient } from '@trpc/client';
 import type { Assert, Equal } from './assertions';
 import type { AppRouter, RouterInputs, RouterOutputs, User } from './trpc';
+import { goWire } from './wire';
 
 type ArrayItems = { tags: string[] | null }[];
 type ArrayInput = Assert<Equal<RouterInputs['lookup']['array'], ArrayItems>>;
@@ -17,6 +18,23 @@ type ArrayFields = {
 };
 type ShelfInput = Assert<Equal<RouterInputs['lookup']['shelf'], ArrayFields>>;
 type ShelfOutput = Assert<Equal<RouterOutputs['lookup']['shelf'], ArrayFields>>;
+// A generic instance has the type of Go's JSON, which the test writes to
+// wire.ts from a Go value.
+type WireFields = {
+  bytes: { data: string };
+  numbers: { data: number[] };
+  alias: { data: string; check: number[] };
+  plain: { data: number[]; check: number[] };
+  quoted: { value: string };
+  text: { value: string };
+  pointer: { value?: { tags: string[] } };
+  value: { value: { tags: string[] } };
+  nested: { value: { data: string } };
+};
+type WireInput = Assert<Equal<RouterInputs['wire']['echo'], WireFields>>;
+type WireOutput = Assert<Equal<RouterOutputs['wire']['echo'], WireFields>>;
+const sentByGo: RouterOutputs['wire']['echo'] = goWire;
+void sentByGo;
 type CreateInputContract = Assert<Equal<RouterInputs['user']['create'], {
   name: string;
   email: string;

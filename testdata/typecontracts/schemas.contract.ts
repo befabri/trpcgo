@@ -1,14 +1,16 @@
 import type { input, output } from 'zod';
 import type { Assert, Equal } from './assertions';
-import type { CreateUserInput, LookupInput, Overrides, RouterInputs, RouterOutputs, Shelf, Team } from './trpc';
-import { CreateUserInputSchema as standard, LookupInputSchema, OverridesSchema, ShelfSchema, TeamSchema } from './schemas';
+import type { CreateUserInput, LookupInput, Overrides, RouterInputs, RouterOutputs, Shelf, Team, Wire } from './trpc';
+import { CreateUserInputSchema as standard, LookupInputSchema, OverridesSchema, ShelfSchema, TeamSchema, WireSchema } from './schemas';
 import {
   CreateUserInputSchema as mini,
   LookupInputSchema as LookupInputMini,
   OverridesSchema as OverridesMini,
   ShelfSchema as ShelfMini,
   TeamSchema as TeamMini,
+  WireSchema as WireMini,
 } from './schemas-mini';
+import { goWire } from './wire';
 
 type ExpectedInput = {
   name: string;
@@ -155,3 +157,12 @@ const forwardedShelf: Shelf = ShelfSchema.parse(shelf);
 const forwardedShelfMini: Shelf = ShelfMini.parse(shelf);
 void forwardedShelf;
 void forwardedShelfMini;
+
+// The schema of a generic instance parses what Go sends to the type the
+// procedure takes, in both styles.
+const forwardedWire: Wire = WireSchema.parse(goWire);
+const forwardedWireMini: Wire = WireMini.parse(goWire);
+type WireParsed = Assert<Equal<output<typeof WireSchema>, Wire>>;
+type WireParsedMini = Assert<Equal<output<typeof WireMini>, Wire>>;
+void forwardedWire;
+void forwardedWireMini;

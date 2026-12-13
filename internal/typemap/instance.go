@@ -22,6 +22,14 @@ func instanceID(t *types.Named) string {
 	return id + "[" + strings.Join(args, ",") + "]"
 }
 
+// aliasInstanceID identifies an instantiation of a generic alias by its Go
+// type arguments as written. Unlike instanceID it leaves an alias among them
+// by its name: an alias of a struct that holds its argument twice would
+// double the identity at every level of nesting.
+func aliasInstanceID(t *types.Alias) string {
+	return types.TypeString(t, func(p *types.Package) string { return p.Path() })
+}
+
 func argumentID(t types.Type) string {
 	switch t := types.Unalias(t).(type) {
 	case *types.Named:

@@ -513,24 +513,47 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 	return procs, out
 }
 
-// goArrayPlan chooses the public type of every position Go decodes through a
-// fixed array and collects the variant declarations those types refer to. A
-// context is true for a position inside a fixed array.
+// goArrayPlan chooses the public type of every position and collects the
+// variant declarations those types refer to. A context is true for a position
+// inside a fixed array, which Go fills with zero values.
+//
+// A generic instance is written as TypeScript instantiates its declaration,
+// such as Box<number>, wherever that is the type Go's JSON has. Elsewhere it
+// is written from the concrete Go type: []T travels as a string at T = byte,
+// a pointer argument makes a field optional, and a nil zero in a fixed array
+// is null. One comparison decides this for a generic type, a generic alias
+// and both contexts; see keeps.
 type goArrayPlan struct {
 	// byName holds the declarations and their specializations by name.
 	byName map[string]typemap.TypeDef
-	// concrete marks the specializations whose types hold a fixed array.
-	// Public TS arguments alone cannot distinguish Box[int] from Box[*int],
-	// so generic instances are planned from the concrete Go types.
-	concrete map[string]bool
 	// variants holds the $GoType and $GoArray declarations by name.
 	variants map[string]typemap.TypeDef
+
+	// kept tells whether a generic instance is written as the instantiation
+	// of its declaration. differs, round and changed hold the answers that
+	// keeps is still deciding.
+	kept    map[goInstance]bool
+	differs map[goInstance]bool
+	round   map[goInstance]bool
+	changed bool
+	// expanded holds what an alias instance that is not kept is written as.
+	expanded map[goInstance]typemap.Type
+}
+
+// goInstance is a generic instance in a context: the name of a
+// specialization, or the identity and written form of an alias instance.
+type goInstance struct {
+	id      string
+	context bool
 }
 
 func newGoArrayPlan(defs []typemap.TypeDef) *goArrayPlan {
 	p := &goArrayPlan{
 		byName:   make(map[string]typemap.TypeDef),
 		variants: make(map[string]typemap.TypeDef),
+		kept:     make(map[goInstance]bool),
+		differs:  make(map[goInstance]bool),
+		expanded: make(map[goInstance]typemap.Type),
 	}
 	for _, def := range defs {
 		p.byName[def.Name] = def
@@ -541,36 +564,42 @@ func newGoArrayPlan(defs []typemap.TypeDef) *goArrayPlan {
 	return p
 }
 
-// fixedArraySpecializations follows references back from each fixed array
-// to the declarations that contain it. Follow the concrete Go types here:
-// an omitted Packet[T] field still makes its container depend on the wire
-// type of Packet[T], even though the schema never validates that field.
-func fixedArraySpecializations(defs map[string]typemap.TypeDef) map[string]bool {
-	parents := make(map[string][]string)
-	var pending []string
-	for name, def := range defs {
-		visitDeclaration(def, concreteView, func(node typemap.Type) {
-			switch n := node.(type) {
-			case typemap.Ref:
-				target := n.DisplayName()
-				parents[target] = append(parents[target], name)
-			case typemap.Array:
-				if typemap.Info(n).ArrayLen != nil {
-					pending = append(pending, name)
-				}
+// keeps reports whether instance is written as TypeScript instantiates its
+// generic declaration. same compares that instantiation with the concrete
+// type.
+//
+// An instance can hold itself, or another instance that holds it, and how
+// one is written is part of what the other is compared on. Every instance
+// counts as kept until its comparison fails, and the comparisons are repeated
+// until none of them changes. They settle: an instance that differs can only
+// make the instances that hold it differ.
+func (p *goArrayPlan) keeps(instance goInstance, same func() bool) bool {
+	if kept, decided := p.kept[instance]; decided {
+		return kept
+	}
+	if p.round != nil {
+		if !p.round[instance] {
+			p.round[instance] = true
+			if !p.differs[instance] && !same() {
+				p.differs[instance], p.changed = true, true
 			}
-		})
-	}
-	concrete := make(map[string]bool)
-	for i := 0; i < len(pending); i++ {
-		name := pending[i]
-		if _, seen := concrete[name]; seen {
-			continue
 		}
-		concrete[name] = defs[name].Instance != nil
-		pending = append(pending, parents[name]...)
+		return !p.differs[instance]
 	}
-	return concrete
+	for {
+		p.round, p.changed = map[goInstance]bool{instance: true}, false
+		if !p.differs[instance] && !same() {
+			p.differs[instance], p.changed = true, true
+		}
+		if !p.changed {
+			break
+		}
+	}
+	for reached := range p.round {
+		p.kept[reached] = !p.differs[reached]
+	}
+	p.round = nil
+	return p.kept[instance]
 }
 
 // variant returns the name of the copy of the declaration name written for
@@ -581,7 +610,8 @@ func (p *goArrayPlan) variant(name string, context bool) string {
 		prefix = "$GoArray"
 	}
 	key := prefix + name
-	if _, ok := p.variants[key]; ok {
+	// A comparison only needs the name: what the copy holds can still change.
+	if _, ok := p.variants[key]; ok || p.round != nil {
 		return key
 	}
 	d := p.byName[name]
@@ -634,15 +664,17 @@ func (p *goArrayPlan) definition(def typemap.TypeDef, context bool) typemap.Type
 	if def.Alias != nil {
 		def.Alias, _ = p.shape(def.Alias, context)
 	}
+	def.Bases = slices.Clone(def.Bases)
 	for i, base := range def.Bases {
 		def.Bases[i].Base, _ = p.fieldType(base.Base, context)
 	}
 	return def
 }
 
-// reference returns the variant that stands for n in context, and whether n
-// has one. A specialization that holds a fixed array has a variant in every
-// context, and any other declaration only inside a fixed array.
+// reference returns what stands for the declaration n names in context, and
+// whether that differs from n. Inside a fixed array every declaration has a
+// variant. A generic instance is written from its concrete Go type where
+// TypeScript would instantiate its declaration to another type.
 func (p *goArrayPlan) reference(n typemap.Ref, context bool) (typemap.Ref, bool) {
 	name := n.DisplayName()
 	if ref, ok := typemap.Schema(n).(typemap.Ref); ok {
@@ -652,33 +684,165 @@ func (p *goArrayPlan) reference(n typemap.Ref, context bool) (typemap.Ref, bool)
 	if !ok || def.Kind == typemap.TypeDefUnion {
 		return n, false
 	}
+	if instance, ok := def.Instance.(typemap.Ref); ok {
+		origin, declared := p.byName[instance.DisplayName()]
+		if !declared || !p.keeps(goInstance{name, context}, func() bool { return p.instantiates(origin, instance, def, context) }) {
+			return typemap.Ref{ID: p.variant(name, context)}, true
+		}
+		if !context {
+			return n, false
+		}
+		return typemap.Ref{ID: p.variant(origin.Name, true), Args: instance.Args}, true
+	}
 	if !context {
-		if def.Instance == nil {
-			return n, false
-		}
-		if p.concrete == nil {
-			p.concrete = fixedArraySpecializations(p.byName)
-		}
-		if !p.concrete[name] {
-			return n, false
-		}
+		return n, false
 	}
 	// A scalar alias such as UserName = Name[string] uses the schema of
 	// Name, with no arguments. It has no members whose shape could change
 	// in an array. Keep the alias, which already supplies the arguments.
-	if _, scalar := def.Alias.(typemap.Prim); scalar && def.Instance == nil && name != n.DisplayName() {
+	if _, scalar := def.Alias.(typemap.Prim); scalar && name != n.DisplayName() {
 		return n, false
 	}
 	ref := typemap.Ref{ID: p.variant(name, context)}
-	if def.Instance == nil && len(def.TypeParams) > 0 {
+	if len(def.TypeParams) > 0 {
 		ref.Args = n.Args
 	}
 	return ref, true
 }
 
+// instantiates reports whether TypeScript's instantiation of the generic
+// declaration origin at the arguments of instance is the declaration
+// concrete, the instance as Go's JSON has it, both written for context.
+func (p *goArrayPlan) instantiates(origin typemap.TypeDef, instance typemap.Ref, concrete typemap.TypeDef, context bool) bool {
+	if len(origin.TypeParams) != len(instance.Args) {
+		return false
+	}
+	arguments := make(map[string]typemap.Type, len(instance.Args))
+	for i, name := range origin.TypeParams {
+		arguments[name] = instance.Args[i]
+	}
+	generic := p.definition(origin, context)
+	for i, f := range generic.Fields {
+		generic.Fields[i].Tree = instantiate(f.Tree, arguments)
+	}
+	generic.Alias = instantiate(generic.Alias, arguments)
+	for i, base := range generic.Bases {
+		generic.Bases[i].Base = instantiate(base.Base, arguments)
+	}
+	return writtenDeclaration(generic) == writtenDeclaration(p.definition(concrete, context))
+}
+
+// writtenDeclaration returns what a declaration says after its name: what it
+// extends and the types of its members, without their comments.
+func writtenDeclaration(def typemap.TypeDef) string {
+	def.Fields = slices.Clone(def.Fields)
+	for i := range def.Fields {
+		def.Fields[i].Comment = ""
+	}
+	return declarationBody(def)
+}
+
+// instantiate returns t with each type parameter replaced by its argument,
+// as TypeScript instantiates a generic declaration. A tstype tag is text to
+// TypeScript: every name in it that a parameter declares takes the argument.
+func instantiate(t typemap.Type, arguments map[string]typemap.Type) typemap.Type {
+	switch n := t.(type) {
+	case typemap.Param:
+		if argument, ok := arguments[n.Name]; ok {
+			return argument
+		}
+	case typemap.Ref:
+		n.Args = slices.Clone(n.Args)
+		for i, argument := range n.Args {
+			n.Args[i] = instantiate(argument, arguments)
+		}
+		return n
+	case typemap.Array:
+		n.Elem = instantiate(n.Elem, arguments)
+		return n
+	case typemap.Record:
+		n.Key, n.Value = instantiate(n.Key, arguments), instantiate(n.Value, arguments)
+		return n
+	case typemap.Object:
+		n.Fields = slices.Clone(n.Fields)
+		for i, f := range n.Fields {
+			n.Fields[i].Tree = instantiate(f.Tree, arguments)
+		}
+		return n
+	case typemap.Union:
+		n.Members = slices.Clone(n.Members)
+		for i, member := range n.Members {
+			n.Members[i] = instantiate(member, arguments)
+		}
+		return n
+	case typemap.Extend:
+		n.Base = instantiate(n.Base, arguments)
+		return n
+	case typemap.Opaque:
+		bound := make(map[string]typemap.Type, len(n.Arguments))
+		for name, argument := range n.Arguments {
+			bound[name] = instantiate(argument, arguments)
+		}
+		for name := range n.References() {
+			if argument, ok := arguments[name]; ok {
+				bound[name] = argument
+			}
+		}
+		n.Arguments = bound
+		return n
+	}
+	return t
+}
+
+// expansion returns what the generic alias instance n is written as in
+// context when the alias, as TypeScript instantiates it, is another type:
+// the type it stands for.
+func (p *goArrayPlan) expansion(n typemap.Ref, context bool) (typemap.Type, bool) {
+	if n.Zod == nil {
+		return n, false
+	}
+	same := func() bool {
+		origin, declared := p.byName[n.DisplayName()]
+		if !declared || origin.Alias == nil || len(origin.TypeParams) != len(n.Args) {
+			return false
+		}
+		arguments := make(map[string]typemap.Type, len(n.Args))
+		for i, name := range origin.TypeParams {
+			arguments[name] = n.Args[i]
+		}
+		// The alias is declared once, outside any array.
+		generic, _ := p.shape(origin.Alias, false)
+		concrete, _ := p.shape(n.Zod, context)
+		return typemap.Print(instantiate(generic, arguments)) == typemap.Print(concrete)
+	}
+	if n.Instance == "" {
+		// Nothing identifies an instance written by hand.
+		if same() {
+			return n, false
+		}
+		concrete, _ := p.shape(n.Zod, context)
+		return concrete, true
+	}
+	// A recursive defined pointer below the alias is written out once and
+	// left untyped where it recurs, under one Go identity.
+	instance := goInstance{"=" + n.Instance + "\x00" + typemap.Print(n), context}
+	if p.keeps(instance, same) {
+		return n, false
+	}
+	if p.round != nil {
+		concrete, _ := p.shape(n.Zod, context)
+		return concrete, true
+	}
+	concrete, planned := p.expanded[instance]
+	if !planned {
+		concrete, _ = p.shape(n.Zod, context)
+		p.expanded[instance] = concrete
+	}
+	return concrete, true
+}
+
 // shape returns t as context writes it, and whether that differs from t. It
-// keeps a generic alias unless an array changes its expansion, and leaves the
-// null of t itself to fieldType.
+// leaves the null of t itself to fieldType.
 func (p *goArrayPlan) shape(t typemap.Type, context bool) (typemap.Type, bool) {
 	switch n := t.(type) {
 	case typemap.Object:
@@ -703,14 +867,9 @@ func (p *goArrayPlan) shape(t typemap.Type, context bool) (typemap.Type, bool) {
 		return n, changed
 	case typemap.Ref:
 		if n.Alias {
-			if rhs, changed := p.shape(n.Zod, context); changed {
-				return rhs, true
-			}
-			break
+			return p.expansion(n, context)
 		}
 		// Inline an anonymous struct only if an array changes its fields.
-		// A chain of aliases can end in a mapped type over keyof T. Let
-		// TypeScript instantiate it so it preserves arrays and tuples.
 		if context {
 			if inline := typemap.Info(n).Inline; inline != nil {
 				if body, changed := p.shape(typemap.Object{Fields: inline.Fields}, true); changed {

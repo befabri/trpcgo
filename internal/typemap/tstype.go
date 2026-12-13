@@ -40,6 +40,10 @@ type Ref struct {
 	// declaration itself.
 	Zod   Type
 	Alias bool // A generic alias instance can expand to its right-hand side.
+	// Instance identifies the Go instantiation of a generic alias. Two of
+	// them can share their TypeScript arguments, as over int and byte, and
+	// expand to different types.
+	Instance string
 }
 
 // Array is a slice or an array of Elem.
