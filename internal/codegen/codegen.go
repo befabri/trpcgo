@@ -279,20 +279,25 @@ func declarationBody(def typemap.TypeDef) string {
 		b.WriteString("}\n")
 		return b.String()
 	case typemap.TypeDefUnion:
-		// The open member keeps the constants as autocomplete suggestions while
-		// admitting every value Go allows; validate:"oneof=..." closes the set.
-		underlying := enumUnderlyingField(def).Primitive()
-		open := underlying
-		// A number intersection cannot serve as a numeric Record index
-		// signature, so only string is intersected with {}.
-		if underlying == "string" {
-			open = "(string & {})"
-		}
-		members := append(append([]string(nil), def.UnionMembers...), open)
-		return " = " + strings.Join(members, " | ") + ";\n"
+		return " = " + unionBody(def) + ";\n"
 	default:
 		return " = " + printer.Alias(def.Alias) + ";\n"
 	}
+}
+
+// unionBody renders the constants of a named scalar type with an open
+// member. The open member keeps the constants as autocomplete suggestions
+// while admitting every value Go allows; validate:"oneof=..." closes the set.
+func unionBody(def typemap.TypeDef) string {
+	underlying := enumUnderlyingField(def).Primitive()
+	open := underlying
+	// A number intersection cannot serve as a numeric Record index
+	// signature, so only string is intersected with {}.
+	if underlying == "string" {
+		open = "(string & {})"
+	}
+	members := append(append([]string(nil), def.UnionMembers...), open)
+	return strings.Join(members, " | ")
 }
 
 // typeParameters renders a generic declaration's parameter list, bounding each

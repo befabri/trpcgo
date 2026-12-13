@@ -57,6 +57,14 @@ type Team struct {
 	Roles   map[string]*Team   `json:"roles" validate:"dive,keys,oneof=lead deputy,endkeys"`
 }
 
+// Palette holds Shade in fields its schema leaves unchecked. They keep the
+// type the client has, with the constants of Shade.
+type Palette struct {
+	Name    string        `json:"name" validate:"required"`
+	Primary Shade         `json:"primary,omitempty" zod_omit:"true"`
+	Weights map[Shade]int `json:"weights,omitempty" zod_omit:"true"`
+}
+
 // Label is generic over a basic type, so every instantiation is a string.
 type Label[T any] string
 
@@ -195,6 +203,9 @@ func NewRouter(opts ...trpcgo.Option) *trpcgo.Router {
 		return nil, nil
 	})
 	trpcgo.MustMutation(r, "team.save", func(context.Context, Team) (string, error) {
+		return "", nil
+	})
+	trpcgo.MustMutation(r, "team.paint", func(context.Context, Palette) (string, error) {
 		return "", nil
 	})
 	trpcgo.MustMutation(r, "overrides.save", func(context.Context, Overrides) (string, error) {

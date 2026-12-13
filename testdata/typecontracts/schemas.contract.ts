@@ -1,11 +1,12 @@
 import type { input, output } from 'zod';
 import type { Assert, Equal } from './assertions';
-import type { CreateUserInput, LookupInput, Overrides, RouterInputs, RouterOutputs, Shelf, Team, Wire } from './trpc';
-import { CreateUserInputSchema as standard, LookupInputSchema, OverridesSchema, ShelfSchema, TeamSchema, WireSchema } from './schemas';
+import type { CreateUserInput, LookupInput, Overrides, Palette, RouterInputs, RouterOutputs, Shelf, Team, Wire } from './trpc';
+import { CreateUserInputSchema as standard, LookupInputSchema, OverridesSchema, PaletteSchema, ShelfSchema, TeamSchema, WireSchema } from './schemas';
 import {
   CreateUserInputSchema as mini,
   LookupInputSchema as LookupInputMini,
   OverridesSchema as OverridesMini,
+  PaletteSchema as PaletteMini,
   ShelfSchema as ShelfMini,
   TeamSchema as TeamMini,
   WireSchema as WireMini,
@@ -166,3 +167,7 @@ type WireParsed = Assert<Equal<output<typeof WireSchema>, Wire>>;
 type WireParsedMini = Assert<Equal<output<typeof WireMini>, Wire>>;
 void forwardedWire;
 void forwardedWireMini;
+
+// A named scalar with constants keeps them in a field the schema omits.
+type PaletteParsed = Assert<Equal<output<typeof PaletteSchema>, Palette>>;
+type PaletteParsedMini = Assert<Equal<output<typeof PaletteMini>, Palette>>;

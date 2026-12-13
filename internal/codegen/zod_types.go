@@ -322,7 +322,8 @@ func writePublicShape(m *zodModule, d typemap.TypeDef, declared func(string) (st
 	case typemap.TypeDefAlias:
 		body = p.Alias(d.Alias)
 	case typemap.TypeDefUnion:
-		body = typemap.Print(enumUnderlyingField(d).Tree)
+		// As the client declares it: a tag can tell the constants apart.
+		body = unionBody(d)
 	default:
 		// An empty interface puts no restrictions on a type that extends
 		// it. An empty object type's Record<string, never> would forbid
