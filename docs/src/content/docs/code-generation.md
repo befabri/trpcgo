@@ -124,7 +124,7 @@ Go 1.27 accepts letters in names from newer Unicode versions than TypeScript kno
 
 The CLI preserves generic declarations. A type parameter the TypeScript declaration never uses, such as `T` in `type ID[T any] string`, gets a leading underscore, `ID<_T>`, so the file compiles under `noUnusedParameters`. The instantiations of a generic type over a basic type, such as `ID[User]` and `ID[Job]`, share one Zod schema, `IDSchema`.
 
-When a generic type contains a fixed array, the client can also use a concrete declaration for each instantiation. For example, `Packet[T]` with fields `Payload []T` and `Check [2]T` needs a string payload for `Packet[byte]` and a number array for `Packet[int]`. Both type arguments would otherwise appear as `number`. The schema uses the same concrete type for an unchecked `zod_omit` field.
+The client writes an instance of a generic type by its declaration, such as `Packet<number>`, where TypeScript instantiates that declaration to the type Go sends. Elsewhere the instance gets a declaration of its own. For example, `Packet[T]` with a field `Payload []T` sends a base64 string for `Packet[byte]` and a number array for `Packet[int]`, and both type arguments are `number` in TypeScript. `Packet[int]` is written `Packet<number>`, and `Packet[byte]` gets a separate declaration with a string payload. A pointer argument that makes a field optional and a fixed array whose elements can be `null` get one as well. An instance of a generic alias is written out as the type it stands for. The schema uses the same type for an unchecked `zod_omit` field.
 
 Procedure paths become nested objects:
 

@@ -32,7 +32,8 @@ Checks follow validator v10.30.6 or newer and are tested on Go 1.26 and Go 1.27.
 
 - A slice or map of structs validates its elements only after `dive`. Without it, elements are checked for JSON shape only. Struct fields and pointers to structs are always validated.
 - The exported schema of a named slice, array, or map type validates every struct its elements reach, as `StructValidator` does for a procedure input. A struct field of that type still validates its elements only after `dive`.
-- Each `dive` follows one level of a recursive collection. For a field of type `Forest` with `type Forest []Forest`, `validate:"dive,dive,min=1"` requires every slice two levels down to have at least one element. If a rule needs an element type the generator cannot resolve, generation fails with the field path.
+- Each `dive` follows one level of a recursive collection. For a field of type `Forest` with `type Forest []Forest`, `validate:"dive,dive,min=1"` requires every slice two levels down to have at least one element.
+- A rule after `dive` on a field of a collection's own element applies at every depth. In `type Menu []*struct{ Children Menu }` with `validate:"max=3,dive,required"` on `Children`, every menu holds at most three entries and none of them is `null`.
 - Integer map keys must be written as JavaScript writes the integer and fit the Go key type. `"01"` and `"+1"` are rejected, as strict input rejects them, so no two keys name one entry.
 - Map keys of a named scalar type accept any value of that type. Declared constants neither require entries nor restrict keys.
 - `oneof` on map keys, as in `dive,keys,oneof=low high,endkeys`, restricts the keys and requires none of them.
@@ -106,7 +107,7 @@ Schemas follow the Go toolchain that generates them: its Unicode tables and its 
 - `url` follows the generating Go's `net/url`, including its `urlstrictcolons` GODEBUG setting. Go 1.27 rejects a bracket after the first character of a host and accepts extra host colons for every scheme but `http` and `https`.
 - A tag naming a key Go rejects keeps the Go field name. Go 1.27's default decoder accepts symbols such as emoji, and ignores a field whose tag name holds a backslash or quote.
 - Go 1.27's default decoder accepts a leading `+` in quoted integers, and any `strconv.ParseFloat` syntax in quoted floats, including `Inf` and `NaN`.
-- For a field of a defined pointer type such as `type Num *int`, Go 1.27's default decoder honors `json:",string"`. The original decoder ignores the option and expects a number. Both honor it on `*int` and an alias such as `type Num = *int`. Both ignore it on `**int`.
+- For a field of a defined pointer type such as `type Num *int`, Go 1.27's default decoder honors `json:",string"`. The original decoder ignores the option and expects a number. Both honor it on `*int` and an alias such as `type Num = *int`. Both ignore it on `**int`. The TypeScript type of the field follows the same decoder.
 - A quoted `NaN` is nonzero for `required` and unequal to every value, itself included.
 - Go 1.27's default decoder stores only a JSON number in a quoted `json.Number`. The original decoder also stores text that starts like a number, or a nested string literal holding one.
 - Go 1.27's default decoder rejects an unpaired surrogate escape inside a quoted string's nested literal.
@@ -126,7 +127,7 @@ Schemas follow the Go toolchain that generates them: its Unicode tables and its 
 ## Zod-Only Omit
 
 - A `zod_omit` field becomes an optional property with no runtime check, typed as the field's TypeScript type, such as `z.custom<string>().optional()`. Strict schemas accept the key, and its value passes through unchanged.
-- A `tstype` on a `zod_omit` field is its type in the schema as written, such as `z.custom<Array<string>>().optional()`. A generated type it names keeps its structure. The CLI fills in the type arguments of generic types, including inherited fields. For example, `tstype:"ReadonlyArray<T>"` in `Page[T]` becomes `ReadonlyArray<string>` in the schema for `Page[string]`. Reflection does not keep type parameter names, so a tag that names one does not compile there.
+- A `tstype` on a `zod_omit` field is its type in the schema as written, such as `z.custom<Array<string>>().optional()`. A generated type it names keeps its structure. The CLI fills in the type arguments of generic types, including inherited fields. For example, `tstype:"ReadonlyArray<T>"` in `Page[T]` becomes `ReadonlyArray<string>` in the schema for `Page[string]`. An argument is written as a field of its type is, so `T` is `string` for `Page[[]byte]`. A tag in a struct written as a type argument names the parameters of the declaration around that struct. Reflection does not keep type parameter names, so a tag that names one does not compile there.
 - Named types used only by omitted fields get type-only declarations and no schema, so their rules never run.
 
 ## Limits
