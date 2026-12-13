@@ -1819,7 +1819,7 @@ func TestExportedGenericTypesGetSchemasWithoutParameters(t *testing.T) {
 			t.Errorf("roots %v lack %s, which uses no type parameter", gen.Roots, root)
 		}
 	}
-	for _, name := range []string{"Hidden", "HiddenInline", "HiddenItems", "HiddenByKey", "HiddenPointer", "HiddenArgument"} {
+	for _, name := range []string{"Hidden", "HiddenInline", "HiddenItems", "HiddenByKey", "HiddenPointer", "HiddenArgument", "HiddenOmitted"} {
 		if slices.Contains(gen.Roots, name) {
 			t.Errorf("roots %v hold %s, whose schema takes a type parameter", gen.Roots, name)
 		}

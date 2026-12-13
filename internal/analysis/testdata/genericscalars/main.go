@@ -88,6 +88,14 @@ type HiddenArgument[T any] struct {
 	}] `json:"boxed"`
 }
 
+// HiddenOmitted holds its T in a field the argument's schema would omit. The
+// argument still decides which schema of Tagged the field takes.
+type HiddenOmitted[T any] struct {
+	Boxed Tagged[struct {
+		Value T `json:"value" zod_omit:"true"`
+	}] `json:"boxed" tstype:"string"`
+}
+
 // Dropped leaves its T field out of the declaration and of the schema.
 type Dropped[T any] struct {
 	Name  string `json:"name"`

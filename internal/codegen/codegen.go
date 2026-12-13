@@ -357,9 +357,10 @@ func parameterUses(def typemap.TypeDef, view typeView) []bool {
 	return used
 }
 
-// The public view keeps generic arguments and tstype tags. The other
-// views follow concrete Go instantiations. Only schema dependencies skip
-// zod_omit fields, whose public types still depend on fixed arrays.
+// The public view keeps generic arguments and tstype tags. The other views
+// follow concrete Go instantiations. The schema view skips zod_omit fields,
+// which a schema does not validate. A type argument is read in the concrete
+// view: all of it decides which schema its reference takes.
 type typeView uint8
 
 const (
@@ -388,7 +389,14 @@ func visitType(t typemap.Type, view typeView, visit func(typemap.Type)) {
 	switch n := t.(type) {
 	case typemap.Ref:
 		for _, a := range n.Args {
-			child(a)
+			if view == schemaView {
+				// A reference written with arguments has no concrete
+				// schema yet, and a field its schema omits still decides
+				// which one it would take.
+				visitType(a, concreteView, visit)
+			} else {
+				child(a)
+			}
 		}
 	case typemap.Opaque:
 		for _, arg := range n.Arguments {
