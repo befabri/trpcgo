@@ -53,9 +53,9 @@ type goArrayPlan struct {
 	changed bool
 	// expanded holds what an alias instance that is not kept is written as.
 	expanded map[goInstance]typemap.Type
-	// aliases holds what the alias instances stand for that a tstype tag
-	// names as an argument, by [typemap.Ref.Instance].
-	aliases map[string]typemap.Type
+	// aliases holds the alias instances that a tstype tag names as an
+	// argument, with what they stand for, by [typemap.Ref.Instance].
+	aliases map[string]typemap.Ref
 }
 
 // goInstance is a generic instance in a context: the name of a
@@ -72,7 +72,7 @@ func newGoArrayPlan(defs []typemap.TypeDef) *goArrayPlan {
 		kept:     make(map[goInstance]bool),
 		differs:  make(map[goInstance]bool),
 		expanded: make(map[goInstance]typemap.Type),
-		aliases:  make(map[string]typemap.Type),
+		aliases:  make(map[string]typemap.Ref),
 	}
 	for _, def := range defs {
 		p.byName[def.Name] = def
@@ -291,16 +291,17 @@ func instantiate(t typemap.Type, arguments map[string]typemap.Type) typemap.Type
 	return typemap.MapChildren(t, func(t typemap.Type) typemap.Type { return instantiate(t, arguments) })
 }
 
-// expansion returns what the generic alias instance n is written as in
+// expansion returns what an instance of a generic alias is written as in
 // context when the alias, as TypeScript instantiates it, is another type:
 // the type it stands for.
-func (p *goArrayPlan) expansion(n typemap.Ref, context bool) (typemap.Type, bool) {
+func (p *goArrayPlan) expansion(reference typemap.Ref, context bool) (typemap.Type, bool) {
+	n := reference
 	if n.Zod == nil {
 		// The argument of a tag holds the reference alone.
-		n.Zod = p.aliases[n.Instance]
+		n = p.aliases[n.Instance]
 	}
 	if n.Zod == nil {
-		return n, false
+		return reference, false
 	}
 	same := func() bool {
 		origin, declared := p.byName[n.DisplayName()]
@@ -320,7 +321,7 @@ func (p *goArrayPlan) expansion(n typemap.Ref, context bool) (typemap.Type, bool
 	// left untyped where it recurs, under one Go identity.
 	instance := goInstance{"=" + n.Instance + "\x00" + typemap.Print(n), context}
 	if p.keeps(instance, same) {
-		return n, false
+		return reference, false
 	}
 	if p.round != nil {
 		concrete, _ := p.shape(n.Zod, context)

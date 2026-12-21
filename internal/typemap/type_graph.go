@@ -71,7 +71,7 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	}
 	d.Expansions = maps.Clone(d.Expansions)
 	for instance, expansion := range d.Expansions {
-		d.Expansions[instance] = ResolveType(expansion, display)
+		d.Expansions[instance] = ResolveType(expansion, display).(Ref)
 	}
 	return d
 }
@@ -167,15 +167,13 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 			return info // Info reads the children from ref.Zod.
 		}
 		switch u := t.Underlying().(type) {
-		case *types.Array:
-			info.Element = m.Tree(u.Elem())
-		case *types.Slice:
+		case *types.Array, *types.Slice:
 			if info.GoKind != "[]byte" {
-				info.Element = m.Tree(u.Elem())
+				info.Element = m.element(t)
 			}
 		case *types.Map:
 			info.Key = m.Tree(u.Key())
-			info.Element = m.Tree(u.Elem())
+			info.Element = m.element(t)
 		case *types.Struct:
 			// An alias of an anonymous struct cannot refer to itself: its
 			// cycles pass through a defined pointer. The reference behind
@@ -195,6 +193,20 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 		}
 	}
 	return info
+}
+
+// element maps the element of a collection. The tags in the element of a
+// generic instance name the parameters of its declaration.
+func (m *Mapper) element(t types.Type) Type {
+	elem := func(t types.Type) Type {
+		return m.Tree(t.Underlying().(interface{ Elem() types.Type }).Elem())
+	}
+	named, ok := t.(*types.Named)
+	if !ok || named.TypeArgs().Len() == 0 {
+		return elem(t)
+	}
+	origin := elem(named.Origin())
+	return expandedFrom(m.bindTypeArguments(elem(t), origin, named.Origin().TypeParams(), named.TypeArgs()), origin)
 }
 
 // containsTypeParameter reports whether t refers to a type parameter, as an

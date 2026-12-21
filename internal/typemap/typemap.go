@@ -43,10 +43,10 @@ type TypeDef struct {
 	Bases           []Extend  // Embedded types that the interface extends.
 	Instance        Type      // Fully applied generic type of a concrete schema.
 	Bounds          []Type    // Constraints by parameter, nil where unconstrained.
-	// Expansions holds what the instances of a generic alias stand for, by
-	// [Ref.Instance], for those a tstype tag names as an argument: the tag
-	// holds the reference alone.
-	Expansions map[string]Type
+	// Expansions holds the instances of a generic alias with what they stand
+	// for, by [Ref.Instance], for those a tstype tag names as an argument:
+	// the tag holds the reference alone.
+	Expansions map[string]Ref
 }
 
 // IsStringUnion reports whether this is a non-empty string-literal union.
@@ -113,8 +113,9 @@ type Mapper struct {
 	// expansions holds the generic alias instances a tag names as an
 	// argument, by [Ref.Instance], with what each stands for.
 	expansions map[string]Ref
-	// tagParams holds, by the ID of a generic instance's schema, the type
-	// parameters that tags in its type arguments name; see schemas.
+	// tagParams holds, by the ID of a generic instance's schema or the
+	// instance of a generic alias, the type parameters that tags in its type
+	// arguments name; see shared.
 	tagParams map[string]map[string]bool
 
 	// Types being converted or described within the current definition.
@@ -220,11 +221,15 @@ func (m *Mapper) displayNames() map[string]string {
 		return m.resolved
 	}
 	// A tag can name a parameter that no field uses. Map its argument
-	// before the names are settled.
-	for _, id := range slices.Sorted(maps.Keys(m.specializations)) {
-		if args := m.specializations[id].args; args != nil {
-			for arg := range args.Types() {
-				m.Tree(arg)
+	// before the names are settled, and the arguments of the instances that
+	// this finds.
+	for mapped := -1; mapped != len(m.specializations); {
+		mapped = len(m.specializations)
+		for _, id := range slices.Sorted(maps.Keys(m.specializations)) {
+			if args := m.specializations[id].args; args != nil {
+				for arg := range args.Types() {
+					m.Tree(arg)
+				}
 			}
 		}
 	}
@@ -348,20 +353,21 @@ func (m *Mapper) Defs() []TypeDef {
 	for id, d := range m.defs {
 		origins[id] = ResolveTypeDef(d, display)
 	}
-	for _, schema := range m.schemas(origins, display) {
+	schemas, expansions := m.shared(origins, display)
+	for _, schema := range schemas {
 		origin := origins[schema.Instance.(Ref).ID]
 		origin.Specializations = append(origin.Specializations, schema)
 		origins[origin.ID] = origin
 	}
-	for instance, ref := range m.expansions {
+	for instance, ref := range expansions {
 		origin, declared := origins[ref.ID]
 		if !declared {
 			continue
 		}
 		if origin.Expansions == nil {
-			origin.Expansions = make(map[string]Type)
+			origin.Expansions = make(map[string]Ref)
 		}
-		origin.Expansions[instance] = ResolveType(ref.Zod, display)
+		origin.Expansions[instance] = ref
 		origins[ref.ID] = origin
 	}
 	byName := func(a, b TypeDef) int { return cmp.Compare(a.Name, b.Name) }
@@ -374,8 +380,9 @@ func (m *Mapper) Defs() []TypeDef {
 // Resolve assigns display names once all reachable types have been collected.
 func (m *Mapper) Resolve(tree Type) Type { return ResolveType(tree, m.displayNames()) }
 
-// schemas returns the concrete schemas of the generic instances, with their
-// tags bound.
+// shared returns what the references to one Go type share: the concrete
+// schemas of the generic instances, with their tags bound, and the expansions
+// of the alias instances that tags name.
 //
 // Every reference to one Go instance shares its schema. A struct written as
 // a type argument can name the parameters of the declaration around it in
@@ -384,8 +391,8 @@ func (m *Mapper) Resolve(tree Type) Type { return ResolveType(tree, m.displayNam
 // place, or a type of the package. The schema leaves such a name unknown. The
 // client writes the struct in the declaration that holds it, where T keeps
 // its meaning.
-func (m *Mapper) schemas(origins map[string]TypeDef, display map[string]string) map[string]TypeDef {
-	schemas := make(map[string]TypeDef, len(m.specializations))
+func (m *Mapper) shared(origins map[string]TypeDef, display map[string]string) (schemas map[string]TypeDef, expansions map[string]Ref) {
+	schemas = make(map[string]TypeDef, len(m.specializations))
 	for id, instance := range m.specializations {
 		origin, declared := origins[instance.Instance.(Ref).ID]
 		if !declared {
@@ -401,22 +408,39 @@ func (m *Mapper) schemas(origins map[string]TypeDef, display map[string]string) 
 		b.definition(&schema, origin)
 		schemas[id] = schema
 	}
-	// A schema can pass its arguments on to the schemas it names, which then
-	// leave the same names unknown. Repeat until no schema is given more.
+	// Binding the schemas has named every instance that a tag expands.
+	expansions = make(map[string]Ref, len(m.expansions))
+	for instance, ref := range m.expansions {
+		expansions[instance] = ResolveType(ref, display).(Ref)
+	}
+	// Each can pass its arguments on to others, which then leave the same
+	// names unknown. Repeat until none is given more.
 	done := make(map[string]int)
 	for settled := false; !settled; {
 		settled = true
-		for id, schema := range schemas {
+		given := func(id string) (unknown func(string) Type, more bool) {
 			names := m.tagParams[id]
 			if len(names) == done[id] {
-				continue
+				return nil, false
 			}
 			done[id], settled = len(names), false
-			unknown := func(name string) Type {
+			return func(name string) Type {
 				if names[name] {
 					return Prim{Name: "unknown"}
 				}
 				return nil
+			}, true
+		}
+		for instance, ref := range expansions {
+			if unknown, more := given(instance); more {
+				b := tagBinder{passed: m.passTag, argument: unknown}
+				expansions[instance] = b.bind(ref, ref).(Ref)
+			}
+		}
+		for id, schema := range schemas {
+			unknown, more := given(id)
+			if !more {
+				continue
 			}
 			b := tagBinder{passed: m.passTag, supplied: unknown}
 			b.definition(&schema, origins[schema.Instance.(Ref).ID])
@@ -425,16 +449,17 @@ func (m *Mapper) schemas(origins map[string]TypeDef, display map[string]string) 
 			schemas[id] = schema
 		}
 	}
-	return schemas
+	return schemas, expansions
 }
 
-// passTag records that a tag in the type arguments of schema names the type
-// parameter name.
-func (m *Mapper) passTag(schema, name string) {
-	if m.tagParams[schema] == nil {
-		m.tagParams[schema] = make(map[string]bool)
+// passTag records that a tag in the type arguments of an instance names the
+// type parameter name. shared is the ID of the instance's schema, or the
+// instance of an alias.
+func (m *Mapper) passTag(shared, name string) {
+	if m.tagParams[shared] == nil {
+		m.tagParams[shared] = make(map[string]bool)
 	}
-	m.tagParams[schema][name] = true
+	m.tagParams[shared][name] = true
 }
 
 // definition binds the tags of d, a concrete instance of origin that declares
@@ -873,7 +898,9 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends 
 				if override, ok := f.Tree.(Opaque); ok {
 					origin = Opaque{Source: override.Source, Actual: origin}
 				}
-				f.Tree = m.bindTypeArguments(f.Tree, origin, base.TypeParams(), base.TypeArgs())
+				f.Tree = expandedFrom(m.bindTypeArguments(f.Tree, origin, base.TypeParams(), base.TypeArgs()), origin)
+			} else if inner != st {
+				f.Tree = expandedFrom(f.Tree, nil)
 			}
 			return f
 		},

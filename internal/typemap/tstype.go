@@ -120,8 +120,9 @@ type tagBinder struct {
 	// parameter of the origin. Without it those tags stay as they are.
 	supplied func(name string) Type
 	// passed is told each name bound in the arguments of a reference, with
-	// the ID of the schema the reference names.
-	passed func(schema, name string)
+	// the ID of the schema the reference names, or for a reference that
+	// holds no schema, the instance of the alias it names.
+	passed func(shared, name string)
 	names  []string // The names bound so far.
 	// foreign is set for the tag of a field another declaration wrote.
 	foreign bool
@@ -198,9 +199,15 @@ func (b *tagBinder) bind(t, origin Type) Type {
 		for i, arg := range n.Args {
 			n.Args[i] = b.bind(arg, source.Args[i])
 		}
-		if schema, ok := n.Zod.(Ref); ok && !n.Alias && b.passed != nil {
+		if b.passed != nil {
+			shared := ""
+			if schema, ok := n.Zod.(Ref); ok && !n.Alias {
+				shared = schema.ID
+			} else if n.Alias && n.Zod == nil {
+				shared = n.Instance
+			}
 			for _, name := range b.names[before:] {
-				b.passed(schema.ID, name)
+				b.passed(shared, name)
 			}
 		}
 		// Visit the expanded copy of an argument only when it has a
@@ -208,6 +215,12 @@ func (b *tagBinder) bind(t, origin Type) Type {
 		// the work with each level of nesting.
 		if n.Alias && len(b.names) != before {
 			n.Zod = b.bind(n.Zod, source.Zod)
+		}
+		// The elements a dive writes out where the reference stands.
+		if n.Go != nil && n.Go.Element != nil && source.Go != nil {
+			info := *n.Go
+			info.Element = b.bind(info.Element, source.Go.Element)
+			n.Go = &info
 		}
 		return n
 	}

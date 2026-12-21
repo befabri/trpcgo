@@ -1362,3 +1362,124 @@ export const parsed: Equal<output<typeof InputSchema>['bytes'], Input['bytes']> 
 		assertTypeScriptCompiles(t, dir, "check.ts")
 	})
 }
+
+// The type an alias stands for need not hold all the alias's parameters, as
+// when only a tstype tag names one. Go then has one type for instances that
+// differ in TypeScript. Each reference keeps the arguments it was written
+// with, in any order of the references, and a declaration that several share
+// leaves unknown what they do not agree on.
+func TestAliasArgumentsGoDoesNotHold(t *testing.T) {
+	const types = `package fixture
+type T struct { Pkg bool ` + "`" + `json:"pkg"` + "`" + ` }
+type Item struct { N string ` + "`" + `json:"n"` + "`" + ` }
+type Login struct { User string ` + "`" + `json:"user"` + "`" + ` }
+type Logout struct { Reason int ` + "`" + `json:"reason"` + "`" + ` }
+type Event[P any] = struct { Payload any ` + "`" + `json:"payload,omitempty" tstype:"P" zod_omit:"true"` + "`" + ` }
+type ID[P any] = string
+type Row[X any] = struct { V X ` + "`" + `json:"v"` + "`" + ` }
+type Box[V any] struct { Value V ` + "`" + `json:"value"` + "`" + ` }
+type Page[V any] struct {
+    Items []V ` + "`" + `json:"items"` + "`" + `
+    After any ` + "`" + `json:"after,omitempty" tstype:"V" zod_omit:"true"` + "`" + `
+}
+type Many[V any] struct { P any ` + "`" + `json:"p,omitempty" tstype:"ReadonlyArray<V>" zod_omit:"true"` + "`" + ` }
+type Rows[V any] []struct {
+    Row any ` + "`" + `json:"row,omitempty" tstype:"V" zod_omit:"true"` + "`" + `
+    N int ` + "`" + `json:"n" validate:"min=1"` + "`" + `
+}
+type Base struct {
+    Q any ` + "`" + `json:"q,omitempty" tstype:"T" zod_omit:"true"` + "`" + `
+    V struct { P any ` + "`" + `json:"p,omitempty" tstype:"T" zod_omit:"true"` + "`" + ` } ` + "`" + `json:"v"` + "`" + `
+}
+type Members[T any] struct {
+    Keys Page[ID[T]] ` + "`" + `json:"keys"` + "`" + `
+    Parent Box[*ID[T]] ` + "`" + `json:"parent"` + "`" + `
+}
+type Feed[T any] struct {
+    Last Event[Event[struct { Row any ` + "`" + `json:"row,omitempty" tstype:"T"` + "`" + ` }]] ` + "`" + `json:"last"` + "`" + `
+}
+type Lists[T any] struct {
+    F Many[Row[*struct { P any ` + "`" + `json:"p,omitempty" tstype:"T"` + "`" + ` }]] ` + "`" + `json:"f"` + "`" + `
+}
+type Promoted[T any] struct { Base; D T ` + "`" + `json:"d"` + "`" + ` }
+`
+	const inputs = `type Input struct {
+    %s
+    Members Members[Item] ` + "`" + `json:"members"` + "`" + `
+    Feed Feed[Item] ` + "`" + `json:"feed"` + "`" + `
+    Lists Lists[Item] ` + "`" + `json:"lists"` + "`" + `
+    Rows Rows[Item] ` + "`" + `json:"rows" validate:"dive"` + "`" + `
+    Promoted Promoted[Item] ` + "`" + `json:"promoted"` + "`" + `
+    Own T ` + "`" + `json:"own"` + "`" + `
+}`
+	logins := `Login Box[Event[Login]] ` + "`" + `json:"login"` + "`" + `
+    LoginRows [2]Box[Event[Login]] ` + "`" + `json:"loginRows"` + "`" + `
+    LoginNext Box[*Event[Login]] ` + "`" + `json:"loginNext"` + "`"
+	logouts := strings.NewReplacer("Login", "Logout", "login", "logout").Replace(logins)
+	const check = `import type { output } from 'zod';
+import type { Equal } from './assertions';
+import type { Input, Item, Login, Logout, T } from './trpc';
+import { InputSchema } from './schemas';
+type Parsed = output<typeof InputSchema>;
+type Payload<B extends { value?: { payload?: unknown } }> = NonNullable<B['value']>['payload'];
+export const checks: [
+  Equal<Payload<Input['login']>, Login | undefined>,
+  Equal<Payload<Input['logout']>, Logout | undefined>,
+  Equal<Payload<Input['loginRows'][number]>, Login | undefined>,
+  Equal<Payload<Input['logoutRows'][number]>, Logout | undefined>,
+  // A pointer makes the value optional, which takes a declaration both share.
+  Equal<Input['loginNext'], { value?: { payload?: unknown } }>,
+  Equal<Input['logoutNext'], { value?: { payload?: unknown } }>,
+  Equal<Parsed['login'], { value: { payload?: unknown } }>,
+  Equal<Input['members'], { keys: { items: string[]; after?: string }; parent: { value?: string } }>,
+  Equal<Parsed['members'], Input['members']>,
+  Equal<Input['feed'], { last: { payload?: { payload?: { row?: Item } } } }>,
+  Equal<Input['lists'], { f: { p?: ReadonlyArray<{ v?: { p?: unknown } }> } }>,
+  Equal<Input['rows'], { row?: Item; n: number }[]>,
+  Equal<Parsed['rows'], Input['rows']>,
+  Equal<Input['promoted'], { q?: T; v: { p?: T }; d: Item }>,
+  Equal<Parsed['promoted'], Input['promoted']>,
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true];
+`
+	metas := make(map[string]typemap.TypeMeta)
+	for _, alias := range []string{"Event", "ID", "Row"} {
+		metas["example.com/fixture."+alias] = typemap.TypeMeta{IsAlias: true}
+	}
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		for _, fields := range []string{logins + "\n" + logouts, logouts + "\n" + logins} {
+			dir := t.TempDir()
+			symlinkNodeModules(t, dir)
+			writeTestSources(t, dir, map[string]string{"fixture.go": types + fmt.Sprintf(inputs, fields), "check.ts": check})
+			pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
+			mapper := typemap.NewMapper(metas)
+			input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
+			writeStaticContract(t, dir, mini, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
+			assertTypeScriptCompiles(t, dir, "check.ts")
+		}
+	})
+}
+
+// The argument of a tag can lead to instances that no field holds. Each is
+// written from its Go type, however many aliases lie between.
+func TestTagArgumentsFollowAliasChains(t *testing.T) {
+	dir := t.TempDir()
+	symlinkNodeModules(t, dir)
+	writeTestSources(t, dir, map[string]string{"fixture.go": `package fixture
+type Tag[T any] struct { P any ` + "`" + `json:"p" tstype:"T"` + "`" + ` }
+type RowB[T any] = struct { G Tag[RowC[T]] ` + "`" + `json:"g"` + "`" + ` }
+type RowC[T any] = struct { H Tag[RowD[T]] ` + "`" + `json:"h"` + "`" + ` }
+type RowD[T any] = struct { I []T ` + "`" + `json:"i"` + "`" + ` }
+type Input struct { X Tag[RowB[byte]] ` + "`" + `json:"x"` + "`" + ` }`, "check.ts": `import type { Equal } from './assertions';
+import type { Input } from './trpc';
+export const bytes: Equal<Input['x']['p']['g']['p']['h']['p']['i'], string> = true;
+`})
+	pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
+	metas := make(map[string]typemap.TypeMeta)
+	for _, alias := range []string{"RowB", "RowC", "RowD"} {
+		metas["example.com/fixture."+alias] = typemap.TypeMeta{IsAlias: true}
+	}
+	mapper := typemap.NewMapper(metas)
+	input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
+	writeStaticContract(t, dir, false, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
+	assertTypeScriptCompiles(t, dir, "check.ts")
+}
