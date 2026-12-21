@@ -157,8 +157,16 @@ func TestReflectRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 		})
 	}
 	t.Run("named pointer", func(t *testing.T) {
-		if got := typemap.Print(newReflectDefs(nil).tree(reflect.TypeFor[recursiveLink]())); !strings.Contains(got, "next") || !strings.HasSuffix(got, ": unknown }") {
-			t.Fatalf("recursive named pointer = %q, want its recursive field untyped", got)
+		defs := newReflectDefs(nil)
+		defs.tree(reflect.TypeFor[recursiveLink]())
+		display := resolveDisplayNames(defs)
+		if len(defs.byKey) != 1 {
+			t.Fatalf("definitions = %v, want recursiveLink alone", defs.byKey)
+		}
+		for _, def := range defs.byKey {
+			if got := typemap.Print(typemap.ResolveType(def.Alias, display)); got != "{ next?: recursiveLink }" {
+				t.Fatalf("recursive named pointer = %q, want its field to name it", got)
+			}
 		}
 	})
 }

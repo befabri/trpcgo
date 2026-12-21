@@ -123,11 +123,12 @@ type Mapper struct {
 	// instance, with what they are in TypeScript; see openParameter.
 	open map[*types.TypeParam]Type
 
-	// Types being converted or described within the current definition.
-	// Recursion through an anonymous struct re-enters them without passing a
-	// definition that could stop it; see definitionScope.
-	converting *typeutil.Map
+	// Types being described within the current definition. A type in progress
+	// is not described again; see definitionScope.
 	describing *typeutil.Map
+
+	// recursive holds the answers of recursivePointer.
+	recursive map[*types.Named]bool
 
 	// trees and arguments memoize Tree and argument by the identity of the
 	// type, which tells an alias from the type it stands for; see mapped.
@@ -137,9 +138,6 @@ type Mapper struct {
 	trees, arguments map[types.Type][]mapped
 	tested           []types.Type
 	stops            int
-	// cuts lists the defined pointers that the mappings in progress left
-	// untyped where they recur.
-	cuts []types.Type
 }
 
 // mapped is a memoized tree. Mapping stops at a type in progress, so a tree
@@ -155,17 +153,8 @@ type Mapper struct {
 type mapped struct {
 	tree     Type
 	tested   []types.Type
-	progress []progress
-	cuts     []types.Type // The defined pointers around tree that it leaves untyped.
+	progress []bool
 }
-
-// progress tells which records of the current definition hold a type.
-type progress uint8
-
-const (
-	beingConverted progress = 1 << iota
-	beingDescribed
-)
 
 var basicKindNames = map[types.BasicKind]string{
 	types.String:  "string",
@@ -265,8 +254,8 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 		expansions:      make(map[string]Ref),
 		tagParams:       make(map[string]map[string]Type),
 		open:            make(map[*types.TypeParam]Type),
-		converting:      new(typeutil.Map),
 		describing:      new(typeutil.Map),
+		recursive:       make(map[*types.Named]bool),
 		trees:           make(map[types.Type][]mapped),
 		arguments:       make(map[types.Type][]mapped),
 	}
@@ -279,38 +268,22 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 // stored and not returned, so the trees being mapped around it do not depend
 // on the tests its fields made.
 func (m *Mapper) definitionScope() (restore func()) {
-	converting, describing := m.converting, m.describing
-	tested, stops, cuts := len(m.tested), m.stops, len(m.cuts)
-	m.converting, m.describing = new(typeutil.Map), new(typeutil.Map)
+	describing, tested, stops := m.describing, len(m.tested), m.stops
+	m.describing = new(typeutil.Map)
 	return func() {
-		m.converting, m.describing = converting, describing
-		m.tested, m.stops, m.cuts = m.tested[:tested], stops, m.cuts[:cuts]
+		m.describing, m.tested, m.stops = describing, m.tested[:tested], stops
 	}
 }
 
-// stopsAt reports whether t is in progress in one of records, which stops
-// the mapping that asks. The trees being mapped depend on the answer.
-func (m *Mapper) stopsAt(t types.Type, records ...*typeutil.Map) bool {
+// stopsAt reports whether t is in progress, which stops the mapping that asks.
+// The trees being mapped depend on the answer.
+func (m *Mapper) stopsAt(t types.Type) bool {
 	m.tested = append(m.tested, t)
-	for _, record := range records {
-		if record.At(t) != nil {
-			m.stops++
-			return true
-		}
+	if m.describing.At(t) == nil {
+		return false
 	}
-	return false
-}
-
-// progress returns the records of the current definition that hold t.
-func (m *Mapper) progress(t types.Type) progress {
-	var p progress
-	if m.converting.At(t) != nil {
-		p |= beingConverted
-	}
-	if m.describing.At(t) != nil {
-		p |= beingDescribed
-	}
-	return p
+	m.stops++
+	return true
 }
 
 // memoized returns what mapType returns for t, from table where an earlier
@@ -319,7 +292,7 @@ func (m *Mapper) memoized(table map[types.Type][]mapped, t types.Type, mapType f
 hits:
 	for _, hit := range table[t] {
 		for i, tested := range hit.tested {
-			if m.progress(tested) != hit.progress[i] {
+			if (m.describing.At(tested) != nil) != hit.progress[i] {
 				continue hits
 			}
 		}
@@ -328,10 +301,9 @@ hits:
 			m.tested = append(m.tested, hit.tested...)
 			m.stops++
 		}
-		m.cuts = append(m.cuts, hit.cuts...)
 		return hit.tree
 	}
-	start, stops, cuts := len(m.tested), m.stops, len(m.cuts)
+	start, stops := len(m.tested), m.stops
 	tree := mapType()
 	if m.stops == stops {
 		m.tested = m.tested[:start]
@@ -342,26 +314,12 @@ hits:
 	m.tested = append(m.tested[:start], tested...)
 	// Every mark set during the mapping is cleared by now, so the records
 	// hold the tested types as they did when it began.
-	entry := mapped{tree: tree, tested: tested, progress: make([]progress, len(tested)), cuts: slices.Clone(m.cuts[cuts:])}
+	entry := mapped{tree: tree, tested: tested, progress: make([]bool, len(tested))}
 	for i, t := range tested {
-		entry.progress[i] = m.progress(t)
+		entry.progress[i] = m.describing.At(t) != nil
 	}
 	table[t] = append(table[t], entry)
 	return tree
-}
-
-// whole returns what mapType returns, and whether it leaves no defined pointer
-// around it untyped. A reference to a declared collection does not hold
-// elements that do: the declaration, which is mapped by itself, has them in
-// full.
-func (m *Mapper) whole(mapType func() Type) (Type, bool) {
-	cuts := len(m.cuts)
-	tree := mapType()
-	if len(m.cuts) == cuts {
-		return tree, true
-	}
-	m.cuts = m.cuts[:cuts]
-	return nil, false
 }
 
 // Only the mapper needs the Go type arguments of an instance.
@@ -661,19 +619,11 @@ func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 		return Prim{Name: ts}
 	}
 	underlying := t.Underlying()
-	if ptr, ok := underlying.(*types.Pointer); ok {
-		// A defined pointer has no declaration to reference. Expand the
-		// instantiated target once, stopping at a recursive occurrence.
-		if m.stopsAt(t, m.converting) {
-			m.cuts = append(m.cuts, t)
+	if ptr, ok := underlying.(*types.Pointer); ok && !m.recursivePointer(t) {
+		// A defined pointer is written out as its target.
+		if pointsNowhere(t) {
 			return Prim{Name: "unknown"}
 		}
-		m.converting.Set(t, true)
-		defer func() {
-			m.converting.Delete(t)
-			// The type is complete from here on.
-			m.cuts = slices.DeleteFunc(m.cuts, func(cut types.Type) bool { return types.Identical(cut, t) })
-		}()
 		target := m.shape(ptr.Elem(), written)
 		if t.TypeArgs().Len() == 0 {
 			return expandedFrom(target, nil)
@@ -701,11 +651,85 @@ func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 		}
 	}
 	switch underlying.(type) {
-	case *types.Map, *types.Slice, *types.Array:
+	case *types.Map, *types.Slice, *types.Array, *types.Pointer:
 		m.registerAlias(id, name, underlying, m.metas[id], obj)
 		return m.ref(id, name)
 	}
 	return m.shape(underlying, written)
+}
+
+// recursivePointer reports whether the defined pointer t leads back to itself
+// through types that have no declaration, such as a field of type P in
+// type P *struct{ Next P }. Writing it out would never end, so it is declared.
+func (m *Mapper) recursivePointer(t *types.Named) bool {
+	t = t.Origin()
+	recursive, known := m.recursive[t]
+	if !known {
+		recursive = !pointsNowhere(t) && leadsTo(t.Underlying(), t, new(typeutil.Map))
+		m.recursive[t] = recursive
+	}
+	return recursive
+}
+
+// pointsNowhere reports whether t is a pointer that leads to pointers alone,
+// such as type P *P.
+func pointsNowhere(t types.Type) bool {
+	var seen typeutil.Map
+	for {
+		ptr, ok := t.Underlying().(*types.Pointer)
+		if !ok {
+			return false
+		}
+		if seen.Set(t, true) != nil {
+			return true
+		}
+		t = ptr.Elem()
+	}
+}
+
+// leadsTo reports whether writing t out reaches an instance of target. A
+// type with a declaration is not written out, but its type arguments are.
+func leadsTo(t types.Type, target *types.Named, seen *typeutil.Map) bool {
+	if alias, ok := t.(*types.Alias); ok {
+		for arg := range alias.TypeArgs().Types() {
+			if leadsTo(arg, target, seen) {
+				return true
+			}
+		}
+		t = types.Unalias(t)
+	}
+	if seen.Set(t, true) != nil {
+		return false
+	}
+	switch t := t.(type) {
+	case *types.Named:
+		if t.Origin() == target {
+			return true
+		}
+		if ptr, ok := t.Underlying().(*types.Pointer); ok && leadsTo(ptr.Elem(), target, seen) {
+			return true
+		}
+		for arg := range t.TypeArgs().Types() {
+			if leadsTo(arg, target, seen) {
+				return true
+			}
+		}
+	case *types.Pointer:
+		return leadsTo(t.Elem(), target, seen)
+	case *types.Slice:
+		return leadsTo(t.Elem(), target, seen)
+	case *types.Array:
+		return leadsTo(t.Elem(), target, seen)
+	case *types.Map:
+		return leadsTo(t.Key(), target, seen) || leadsTo(t.Elem(), target, seen)
+	case *types.Struct:
+		for f := range t.Fields() {
+			if leadsTo(f.Type(), target, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // A generic alias has no concrete schema of its own. Validate its right-hand
@@ -748,9 +772,7 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 	}
 	switch rhs := types.Unalias(t).(type) {
 	case *types.Pointer, *types.Slice, *types.Array, *types.Map:
-		if tree, whole := m.whole(func() Type { return m.Tree(rhs) }); whole {
-			ref.Zod = tree
-		}
+		ref.Zod = m.Tree(rhs)
 	case *types.Named:
 		// An instance with a schema of its own.
 		if instance, ok := m.Tree(rhs).(Ref); ok && instance.Zod != nil {

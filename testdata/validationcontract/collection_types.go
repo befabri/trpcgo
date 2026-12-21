@@ -431,6 +431,39 @@ type ContainerLink *struct {
 	Links ContainerLinks `json:"links" validate:"dive"`
 }
 
+type ContainerLinkAlias = []struct {
+	Name string                `json:"name" validate:"required"`
+	Next ContainerAliasPointer `json:"next"`
+}
+
+type ContainerAliasPointer *struct {
+	Links ContainerLinkAlias `json:"links" validate:"dive"`
+}
+
+// The pointers below lead back to themselves through no other declared type.
+type ContainerItem = struct {
+	Name string           `json:"name" validate:"required"`
+	Next ContainerItemRef `json:"next"`
+}
+
+type ContainerItemRef *struct {
+	Item ContainerItem `json:"item"`
+}
+
+type ContainerPointerMap *map[string]struct {
+	Name string              `json:"name" validate:"required"`
+	Kids ContainerPointerMap `json:"kids" validate:"omitempty,dive"`
+}
+
+type ContainerPointerRows *[]struct {
+	Name string               `json:"name" validate:"required"`
+	Kids ContainerPointerRows `json:"kids" validate:"omitempty,max=2,dive"`
+}
+
 type ContainerLinksInput struct {
-	Item ContainerLink `json:"item"`
+	Item  ContainerLink         `json:"item,omitempty"`
+	Alias ContainerAliasPointer `json:"alias,omitempty"`
+	Ref   ContainerItemRef      `json:"ref,omitempty"`
+	Map   ContainerPointerMap   `json:"map,omitempty" validate:"omitempty,dive"`
+	Rows  ContainerPointerRows  `json:"rows,omitempty" validate:"omitempty,dive"`
 }

@@ -152,14 +152,12 @@ func (r *Router) convertProcedures(validation *typemap.ValidationProgram) ([]cod
 // described within the definition currently being resolved.
 type reflectDefs struct {
 	byKey      map[string]*typemap.TypeDef
-	converting map[reflect.Type]bool
 	describing map[reflect.Type]bool
-	cuts       []reflect.Type             // Defined pointers in progress, left untyped where they recur.
 	validation *typemap.ValidationProgram // compiled Zod configuration, or nil
 }
 
 func newReflectDefs(validation *typemap.ValidationProgram) *reflectDefs {
-	return &reflectDefs{byKey: make(map[string]*typemap.TypeDef), converting: make(map[reflect.Type]bool), describing: make(map[reflect.Type]bool), validation: validation}
+	return &reflectDefs{byKey: make(map[string]*typemap.TypeDef), describing: make(map[reflect.Type]bool), validation: validation}
 }
 
 // definitionScope gives a definition's fields a fresh record of the types in
@@ -167,9 +165,9 @@ func newReflectDefs(validation *typemap.ValidationProgram) *reflectDefs {
 // Definitions are resolved once and cached, so their metadata must not
 // depend on which reference happened to reach them first.
 func (d *reflectDefs) definitionScope() (restore func()) {
-	converting, describing, cuts := d.converting, d.describing, len(d.cuts)
-	d.converting, d.describing = make(map[reflect.Type]bool), make(map[reflect.Type]bool)
-	return func() { d.converting, d.describing, d.cuts = converting, describing, d.cuts[:cuts] }
+	describing := d.describing
+	d.describing = make(map[reflect.Type]bool)
+	return func() { d.describing = describing }
 }
 
 func reflectProcedureOutput(typ ProcedureType, output reflect.Type, defs *reflectDefs) typemap.Type {
@@ -229,18 +227,16 @@ func (d *reflectDefs) tree(t reflect.Type) typemap.Type {
 }
 
 func (d *reflectDefs) shape(t reflect.Type) typemap.Type {
+	if reflectPointsNowhere(t) {
+		return typemap.Prim{Name: "unknown"}
+	}
 	for t.Kind() == reflect.Pointer {
-		if t.Name() != "" {
-			if d.converting[t] {
-				d.cuts = append(d.cuts, t)
-				return typemap.Prim{Name: "unknown"}
+		if t.Name() != "" && reflectLeadsTo(t.Elem(), t, make(map[reflect.Type]bool)) {
+			key := t.PkgPath() + "." + t.Name()
+			if d.byKey[key] == nil {
+				resolveAliasDefTS(t, key, d)
 			}
-			pointer := t
-			d.converting[pointer] = true
-			defer func() {
-				delete(d.converting, pointer)
-				d.cuts = slices.DeleteFunc(d.cuts, func(cut reflect.Type) bool { return cut == pointer })
-			}()
+			return typemap.Ref{ID: key}
 		}
 		t = t.Elem()
 	}
@@ -276,7 +272,48 @@ func (d *reflectDefs) shape(t reflect.Type) typemap.Type {
 	return typemap.Ref{ID: key}
 }
 
+// reflectPointsNowhere reports whether t leads to pointers alone, such as
+// type P *P.
+func reflectPointsNowhere(t reflect.Type) bool {
+	seen := make(map[reflect.Type]bool)
+	for ; t.Kind() == reflect.Pointer; t = t.Elem() {
+		if seen[t] {
+			return true
+		}
+		seen[t] = true
+	}
+	return false
+}
+
+// reflectLeadsTo reports whether writing t out reaches target. It is the
+// leadsTo of the static generator: a type with a declaration ends the search.
+func reflectLeadsTo(t, target reflect.Type, seen map[reflect.Type]bool) bool {
+	if t == target {
+		return true
+	}
+	if seen[t] || t.Name() != "" && t.Kind() != reflect.Pointer {
+		return false
+	}
+	seen[t] = true
+	switch t.Kind() {
+	case reflect.Map:
+		return reflectLeadsTo(t.Key(), target, seen) || reflectLeadsTo(t.Elem(), target, seen)
+	case reflect.Pointer, reflect.Slice, reflect.Array:
+		return reflectLeadsTo(t.Elem(), target, seen)
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if reflectLeadsTo(t.Field(i).Type, target, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (d *reflectDefs) container(t reflect.Type) typemap.Type {
+	if t.Kind() == reflect.Pointer {
+		return d.shape(t.Elem())
+	}
 	if t.Kind() == reflect.Map {
 		return typemap.Record{Key: d.tree(t.Key()), Value: d.tree(t.Elem())}
 	}
@@ -503,11 +540,14 @@ func reflectTypeID(pkgPath, name, mainPath string) string {
 
 func (d *reflectDefs) goInfo(t reflect.Type, tree typemap.Type) typemap.GoInfo {
 	info := typemap.GoInfo{Equality: typemap.DescribeReflectEquality(t), GoKind: reflectGoKind(t), ValidatorKind: typemap.ReflectValidatorKind(t), IsPointer: t.Kind() == reflect.Pointer}
+	if reflectPointsNowhere(t) {
+		return info
+	}
+	closed := false
 	for t.Kind() == reflect.Pointer {
-		if t.Name() != "" {
-			if d.describing[t] || d.converting[t] {
-				return info
-			}
+		if t.Name() != "" && d.describing[t] {
+			closed = true
+		} else if t.Name() != "" {
 			d.describing[t] = true
 			defer delete(d.describing, t)
 		}
@@ -518,10 +558,9 @@ func (d *reflectDefs) goInfo(t reflect.Type, tree typemap.Type) typemap.GoInfo {
 		n := int64(t.Len())
 		info.ArrayLen = &n
 	}
-	if _, named := tree.(typemap.Ref); named && !d.describing[t] {
+	if _, named := tree.(typemap.Ref); named && !closed && !d.describing[t] {
 		d.describing[t] = true
 		defer delete(d.describing, t)
-		cuts := len(d.cuts)
 		switch t.Kind() {
 		case reflect.Map:
 			info.Key = d.tree(t.Key())
@@ -530,10 +569,6 @@ func (d *reflectDefs) goInfo(t reflect.Type, tree typemap.Type) typemap.GoInfo {
 			if info.GoKind != "[]byte" {
 				info.Element = d.tree(t.Elem())
 			}
-		}
-		if len(d.cuts) != cuts {
-			// The declaration has the elements in full.
-			info.Key, info.Element, d.cuts = nil, nil, d.cuts[:cuts]
 		}
 	}
 	return info

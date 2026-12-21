@@ -131,7 +131,10 @@ func JSONStringOption(tag, kind string) bool {
 // validation. Stop at a recursive reference within the same declaration.
 func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 	info := GoInfo{Equality: DescribeTypesEquality(t), GoKind: goKind(t), ValidatorKind: typesValidatorKind(t), IsPointer: isPointer(t)}
-	declared, defined := t, false
+	if pointsNowhere(t) {
+		return info
+	}
+	declared, defined, closed := t, false, false
 	t = types.Unalias(t)
 	for {
 		ptr, ok := t.Underlying().(*types.Pointer)
@@ -139,11 +142,12 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 			break
 		}
 		if _, named := t.(*types.Named); named {
-			if m.stopsAt(t, m.describing, m.converting) {
-				return info
+			if m.stopsAt(t) {
+				closed = true
+			} else {
+				m.describing.Set(t, true)
+				defer m.describing.Delete(t)
 			}
-			m.describing.Set(t, true)
-			defer m.describing.Delete(t)
 			defined = true
 		}
 		declared = ptr.Elem()
@@ -157,25 +161,23 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 	if n, ok := t.(*types.Named); ok {
 		id := TypeID(n.Obj())
 		info.EnumValues = slices.Clone(m.metas[id].ConstValues)
-		if m.stopsAt(t, m.describing) {
+		if m.stopsAt(t) {
 			return info
 		}
 		m.describing.Set(t, true)
 		defer m.describing.Delete(t)
 	}
-	if ref, ok := tree.(Ref); ok {
+	if ref, ok := tree.(Ref); ok && !closed {
 		if _, ok := expansion(ref); ok {
 			return info // Info reads the children from ref.Zod.
 		}
 		switch u := t.Underlying().(type) {
 		case *types.Array, *types.Slice:
 			if info.GoKind != "[]byte" {
-				info.Element, _ = m.whole(func() Type { return m.element(t) })
+				info.Element = m.element(t)
 			}
 		case *types.Map:
-			if element, whole := m.whole(func() Type { return m.element(t) }); whole {
-				info.Key, info.Element = m.Tree(u.Key()), element
-			}
+			info.Key, info.Element = m.Tree(u.Key()), m.element(t)
 		case *types.Struct:
 			// An alias of an anonymous struct cannot refer to itself: its
 			// cycles pass through a defined pointer. The reference behind

@@ -621,9 +621,9 @@ type Chain = S[L[Link]]`)
 		"Nodes": "Nodes(string Edges(Row(Nodes)))",
 		"Edges": "Edges(Row(Nodes(string Edges)))",
 		"Row":   "Row(Nodes(string Edges(Row(Nodes))))",
-		"Link":  "struct(unknown [](Row(Nodes(string Edges(Row(Nodes))))))",
+		"Link":  "Link",
 		"Table": "Table(S(Row(Nodes(string Edges(Row(Nodes))))))",
-		"Chain": "Chain(L(struct(unknown [](Row(Nodes(string Edges(Row(Nodes))))))))",
+		"Chain": "Chain(L(Link))",
 	}
 	names := slices.Sorted(maps.Keys(expansions))
 	metas := aliasMetas(pkg)
@@ -829,8 +829,8 @@ func TestDefinedPointerNamesTheAliasItPointsTo(t *testing.T) {
 		}
 		return top, size
 	}
-	if got, _ := written(1); got != "struct(A0(A1 number) A0(A1 number))" {
-		t.Fatalf("A1 expands to %s, want its fields to name A1", got)
+	if got, _ := written(1); got != "struct(A0(P number) A0(P number))" {
+		t.Fatalf("A1 expands to %s, want its fields to name P", got)
 	}
 	// Each level holds the one below twice.
 	const shallow, deep, limit = 3, 7, 3
@@ -844,29 +844,58 @@ func TestDefinedPointerNamesTheAliasItPointsTo(t *testing.T) {
 	}
 }
 
-// A named pointer has no definition that a recursive occurrence could name,
-// so that occurrence is left untyped rather than expanded forever.
-func TestRecursiveNamedPointerIsUntyped(t *testing.T) {
-	pkg := graphTypes(t, "type Link *struct { Next Link `json:\"next\"` }; type Input struct { Link Link `json:\"link\"` }")
-	mapper := NewMapper(nil)
-	mapper.Tree(pkg.Scope().Lookup("Input").Type())
-	defs := mapper.Defs()
-	if len(defs) != 1 || len(defs[0].Fields) != 1 || Print(defs[0].Fields[0].Tree) != "{ next?: unknown }" {
-		t.Fatalf("recursive named pointer = %#v", defs)
+// A defined pointer that leads back to itself is declared, as a recursive
+// slice is. Any other is written out where it stands.
+func TestRecursivePointersAreDeclared(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		want         []string
+	}{
+		{"struct", "type Link *struct { Next Link `json:\"next\"` }; type Input struct { Link Link `json:\"link\"` }",
+			[]string{"Input { link?: Link }", "Link { next?: Link }"}},
+		{"beside its user", "type P *struct { Next P; Meta Meta }; type Meta struct { Owner P }; type Input struct { P P }",
+			[]string{"Input { P?: P }", "Meta { Owner?: P }", "P { Next?: P; Meta: Meta }"}},
+		{"map", "type Node *map[string]struct { Kids Node }; type Input struct { Node Node }",
+			[]string{"Input { Node?: Node }", "Node Record<string, { Kids?: Node }>"}},
+		{"through an alias", "type Item = struct { Next Ref }; type Ref *struct { Item Item }; type Input struct { Ref Ref }",
+			[]string{"Input { Ref?: Ref }", "Ref { Item: { Next?: Ref } }"}},
+		{"through a type argument", "type Box[T any] struct { V T }; type U *struct { Box Box[U] }; type Input struct { U U }",
+			[]string{"Box { V: T }", "Input { U?: U }", "U { Box: Box<U> }"}},
+		{"mutual", "type Q *struct { R R }; type R *struct { Q Q }; type Input struct { Q Q }",
+			[]string{"Input { Q?: Q }", "Q { R?: R }", "R { Q?: Q }"}},
+		{"through a declared type", "type List []struct { Next Ptr }; type Ptr *struct { List List }; type Input struct { P Ptr }",
+			[]string{"Input { P?: { List: List } }", "List { Next?: { List: List } }[]"}},
+		{"nowhere", "type P *P; type Input struct { P P }", []string{"Input { P?: unknown }"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mapper := NewMapper(nil)
+			mapper.Tree(graphTypes(t, tc.source).Scope().Lookup("Input").Type())
+			var got []string
+			for _, d := range mapper.Defs() {
+				body := Type(Object{Fields: d.Fields})
+				if d.Kind == TypeDefAlias {
+					body = d.Alias
+				}
+				got = append(got, d.Name+" "+Print(body))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("declarations = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
-func TestRecursiveGenericPointerIsUntyped(t *testing.T) {
+func TestRecursiveGenericPointerIsDeclared(t *testing.T) {
 	pkg := graphTypes(t, "type Link[T any] *struct { Value T; Next Link[T] }; type Input struct { Link Link[int8] }")
 	mapper := NewMapper(nil)
 	mapper.Tree(pkg.Scope().Lookup("Input").Type())
 	defs := mapper.Defs()
-	if len(defs) != 1 || len(defs[0].Fields) != 1 || Print(defs[0].Fields[0].Tree) != "{ Value: number; Next?: unknown }" {
+	if len(defs) != 2 || Print(defs[0].Fields[0].Tree) != "Link<number>" || Print(defs[1].Alias) != "{ Value: T; Next?: Link<T> }" || len(defs[1].Specializations) != 1 {
 		t.Fatalf("recursive generic pointer = %#v", defs)
 	}
-	link := defs[0].Fields[0].Go()
-	if !link.IsPointer || link.Inline == nil || link.Inline.Fields[0].Go().GoKind != "int8" || link.Inline.Fields[1].Go().Inline != nil {
-		t.Fatalf("pointer lost concrete metadata or expanded its recursive reference: %+v", link)
+	fields := Info(defs[1].Specializations[0].Alias).Inline.Fields
+	if !defs[0].Fields[0].Go().IsPointer || fields[0].Go().GoKind != "int8" || fields[1].Go().Inline != nil {
+		t.Fatalf("pointer lost concrete metadata or expanded its recursive reference: %+v", fields)
 	}
 }
 

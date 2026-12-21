@@ -330,9 +330,6 @@ func zodArrayDeclaredShape(field typemap.Field, scope typemap.ValidationScope, c
 	return shape, nullable
 }
 
-// applyZodArrayRules applies field's rules to base. On a fixed array, required
-// and omitempty test reflect.Value.IsZero: the array is zero only when every
-// element is, and a non-nil empty collection or pointer inside it is nonzero.
 // zodArrayOmission returns the tag that lets the zero value of a fixed array
 // skip the rules after it, dive included, or "". The schema of such a field is
 // a union with a branch no rule applies to.
@@ -349,6 +346,9 @@ func zodArrayOmission(field typemap.Field) string {
 	return ""
 }
 
+// applyZodArrayRules applies field's rules to base. On a fixed array, required
+// and omitempty test reflect.Value.IsZero: the array is zero only when every
+// element is, and a non-nil empty collection or pointer inside it is nonzero.
 func applyZodArrayRules(base string, field typemap.Field, style typemap.ZodStyle, checks *zodSchemaChecks, zeroSchema string) string {
 	if field.Go().ArrayLen == nil {
 		return typemap.ApplyZodRules(base, field, style)

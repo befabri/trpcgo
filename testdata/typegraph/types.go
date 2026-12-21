@@ -325,8 +325,8 @@ type AnonymousList[T any] []struct {
 	Next  AnonymousList[T] `json:"next"`
 }
 
-// AnonymousLink has no definition to reference, so its recursive occurrence
-// is untyped.
+// AnonymousLink is a defined pointer. Those are written out where they are
+// used, except one that leads back to itself.
 type AnonymousLink *struct {
 	Next AnonymousLink `json:"next,omitempty"`
 }
