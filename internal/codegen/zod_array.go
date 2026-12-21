@@ -227,8 +227,9 @@ func zodArrayNilPredicate(field typemap.Field) string {
 	return typemap.ZodMissingValuePredicate(field)
 }
 
-// goArrayNilEligible reports whether the Go zero of field is nil, which both
-// the public types and the schema variants of array elements admit.
+// goArrayNilEligible reports whether the Go zero of the type info describes is
+// nil. The public types and the schema variants of array elements admit null
+// for it, and a JSON null resets a value that has one.
 func goArrayNilEligible(info typemap.GoInfo) bool {
 	return info.IsPointer || info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte" || info.GoKind == "unknown" || info.GoKind == "json.RawMessage"
 }

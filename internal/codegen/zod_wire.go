@@ -277,7 +277,7 @@ func zodMergePredicate(field typemap.Field, value, previous string, depth int) s
 	}
 	// JSON null, quoted null included, resets pointers, maps, slices and
 	// interfaces but leaves an existing scalar or struct unchanged.
-	reset := info.IsPointer || info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte" || info.GoKind == "unknown" || info.GoKind == "json.RawMessage" || scalarName(t) == "unknown"
+	reset := goArrayNilEligible(info) || scalarName(t) == "unknown"
 	null := value + " === null"
 	if field.JSONString && typemap.ZodQuotedNull(info.GoKind) {
 		null = "(" + null + " || " + value + " === \"null\")"

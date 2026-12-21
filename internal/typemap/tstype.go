@@ -348,7 +348,7 @@ func Public(t Type) Type {
 		n.Zod = nil
 		return n
 	case Opaque:
-		// The arguments are already in public form.
+		// The arguments stay as tagArgument wrote them.
 		n.Actual = Public(n.Actual)
 		return n
 	}

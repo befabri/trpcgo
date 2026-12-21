@@ -310,6 +310,26 @@ type RecursiveMenu []*struct {
 	Children RecursiveMenu `json:"children" validate:"max=2,dive,required"`
 }
 
+// RecursiveMenuMaps and RecursiveMenuRows hold the struct that leads back to
+// them behind a collection without a name.
+type RecursiveMenuMaps []map[string]*struct {
+	Label    string            `json:"label" validate:"required"`
+	Children RecursiveMenuMaps `json:"children" validate:"max=2,dive,dive,required"`
+}
+
+type RecursiveMenuMapsInput struct {
+	Values RecursiveMenuMaps `json:"values" validate:"dive,dive"`
+}
+
+type RecursiveMenuRows [][]*struct {
+	Label    string            `json:"label" validate:"required"`
+	Children RecursiveMenuRows `json:"children" validate:"max=2,dive,dive,required"`
+}
+
+type RecursiveMenuRowsInput struct {
+	Values RecursiveMenuRows `json:"values" validate:"dive,dive"`
+}
+
 type RecursiveMenuInput struct {
 	Values RecursiveMenu `json:"values" validate:"dive"`
 }

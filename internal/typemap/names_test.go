@@ -291,7 +291,7 @@ func TestTypeScriptTypeReferences(t *testing.T) {
 
 // Only the references change. The type is otherwise returned as written,
 // whatever TypeScript it is, since a tstype tag may hold any.
-func TestRenameTypeScriptTypeReferences(t *testing.T) {
+func TestTagReferencesAreRenamed(t *testing.T) {
 	rename := func(name string) string {
 		switch name {
 		case "Item", "T", "K", "V":
@@ -348,7 +348,7 @@ func TestRenameTypeScriptTypeReferences(t *testing.T) {
 		`{ a?: T extends infer K extends string ? K : K; b: K }`:  `{ a?: $T extends infer K extends string ? K : $K; b: $K }`,
 		`T extends <V extends infer K>() => V ? K : K`:            `$T extends <V extends infer K>() => V ? K : $K`,
 	} {
-		if got := RenameTypeScriptTypeReferences(source, rename); got != want {
+		if got := (Printer{Override: rename}).Print(Opaque{Source: source}); got != want {
 			t.Errorf("%s: renamed to %s, want %s", source, got, want)
 		}
 	}
@@ -357,7 +357,7 @@ func TestRenameTypeScriptTypeReferences(t *testing.T) {
 // TypeScript decides what each name of a type refers to: the type as written
 // stands in an alias whose type parameters are the outer names, and must be
 // the type the renaming gives.
-func TestRenameTypeScriptTypeReferencesAgreesWithTypeScript(t *testing.T) {
+func TestTagReferencesAgreeWithTypeScript(t *testing.T) {
 	outer := map[string]string{"K": "'k'", "V": "{ v: 1 }", "T": "string[]", "Item": "$Item"}
 	rename := func(name string) string {
 		if to, ok := outer[name]; ok {
@@ -476,7 +476,7 @@ type $Item = { name: string; tags: string[] };
 		parameters, arguments := strings.Join(names, ", "), strings.Join(types, ", ")
 		n := strconv.Itoa(i)
 		fmt.Fprintf(&script, "type Written%s<%s> = %s;\n", n, parameters, source)
-		fmt.Fprintf(&script, "type Renamed%s = %s;\n", n, RenameTypeScriptTypeReferences(source, rename))
+		fmt.Fprintf(&script, "type Renamed%s = %s;\n", n, Printer{Override: rename}.Print(Opaque{Source: source}))
 		fmt.Fprintf(&script, "export const agrees%s: Equal<Written%s<%s>, Renamed%s> = true;\n", n, n, arguments, n)
 	}
 	tstest.Compile(t, map[string]string{"renamed.ts": script.String()}, nil)

@@ -202,22 +202,17 @@ func TypeScriptTypeReferences(s string) map[string]bool {
 	return scanner.identifiers
 }
 
-// RenameTypeScriptTypeReferences returns the TypeScript type s with each
+// rename returns the TypeScript type scope was read from with each
 // name that refers to a type declared outside s replaced by what rename
 // returns for it. Local names are kept as written unless they would capture
 // a type introduced by a replacement.
 //
-// A name s declares for a part of itself is not such a reference: the key of
+// A name the type declares for a part of itself is not such a reference: the key of
 // a mapped type, what infer introduces, and the type parameters of a
 // signature. Nor is the name of a member, of a method or of a parameter, a
 // name beside a dot, or the value typeof reads. A name in doubt is left as
 // written, since a module that does not declare it fails to compile, while a
 // name renamed by mistake compiles into another type.
-func RenameTypeScriptTypeReferences(s string, rename func(name string) string) string {
-	scope := readTypeScope(s, typeTokens(s))
-	return scope.rename(rename)
-}
-
 func (scope *typeScope) rename(rename func(string) string) string {
 	s, tokens := scope.source, scope.tokens
 	replaced := make(map[int]string)

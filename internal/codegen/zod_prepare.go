@@ -542,11 +542,12 @@ func hoistZodCustomPredicates(order []string, defs map[string]typemap.TypeDef, s
 		if value == nil {
 			return
 		}
-		if typemap.Info(value).Inline != nil {
-			definition(typemap.Info(value).Inline)
+		info := typemap.Info(value)
+		if info.Inline != nil {
+			definition(info.Inline)
 		}
-		element(typemap.Info(value).Element)
-		element(typemap.Info(value).Key)
+		element(info.Element)
+		element(info.Key)
 	}
 	field = func(value *typemap.Field) {
 		if value.ZodOmit {
@@ -554,11 +555,7 @@ func hoistZodCustomPredicates(order []string, defs map[string]typemap.TypeDef, s
 		}
 		rules(value.Validate)
 		rules(value.ElementValidate)
-		if value.Go().Inline != nil {
-			definition(value.Go().Inline)
-		}
-		element(value.Go().Element)
-		element(value.Go().Key)
+		element(value.Tree)
 	}
 	definition = func(value *typemap.TypeDef) {
 		omitted := make(map[string]bool)
