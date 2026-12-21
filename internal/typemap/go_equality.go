@@ -39,9 +39,11 @@ type equalityAdapter[T comparable] struct {
 }
 
 func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityType {
+	const nested = "nested Go pointer identity cannot be represented from JSON"
 	active := make(map[T]bool)
-	var describe func(T) *GoEqualityType
-	describe = func(t T) *GoEqualityType {
+	var describe func(T, int) *GoEqualityType
+	// pointers counts the pointers followed to reach t.
+	describe = func(t T, pointers int) *GoEqualityType {
 		d := &GoEqualityType{}
 		if element, pointer := a.deref(t); pointer {
 			d.Pointer, t = true, element
@@ -49,6 +51,15 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 				d.Error = "Go pointer identity after validator's single dereference cannot be represented from JSON"
 				return d
 			}
+			// The root and a field selected from it can be pointers. What
+			// a pointer behind both holds cannot be compared, and
+			// following it would visit every path between structs that
+			// refer to each other.
+			if pointers == 2 {
+				d.Kind, d.Error = a.kind(t), nested
+				return d
+			}
+			pointers++
 		}
 		d.Kind = a.kind(t)
 		if active[t] {
@@ -64,9 +75,9 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 		case "string", "bool", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32", "float64":
 		case "array":
 			d.Length = a.length(t)
-			d.Element = describe(a.element(t))
+			d.Element = describe(a.element(t), pointers)
 			if d.Element.Pointer {
-				d.Error = "nested Go pointer identity cannot be represented from JSON"
+				d.Error = nested
 			} else if d.Element.Error != "" {
 				d.Error = d.Element.Error
 			}
@@ -82,7 +93,7 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 					selectedOwner, _, _ = a.fields.Struct(a.fields.Fields(selectedOwner)[parent].Type)
 				}
 				selection[field.Name+"\x00"+name] = selectable && len(path) > 0 && selectedOwner == owner && path[len(path)-1] == index
-				child := describe(field.Type)
+				child := describe(field.Type, pointers)
 				quoted := JSONStringOption(field.Tag, child.Kind)
 				if quoted && child.Kind == "json.Number" {
 					// A quoted Number keeps the text Go compares; a wire number
@@ -102,7 +113,7 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 				selectable := selection[field.GoName+"\x00"+field.Name]
 				d.Fields = append(d.Fields, GoEqualityField{GoName: field.GoName, JSONName: field.Name, JSONString: field.JSONString, Selectable: selectable, Type: field.Go().Equality})
 				if field.Go().Equality.Pointer {
-					d.Error = "nested Go pointer identity cannot be represented from JSON"
+					d.Error = nested
 				} else if field.Go().Equality.Error != "" {
 					d.Error = field.Go().Equality.Error
 				}
@@ -111,7 +122,7 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 			for _, field := range a.fields.Fields(t) {
 				jsonName, _, _ := strings.Cut(reflect.StructTag(field.Tag).Get("json"), ",")
 				if _, pointer := a.deref(field.Type); pointer && field.Exported && jsonName != "-" {
-					d.Error = "nested Go pointer identity cannot be represented from JSON"
+					d.Error = nested
 				}
 				if field.Exported && jsonName != "-" && (ParseZodOmitTag(field.Tag) || reflect.StructTag(field.Tag).Get("tstype") == "-") {
 					d.Error = "schema omission hides a Go equality field"
@@ -124,7 +135,7 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 		}
 		return d
 	}
-	return describe(root)
+	return describe(root, 0)
 }
 
 func cloneGoEquality(t *GoEqualityType) *GoEqualityType {

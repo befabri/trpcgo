@@ -1,6 +1,7 @@
 package typemap
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -71,5 +72,34 @@ func TestResolveFieldClonesEqualityMetadata(t *testing.T) {
 	cloned.Go().Equality.Fields[0].Type.Element.Kind = "string"
 	if original.Go().Equality.Fields[0].Type.Element.Kind != "int" {
 		t.Fatal("resolved metadata mutated mapper metadata")
+	}
+}
+
+// Structs that all point at each other have a path for every order of them.
+// The description must not hold them all.
+func TestGoEqualityStopsBehindPointers(t *testing.T) {
+	const structs = 6
+	var source strings.Builder
+	for i := range structs {
+		fmt.Fprintf(&source, "type N%d struct {\n", i)
+		for j := range structs {
+			fmt.Fprintf(&source, "F%d *N%d\n", j, j)
+		}
+		source.WriteString("}\n")
+	}
+	var count func(*GoEqualityType) int
+	count = func(d *GoEqualityType) int {
+		if d == nil {
+			return 0
+		}
+		n := 1 + count(d.Element)
+		for _, field := range d.Fields {
+			n += count(field.Type)
+		}
+		return n
+	}
+	root := graphTypes(t, source.String()).Scope().Lookup("N0").Type()
+	if got, limit := count(DescribeTypesEquality(root)), 1+structs+structs*structs+structs*structs*structs; got > limit {
+		t.Errorf("%d structs take %d descriptions, want at most %d", structs, got, limit)
 	}
 }
