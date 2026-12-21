@@ -625,7 +625,7 @@ func TestRuntimeGenerationNamesMainPackageTypesAsTheCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, content := range map[string]string{
-		"go.mod": "module example.com/modf\n\ngo 1.26.11\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(repo) + "\n",
+		"go.mod": "module example.com/modf\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(repo) + "\n",
 		"go.sum": string(sums),
 		"main.go": `package main
 

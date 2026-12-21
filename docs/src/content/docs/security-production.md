@@ -115,7 +115,7 @@ Subscriptions set their own write deadline, one ping interval after `WithSSEMaxD
 
 Set `HTTP2.WriteByteTimeout` when the server speaks HTTP/2, which Go enables with TLS. An HTTP/2 connection carries many streams, and a client that reads nothing from it blocks the write that would end each one, so only this timeout frees them and their connection slots. Without it, the handler reports the problem once through `WithOnError`, or the standard logger.
 
-Build with the latest patch release of your Go version. `net/http` security fixes ship in patch releases, and trpcgo requires at least Go 1.26.11 for that reason.
+Build with the latest patch release of your Go version. `net/http` security fixes ship in patch releases, and trpcgo requires at least Go 1.26.12 for that reason.
 
 ## Keep Dev Mode Off
 

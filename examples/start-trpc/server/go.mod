@@ -1,6 +1,6 @@
 module github.com/trpcgo/example-start-trpc
 
-go 1.26.11
+go 1.26.12
 
 replace github.com/befabri/trpcgo => ../../..
 

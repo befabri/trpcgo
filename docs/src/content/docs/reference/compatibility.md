@@ -5,7 +5,7 @@ description: Supported Go, tRPC client, HTTP, Zod, and CORS expectations.
 
 ## Go
 
-trpcgo requires Go 1.26.11 or newer. Go 1.27 is supported with and without `GOEXPERIMENT=nojsonv2`.
+trpcgo requires Go 1.26.12 or newer. Go 1.27 is supported with and without `GOEXPERIMENT=nojsonv2`.
 
 The module's `go.mod` sets this minimum. Earlier Go 1.26 releases have `net/http` vulnerabilities that a client can reach, including HTTP/2 crashes and memory exhaustion. Build production servers with the latest patch release of your Go version.
 

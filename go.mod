@@ -1,6 +1,6 @@
 module github.com/befabri/trpcgo
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/fsnotify/fsnotify v1.10.1

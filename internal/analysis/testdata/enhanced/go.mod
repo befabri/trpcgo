@@ -1,6 +1,6 @@
 module example.com/enhanced
 
-go 1.26.11
+go 1.26.12
 
 require github.com/befabri/trpcgo v0.0.0
 
