@@ -88,7 +88,7 @@ func TestReflectedJSONFieldDominance(t *testing.T) {
 			if err := json.Unmarshal(data, &encoded); err != nil {
 				t.Fatal(err)
 			}
-			fields, extends, _, _ := collectFieldsTS(typ, newReflectDefs(nil))
+			fields, extends, _, _ := typemap.CollectJSONFields(typ, reflectFieldAdapter(newReflectDefs(nil)), true)
 			if len(extends) != 0 || len(fields) != len(encoded) {
 				t.Fatalf("fields=%+v extends=%v; JSON=%s", fields, extends, data)
 			}
@@ -143,15 +143,15 @@ func TestReflectRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 			defs.tree(tc.typ)
 			key := tc.typ.PkgPath() + "." + tc.typ.Name()
 			def := defs.byKey[key]
-			if def == nil || def.underlying == nil {
+			if def == nil || def.Underlying == nil {
 				t.Fatalf("no definition for %s in %v", key, defs.byKey)
 			}
 			display := resolveDisplayNames(defs)
 			alias := strings.Replace(tc.alias, "%s", display[key], 1)
-			if got := typemap.Print(typemap.ResolveType(def.alias, display)); got != alias {
+			if got := typemap.Print(typemap.ResolveType(def.Alias, display)); got != alias {
 				t.Fatalf("alias = %q, want %q", got, alias)
 			}
-			if field := reflectInlineField(t, def.underlying.Go().Element, tc.field); field.Go().Element != nil || field.Go().Inline != nil {
+			if field := reflectInlineField(t, def.Underlying.Go().Element, tc.field); field.Go().Element != nil || field.Go().Inline != nil {
 				t.Fatalf("recursive field was expanded past its named reference: %#v", field)
 			}
 		})
@@ -321,7 +321,7 @@ func testValidatorKindGeneration(t *testing.T, rt reflect.Type, st types.Type, t
 			t.Fatal(err)
 		}
 		structTag := "json:\"value\" validate:" + strconv.Quote(tag)
-		fields, _, _, _ := collectFieldsTS(reflect.StructOf([]reflect.StructField{{Name: "Value", Type: rt, Tag: reflect.StructTag(structTag)}}), newReflectDefs(program))
+		fields, _, _, _ := typemap.CollectJSONFields(reflect.StructOf([]reflect.StructField{{Name: "Value", Type: rt, Tag: reflect.StructTag(structTag)}}), reflectFieldAdapter(newReflectDefs(program)), true)
 		reflected := []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: fields}}
 		m := typemap.NewMapper(nil)
 		m.SetValidation(program)

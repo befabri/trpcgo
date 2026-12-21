@@ -711,14 +711,8 @@ func (m *Mapper) resolveStructDef(id, name string, named *types.Named) {
 	m.seen[id] = true
 	defer m.definitionScope()()
 
-	var params []string
-	if tp := named.TypeParams(); tp != nil {
-		for tparam := range tp.TypeParams() {
-			params = append(params, typeScriptIdentifier(tparam.Obj().Name()))
-		}
-	}
-
 	st := named.Underlying().(*types.Struct)
+	params, bounds := declarationTypeParams(named.Obj(), st)
 	meta := m.metas[id]
 	def := TypeDef{
 		ID:         id,
@@ -728,9 +722,9 @@ func (m *Mapper) resolveStructDef(id, name string, named *types.Named) {
 		Kind:       TypeDefInterface,
 		Comment:    meta.Comment,
 		TypeParams: params,
+		Bounds:     bounds,
 	}
 	def.Refinements = m.collectSchemaFields(st, &def.Fields, &def.Bases, &def.ExtendsAt, meta.FieldComments)
-	def.Bounds = typeParamBounds(named.TypeParams(), st)
 	m.defs[id] = def
 }
 
@@ -908,13 +902,15 @@ func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty 
 		f.Tree = WithGo(Prim{Name: "string"}, f.Go())
 	}
 	ApplyValidation(&f, tag, m.validation)
-	applyTSTypeTag(&f, tstag, hasTSTag)
+	ApplyTSTypeTag(&f, tstag, hasTSTag)
 	f.Comment = fieldComment(tag, fieldComments, index)
 	f.ZodOmit = ParseZodOmitTag(tag)
 	return f
 }
 
-func applyTSTypeTag(f *Field, tstag TSTypeTag, ok bool) {
+// ApplyTSTypeTag applies a parsed tstype tag to f; ok reports whether the
+// field has one.
+func ApplyTSTypeTag(f *Field, tstag TSTypeTag, ok bool) {
 	if !ok {
 		return
 	}

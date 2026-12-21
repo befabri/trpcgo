@@ -138,67 +138,27 @@ func (r *Router) convertProcedures(validation *typemap.ValidationProgram) ([]cod
 		p.Output = typemap.ResolveType(p.Output, display)
 	}
 
-	// Convert reflect defs to typemap.TypeDef for the shared writer.
-	type defWithKey struct {
-		key string
-		def *reflectDef
+	typeDefs := make([]typemap.TypeDef, 0, len(defs.byKey))
+	for _, def := range defs.byKey {
+		typeDefs = append(typeDefs, typemap.ResolveTypeDef(*def, display))
 	}
-	sortedDefs := make([]defWithKey, 0, len(defs.byKey))
-	for key, d := range defs.byKey {
-		sortedDefs = append(sortedDefs, defWithKey{key, d})
-	}
-	slices.SortFunc(sortedDefs, func(a, b defWithKey) int {
-		return cmp.Compare(display[a.key], display[b.key])
-	})
-
-	typeDefs := make([]typemap.TypeDef, len(sortedDefs))
-	for i, dk := range sortedDefs {
-		d := dk.def
-		resolvedName := cmp.Or(display[dk.key], d.name)
-		typeDefs[i] = typemap.TypeDef{
-			ID:      dk.key,
-			PkgPath: d.pkgPath,
-			Name:    resolvedName,
-			Kind:    d.kind,
-			Alias:   d.alias, Bases: d.bases,
-			Underlying: d.underlying,
-
-			ExtendsAt:   d.extendsAt,
-			Refinements: d.refinements,
-			Fields:      d.fields,
-		}
-		typeDefs[i] = typemap.ResolveTypeDef(typeDefs[i], display)
-	}
+	slices.SortFunc(typeDefs, func(a, b typemap.TypeDef) int { return cmp.Compare(a.Name, b.Name) })
 
 	return entries, typeDefs
-}
-
-type reflectDef struct {
-	kind typemap.TypeDefKind
-
-	alias      typemap.Type
-	bases      []typemap.Extend
-	underlying *typemap.Field
-	name       string
-	pkgPath    string
-
-	extendsAt   []int
-	refinements []typemap.Refinement
-	fields      []typemap.Field
 }
 
 // reflectDefs holds the named definitions collected in one generation run,
 // keyed by package path and type name, and the types being converted or
 // described within the definition currently being resolved.
 type reflectDefs struct {
-	byKey      map[string]*reflectDef
+	byKey      map[string]*typemap.TypeDef
 	converting map[reflect.Type]bool
 	describing map[reflect.Type]bool
 	validation *typemap.ValidationProgram // compiled Zod configuration, or nil
 }
 
 func newReflectDefs(validation *typemap.ValidationProgram) *reflectDefs {
-	return &reflectDefs{byKey: make(map[string]*reflectDef), converting: make(map[reflect.Type]bool), describing: make(map[reflect.Type]bool), validation: validation}
+	return &reflectDefs{byKey: make(map[string]*typemap.TypeDef), converting: make(map[reflect.Type]bool), describing: make(map[reflect.Type]bool), validation: validation}
 }
 
 // definitionScope gives a definition's fields a fresh record of the types in
@@ -341,29 +301,22 @@ func reflectWellKnownTS(t reflect.Type) string {
 
 // resolveStructDefTS registers a struct type as a TypeScript interface definition.
 func resolveStructDefTS(t reflect.Type, name, key string, defs *reflectDefs) {
-	defs.byKey[key] = &reflectDef{
-		name:    name,
-		pkgPath: reflectPkgPath(t),
-	}
+	d := &typemap.TypeDef{ID: key, Name: name, PkgPath: reflectPkgPath(t)}
+	defs.byKey[key] = d
 	defer defs.definitionScope()()
-
-	fields, extends, extendsAt, refs := collectFieldsTS(t, defs)
-	defs.byKey[key].fields = fields
-	defs.byKey[key].bases = extends
-	defs.byKey[key].extendsAt = extendsAt
-	defs.byKey[key].refinements = refs
+	d.Fields, d.Bases, d.ExtendsAt, d.Refinements = typemap.CollectJSONFields(t, reflectFieldAdapter(defs), true)
 }
 
 // resolveAliasDefTS registers a named slice, array or map. The definition is
 // registered before its body is expanded, so recursive references stay named.
 func resolveAliasDefTS(t reflect.Type, key string, defs *reflectDefs) {
-	d := &reflectDef{name: reflectTypeName(t), pkgPath: reflectPkgPath(t), kind: typemap.TypeDefAlias}
+	d := &typemap.TypeDef{ID: key, Name: reflectTypeName(t), PkgPath: reflectPkgPath(t), Kind: typemap.TypeDefAlias}
 	defs.byKey[key] = d
 	defer defs.definitionScope()()
 	defs.describing[t] = true
 	body := defs.container(t)
-	d.alias = typemap.WithGo(body, defs.goInfo(t, body))
-	d.underlying = &typemap.Field{Tree: d.alias}
+	d.Alias = typemap.WithGo(body, defs.goInfo(t, body))
+	d.Underlying = &typemap.Field{Tree: d.Alias}
 }
 
 func reflectFieldAdapter(defs *reflectDefs) typemap.FieldAdapter[reflect.Type] {
@@ -403,10 +356,6 @@ func reflectFieldAdapter(defs *reflectDefs) typemap.FieldAdapter[reflect.Type] {
 	}
 }
 
-func collectFieldsTS(t reflect.Type, defs *reflectDefs) ([]typemap.Field, []typemap.Extend, []int, []typemap.Refinement) {
-	return typemap.CollectJSONFields(t, reflectFieldAdapter(defs), true)
-}
-
 func reflectMappedField(f reflect.StructField, defs *reflectDefs, jsonName string, omitempty bool, tstag typemap.TSTypeTag, hasTSTag bool) typemap.Field {
 	field := typemap.Field{Tree: defs.tree(f.Type)}
 	field.Name, field.GoName, field.Optional = jsonName, f.Name, omitempty || f.Type.Kind() == reflect.Pointer
@@ -419,16 +368,7 @@ func reflectMappedField(f reflect.StructField, defs *reflectDefs, jsonName strin
 	}
 	typemap.ApplyValidation(&field, string(f.Tag), defs.validation)
 
-	if hasTSTag {
-		if tstag.Type != "" {
-			field.Tree = typemap.Opaque{Source: tstag.Type, Actual: field.Tree}
-		}
-		field.Readonly = tstag.Readonly
-		if tstag.Required {
-			field.Required = true
-			field.Optional = false
-		}
-	}
+	typemap.ApplyTSTypeTag(&field, tstag, hasTSTag)
 
 	if doc, ok := typemap.ParseTSDocTag(string(f.Tag)); ok {
 		field.Comment = doc
@@ -444,7 +384,7 @@ func reflectMappedField(f reflect.StructField, defs *reflectDefs, jsonName strin
 // otherwise package path segments are prefixed until the names are distinct,
 // exactly as the static generator does.
 func resolveDisplayNames(defs *reflectDefs) map[string]string {
-	return typemap.UniqueTypeNames(slices.Sorted(maps.Keys(defs.byKey)), func(key string) string { return defs.byKey[key].name }, func(key string) string { return defs.byKey[key].pkgPath })
+	return typemap.UniqueTypeNames(slices.Sorted(maps.Keys(defs.byKey)), func(key string) string { return defs.byKey[key].Name }, func(key string) string { return defs.byKey[key].PkgPath })
 }
 
 // reflectGoKind returns a Go kind string for Zod type discrimination.

@@ -8,21 +8,21 @@ import (
 
 func TestApplyTSTypeTag(t *testing.T) {
 	base := Field{Tree: Prim{Name: "string"}, Optional: true}
-	applyTSTypeTag(&base, TSTypeTag{Type: "Record<string, unknown>", Readonly: true, Required: true}, true)
+	ApplyTSTypeTag(&base, TSTypeTag{Type: "Record<string, unknown>", Readonly: true, Required: true}, true)
 	if Print(base.Tree) != "Record<string, unknown>" || !base.Readonly || !base.Required || base.Optional {
-		t.Fatalf("applyTSTypeTag override = %#v", base)
+		t.Fatalf("ApplyTSTypeTag override = %#v", base)
 	}
 
 	unchanged := Field{Tree: Prim{Name: "number"}, Optional: true}
-	applyTSTypeTag(&unchanged, TSTypeTag{Type: "boolean", Readonly: true, Required: true}, false)
+	ApplyTSTypeTag(&unchanged, TSTypeTag{Type: "boolean", Readonly: true, Required: true}, false)
 	if Print(unchanged.Tree) != "number" || unchanged.Readonly || unchanged.Required || !unchanged.Optional {
-		t.Fatalf("applyTSTypeTag without tag changed field: %#v", unchanged)
+		t.Fatalf("ApplyTSTypeTag without tag changed field: %#v", unchanged)
 	}
 
 	readonlyOnly := Field{Tree: Prim{Name: "string"}, Optional: true}
-	applyTSTypeTag(&readonlyOnly, TSTypeTag{Readonly: true}, true)
+	ApplyTSTypeTag(&readonlyOnly, TSTypeTag{Readonly: true}, true)
 	if Print(readonlyOnly.Tree) != "string" || !readonlyOnly.Readonly || readonlyOnly.Required || !readonlyOnly.Optional {
-		t.Fatalf("applyTSTypeTag readonly-only = %#v", readonlyOnly)
+		t.Fatalf("ApplyTSTypeTag readonly-only = %#v", readonlyOnly)
 	}
 }
 
