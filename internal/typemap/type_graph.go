@@ -169,11 +169,12 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 		switch u := t.Underlying().(type) {
 		case *types.Array, *types.Slice:
 			if info.GoKind != "[]byte" {
-				info.Element = m.element(t)
+				info.Element, _ = m.whole(func() Type { return m.element(t) })
 			}
 		case *types.Map:
-			info.Key = m.Tree(u.Key())
-			info.Element = m.element(t)
+			if element, whole := m.whole(func() Type { return m.element(t) }); whole {
+				info.Key, info.Element = m.Tree(u.Key()), element
+			}
 		case *types.Struct:
 			// An alias of an anonymous struct cannot refer to itself: its
 			// cycles pass through a defined pointer. The reference behind

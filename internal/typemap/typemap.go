@@ -132,6 +132,9 @@ type Mapper struct {
 	trees, arguments map[types.Type][]mapped
 	tested           []types.Type
 	stops            int
+	// cuts lists the defined pointers that the mappings in progress left
+	// untyped where they recur.
+	cuts []types.Type
 }
 
 // mapped is a memoized tree. Mapping stops at a type in progress, so a tree
@@ -148,6 +151,7 @@ type mapped struct {
 	tree     Type
 	tested   []types.Type
 	progress []progress
+	cuts     []types.Type // The defined pointers around tree that it leaves untyped.
 }
 
 // progress tells which records of the current definition hold a type.
@@ -270,11 +274,11 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 // on the tests its fields made.
 func (m *Mapper) definitionScope() (restore func()) {
 	converting, describing := m.converting, m.describing
-	tested, stops := len(m.tested), m.stops
+	tested, stops, cuts := len(m.tested), m.stops, len(m.cuts)
 	m.converting, m.describing = new(typeutil.Map), new(typeutil.Map)
 	return func() {
 		m.converting, m.describing = converting, describing
-		m.tested, m.stops = m.tested[:tested], stops
+		m.tested, m.stops, m.cuts = m.tested[:tested], stops, m.cuts[:cuts]
 	}
 }
 
@@ -318,9 +322,10 @@ hits:
 			m.tested = append(m.tested, hit.tested...)
 			m.stops++
 		}
+		m.cuts = append(m.cuts, hit.cuts...)
 		return hit.tree
 	}
-	start, stops := len(m.tested), m.stops
+	start, stops, cuts := len(m.tested), m.stops, len(m.cuts)
 	tree := mapType()
 	if m.stops == stops {
 		m.tested = m.tested[:start]
@@ -331,12 +336,26 @@ hits:
 	m.tested = append(m.tested[:start], tested...)
 	// Every mark set during the mapping is cleared by now, so the records
 	// hold the tested types as they did when it began.
-	entry := mapped{tree: tree, tested: tested, progress: make([]progress, len(tested))}
+	entry := mapped{tree: tree, tested: tested, progress: make([]progress, len(tested)), cuts: slices.Clone(m.cuts[cuts:])}
 	for i, t := range tested {
 		entry.progress[i] = m.progress(t)
 	}
 	table[t] = append(table[t], entry)
 	return tree
+}
+
+// whole returns what mapType returns, and whether it leaves no defined pointer
+// around it untyped. A reference to a declared collection does not hold
+// elements that do: the declaration, which is mapped by itself, has them in
+// full.
+func (m *Mapper) whole(mapType func() Type) (Type, bool) {
+	cuts := len(m.cuts)
+	tree := mapType()
+	if len(m.cuts) == cuts {
+		return tree, true
+	}
+	m.cuts = m.cuts[:cuts]
+	return nil, false
 }
 
 // Only the mapper needs the Go type arguments of an instance.
@@ -624,10 +643,15 @@ func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 		// A defined pointer has no declaration to reference. Expand the
 		// instantiated target once, stopping at a recursive occurrence.
 		if m.stopsAt(t, m.converting) {
+			m.cuts = append(m.cuts, t)
 			return Prim{Name: "unknown"}
 		}
 		m.converting.Set(t, true)
-		defer m.converting.Delete(t)
+		defer func() {
+			m.converting.Delete(t)
+			// The type is complete from here on.
+			m.cuts = slices.DeleteFunc(m.cuts, func(cut types.Type) bool { return types.Identical(cut, t) })
+		}()
 		target := m.shape(ptr.Elem(), written)
 		if t.TypeArgs().Len() == 0 {
 			return expandedFrom(target, nil)
@@ -702,7 +726,9 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 	}
 	switch rhs := types.Unalias(t).(type) {
 	case *types.Pointer, *types.Slice, *types.Array, *types.Map:
-		ref.Zod = m.Tree(rhs)
+		if tree, whole := m.whole(func() Type { return m.Tree(rhs) }); whole {
+			ref.Zod = tree
+		}
 	case *types.Named:
 		// An instance with a schema of its own.
 		if instance, ok := m.Tree(rhs).(Ref); ok && instance.Zod != nil {

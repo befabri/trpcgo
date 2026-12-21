@@ -154,6 +154,7 @@ type reflectDefs struct {
 	byKey      map[string]*typemap.TypeDef
 	converting map[reflect.Type]bool
 	describing map[reflect.Type]bool
+	cuts       []reflect.Type             // Defined pointers in progress, left untyped where they recur.
 	validation *typemap.ValidationProgram // compiled Zod configuration, or nil
 }
 
@@ -166,9 +167,9 @@ func newReflectDefs(validation *typemap.ValidationProgram) *reflectDefs {
 // Definitions are resolved once and cached, so their metadata must not
 // depend on which reference happened to reach them first.
 func (d *reflectDefs) definitionScope() (restore func()) {
-	converting, describing := d.converting, d.describing
+	converting, describing, cuts := d.converting, d.describing, len(d.cuts)
 	d.converting, d.describing = make(map[reflect.Type]bool), make(map[reflect.Type]bool)
-	return func() { d.converting, d.describing = converting, describing }
+	return func() { d.converting, d.describing, d.cuts = converting, describing, d.cuts[:cuts] }
 }
 
 func reflectProcedureOutput(typ ProcedureType, output reflect.Type, defs *reflectDefs) typemap.Type {
@@ -231,10 +232,15 @@ func (d *reflectDefs) shape(t reflect.Type) typemap.Type {
 	for t.Kind() == reflect.Pointer {
 		if t.Name() != "" {
 			if d.converting[t] {
+				d.cuts = append(d.cuts, t)
 				return typemap.Prim{Name: "unknown"}
 			}
-			d.converting[t] = true
-			defer delete(d.converting, t)
+			pointer := t
+			d.converting[pointer] = true
+			defer func() {
+				delete(d.converting, pointer)
+				d.cuts = slices.DeleteFunc(d.cuts, func(cut reflect.Type) bool { return cut == pointer })
+			}()
 		}
 		t = t.Elem()
 	}
@@ -515,6 +521,7 @@ func (d *reflectDefs) goInfo(t reflect.Type, tree typemap.Type) typemap.GoInfo {
 	if _, named := tree.(typemap.Ref); named && !d.describing[t] {
 		d.describing[t] = true
 		defer delete(d.describing, t)
+		cuts := len(d.cuts)
 		switch t.Kind() {
 		case reflect.Map:
 			info.Key = d.tree(t.Key())
@@ -523,6 +530,10 @@ func (d *reflectDefs) goInfo(t reflect.Type, tree typemap.Type) typemap.GoInfo {
 			if info.GoKind != "[]byte" {
 				info.Element = d.tree(t.Elem())
 			}
+		}
+		if len(d.cuts) != cuts {
+			// The declaration has the elements in full.
+			info.Key, info.Element, d.cuts = nil, nil, d.cuts[:cuts]
 		}
 	}
 	return info
