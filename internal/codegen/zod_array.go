@@ -154,7 +154,7 @@ func zodWrapFixedArray(schema string, field, element typemap.Field) string {
 	if field.Go().ArrayLen == nil {
 		return schema
 	}
-	merge := zodMergePredicate(element, "value", "previous")
+	merge := zodMergePredicate(element, "value", "previous", 0)
 	return "$goFixedArray(" + schema + ", " + strconv.FormatInt(*field.Go().ArrayLen, 10) + ", () => " + zodZeroValue(element) + ", " + typemap.ZodParameters([]string{"value", "previous"}, merge) + " => " + merge + ")"
 }
 

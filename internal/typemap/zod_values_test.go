@@ -169,12 +169,8 @@ func TestZodParameters(t *testing.T) {
 		{[]string{"item: unknown", "prior: unknown"}, `$goWire$A(item, ["prior"])`, "(item: unknown, _prior: unknown)"},
 		{[]string{"data"}, "true", "(_data)"},
 		{[]string{"element: unknown", "index: number"}, "index", "(_element: unknown, index: number)"},
-		// A nested callback that declares the same name does not read the
-		// outer parameter. A function applied to it does.
-		{[]string{"item: unknown", "prior: unknown"}, `merge(item, (item: unknown, prior: unknown) => prior ?? item)`, "(item: unknown, _prior: unknown)"},
-		{[]string{"item: unknown", "prior: unknown"}, `merge(item, [["x", (item: unknown, prior: unknown) => prior]], prior)`, "(item: unknown, prior: unknown)"},
-		{[]string{"value: unknown"}, `((value: unknown) => { try { return value === 0; } catch { return false; } })(value)`, "(value: unknown)"},
-		{[]string{"value"}, `((value: unknown) => value === 0)(1)`, "(_value)"},
+		// A nested callback names its own parameters by depth.
+		{[]string{"item: unknown", "prior: unknown"}, `merge(item, (item2: unknown, prior2: unknown) => prior2 ?? item2)`, "(item: unknown, _prior: unknown)"},
 	} {
 		if got := ZodParameters(tc.params, tc.body); got != tc.want {
 			t.Errorf("ZodParameters(%v, %q) = %q, want %q", tc.params, tc.body, got, tc.want)

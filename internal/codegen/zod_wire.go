@@ -202,9 +202,9 @@ function $goMergeArray(raw: unknown, decode: (value: unknown) => unknown): unkno
 		var expression string
 		switch def.Kind {
 		case typemap.TypeDefInterface:
-			expression = zodMergeObjectExpression(def, "value", "previous")
+			expression = zodMergeObjectExpression(def, "value", "previous", 0)
 		case typemap.TypeDefAlias:
-			expression = zodMergePredicate(declaredField(def), "value", "previous")
+			expression = zodMergePredicate(declaredField(def), "value", "previous", 0)
 		default:
 			expression = "value === null && previous !== undefined ? previous : value"
 		}
@@ -212,25 +212,40 @@ function $goMergeArray(raw: unknown, decode: (value: unknown) => unknown): unkno
 	}
 }
 
-func zodMergeObjectExpression(def typemap.TypeDef, value, previous string) string {
+// zodMergeNames returns the parameters of a merge callback that stands inside
+// depth others. Each depth has names of its own, so a name in a callback's
+// body always means that callback's parameter.
+func zodMergeNames(depth int) (item, prior string) {
+	if depth == 0 {
+		return "item", "prior"
+	}
+	suffix := strconv.Itoa(depth + 1)
+	return "item" + suffix, "prior" + suffix
+}
+
+func zodMergeObjectExpression(def typemap.TypeDef, value, previous string, depth int) string {
+	item, prior := zodMergeNames(depth)
 	var fields []string
 	for _, field := range def.Fields {
-		decode := "item"
+		decode := item
 		if !field.ZodOmit {
-			decode = zodMergePredicate(field, "item", "prior")
+			decode = zodMergePredicate(field, item, prior, depth+1)
 		}
-		fields = append(fields, "["+typemap.ZodStringLiteral(field.Name)+", "+typemap.ZodParameters([]string{"item: unknown", "prior: unknown"}, decode)+" => "+decode+"]")
+		fields = append(fields, "["+typemap.ZodStringLiteral(field.Name)+", "+typemap.ZodParameters([]string{item + ": unknown", prior + ": unknown"}, decode)+" => "+decode+"]")
 	}
 	return "$goMergeObject(" + value + ", " + previous + ", [" + strings.Join(fields, ", ") + "])"
 }
 
-func zodMergePredicate(field typemap.Field, value, previous string) string {
+// zodMergePredicate returns the expression that merges value onto previous as
+// Go decodes field, inside depth merge callbacks.
+func zodMergePredicate(field typemap.Field, value, previous string, depth int) string {
 	info := field.Go()
+	item, prior := zodMergeNames(depth)
 	t := typemap.Schema(field.Tree)
 	var expression string
 	switch {
 	case info.Inline != nil:
-		expression = zodMergeObjectExpression(*info.Inline, value, previous)
+		expression = zodMergeObjectExpression(*info.Inline, value, previous, depth)
 	case field.JSONString || info.GoKind == "[]byte":
 		expression = value
 	default:
@@ -238,13 +253,13 @@ func zodMergePredicate(field typemap.Field, value, previous string) string {
 		case typemap.Array:
 			child := typemap.Field{Tree: n.Elem}
 			if info.ArrayLen != nil {
-				merge := zodMergePredicate(child, "item", "prior")
-				decode := typemap.ZodParameters([]string{"item", "prior"}, merge) + " => " + merge
+				merge := zodMergePredicate(child, item, prior, depth+1)
+				decode := typemap.ZodParameters([]string{item, prior}, merge) + " => " + merge
 				expression = "$goMergeFixedArray(" + value + ", " + previous + ", " + strconv.FormatInt(*info.ArrayLen, 10) + ", () => " + zodZeroValue(child) + ", " + decode + ")"
 			} else {
 				// A slice's elements have no previous value to merge onto.
-				merge := zodMergePredicate(child, "item", "undefined")
-				expression = "$goMergeArray(" + value + ", " + typemap.ZodParameters([]string{"item"}, merge) + " => " + merge + ")"
+				merge := zodMergePredicate(child, item, "undefined", depth+1)
+				expression = "$goMergeArray(" + value + ", " + typemap.ZodParameters([]string{item}, merge) + " => " + merge + ")"
 			}
 		case typemap.Record:
 			// Go decodes each map entry into a fresh value, so an object's

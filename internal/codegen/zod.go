@@ -465,7 +465,7 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 		ew.print(e.structRuleChecks(def.Name))
 	}
 	if decodeStruct {
-		ew.print(", (value) => " + zodMergeObjectExpression(def, "value", zodZeroObjectForValue(def, "value")) + ")")
+		ew.print(", (value) => " + zodMergeObjectExpression(def, "value", zodZeroObjectForValue(def, "value"), 0) + ")")
 	}
 }
 
