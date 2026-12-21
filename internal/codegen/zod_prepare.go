@@ -265,6 +265,13 @@ func (d *zodDives) element(owner string, t typemap.Type) typemap.Type {
 	case typemap.Record:
 		n.Value = d.element(owner, n.Value)
 		return n
+	case typemap.Ref:
+		// An alias of a collection without a name is written out as well.
+		switch typemap.Schema(n).(type) {
+		case typemap.Array, typemap.Record:
+			n.Zod = d.element(owner, n.Zod)
+			return n
+		}
 	}
 	info := typemap.Info(t)
 	switch n := schemaFieldType(t).(type) {
@@ -374,7 +381,8 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 			return fmt.Errorf("zod validation %s: keys/endkeys requires a map, got %s", path, typemap.PrintZod(field.Tree))
 		}
 		if scope.Element != nil && kind != "map" && kind != "slice" && kind != "array" && kind != "[]byte" {
-			return fmt.Errorf("zod validation %s: dive requires an array, slice or map, got %s", path, typemap.PrintZod(field.Tree))
+			got := typemap.Printer{Zod: true, Name: func(r typemap.Ref) string { return strings.TrimPrefix(r.DisplayName(), zodElementPrefix) }}
+			return fmt.Errorf("zod validation %s: dive requires an array, slice or map, got %s", path, got.Print(typemap.Validated(field.Tree)))
 		}
 		if ref, ok := t.(typemap.Ref); ok && len(ref.Args) > 0 {
 			return fmt.Errorf("zod validation %s: generic type %s requires concrete Go type metadata", path, typemap.PrintZod(field.Tree))
