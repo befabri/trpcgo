@@ -224,7 +224,7 @@ func TestZodOneofNarrowsNamedScalars(t *testing.T) {
 const oneofNamedScript = `import type { core } from 'zod';
 import { OneofNamedInputSchema as schema, OneofRoleSchema, OneofLevelSchema } from './schemas';
 import type { OneofNamedInput } from './trpc';
-type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+import type { Equal } from './assertions';
 type Output = core.output<typeof schema>;
 const exact: [
   Equal<Output['role'], 'admin' | 'editor'>,
@@ -575,7 +575,7 @@ func TestZodOmittedOverrideNamesTypeParameter(t *testing.T) {
 import type { output } from 'zod';
 import { PageInputSchema } from './schemas';
 import type { PageInput } from './trpc';
-type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+import type { Equal } from './assertions';
 const input: PageInput = { regions: { items: ['north'], first: { T: 'north' }, total: 1 } };
 const parsed = PageInputSchema.parse(input);
 const assigned: PageInput = parsed;
@@ -604,7 +604,7 @@ func TestZodTagArgumentsFollowTheirDeclaration(t *testing.T) {
 import type { output } from 'zod';
 import { ScopedInputSchema } from './schemas';
 import type { ScopedInput, Scope, ScopeItem } from './trpc';
-type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+import type { Equal } from './assertions';
 type Parsed = output<typeof ScopedInputSchema>;
 type Tag<T extends { held: { value: { tagged?: unknown } } }> = NonNullable<T['held']['value']['tagged']>;
 const items: Equal<Tag<ScopedInput['items']>, ScopeItem> = true;
@@ -646,7 +646,7 @@ func TestZodNestedTagArgumentsNameNoParameter(t *testing.T) {
 	script := `
 import { NestedTagInputSchema } from './schemas';
 import type { NestedTagInput, ScopeItem } from './trpc';
-type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+import type { Equal } from './assertions';
 type Loop = NonNullable<NestedTagInput['loop']['next']>;
 const loop: Equal<Loop['value'], { tagged?: ScopeItem }> = true;
 type Boxed = NonNullable<NestedTagInput['boxed']['next']>;
@@ -822,7 +822,7 @@ func TestZodOmittedInheritanceKeepsPublicTypes(t *testing.T) {
 import type { output } from 'zod';
 import { OmittedInheritanceInputSchema } from './schemas';
 import type { OmittedInheritanceInput } from './trpc';
-type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+import type { Equal } from './assertions';
 const input: OmittedInheritanceInput = {
  concrete: { value: 1, label: 'a' },
  renamed: { value: true },

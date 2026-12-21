@@ -1016,6 +1016,12 @@ type Input struct {
 
 type graphBox[T any] struct{ Value T }
 
+type (
+	graphBase struct{ ID int }
+	GraphBase struct{ ID int }
+	graphName = graphBase
+)
+
 func TestInstanceIDsMatchReflection(t *testing.T) {
 	pkg := graphTypes(t, `
         type graphBox[T any] struct{Value T}
@@ -1031,7 +1037,20 @@ func TestInstanceIDsMatchReflection(t *testing.T) {
             H graphBox[struct{X bool; Y []byte}]
             I graphBox[func(a int, b ...string) (bool, error)]
             J graphBox[interface{ F(a ...int) bool }]
+            K graphBox[chan int]
+            L graphBox[chan<- string]
+            M graphBox[<-chan []byte]
+            N graphBox[chan (<-chan int)]
+            O graphBox[struct{ graphBase }]
+            P graphBox[struct{ *GraphBase; N int }]
+            Q graphBox[struct{ graphName }]
+            R graphBox[struct{ graphBox[int8] }]
+            S graphBox[func()]
+            T graphBox[struct{}]
         }
+        type graphBase struct{ ID int }
+        type GraphBase struct{ ID int }
+        type graphName = graphBase
     `)
 	want := []reflect.Type{
 		reflect.TypeFor[graphBox[any]](), reflect.TypeFor[graphBox[[]byte]](),
@@ -1042,14 +1061,25 @@ func TestInstanceIDsMatchReflection(t *testing.T) {
 		}]](),
 		reflect.TypeFor[graphBox[func(int, ...string) (bool, error)]](),
 		reflect.TypeFor[graphBox[interface{ F(...int) bool }]](),
+		reflect.TypeFor[graphBox[chan int]](), reflect.TypeFor[graphBox[chan<- string]](),
+		reflect.TypeFor[graphBox[<-chan []byte]](), reflect.TypeFor[graphBox[chan (<-chan int)]](),
+		reflect.TypeFor[graphBox[struct{ graphBase }]](),
+		reflect.TypeFor[graphBox[struct {
+			*GraphBase
+			N int
+		}]](),
+		reflect.TypeFor[graphBox[struct{ graphName }]](),
+		reflect.TypeFor[graphBox[struct{ graphBox[int8] }]](),
+		reflect.TypeFor[graphBox[func()]](), reflect.TypeFor[graphBox[struct{}]](),
 	}
 	m := NewMapper(nil)
 	m.Tree(pkg.Scope().Lookup("Input").Type())
 	if len(m.specializations) != len(want) {
 		t.Errorf("got %d distinct specializations, want %d", len(m.specializations), len(want))
 	}
+	own := reflect.TypeFor[graphBase]().PkgPath() + "."
 	for _, typ := range want {
-		id := pkg.Path() + "." + typ.Name()
+		id := pkg.Path() + "." + strings.ReplaceAll(typ.Name(), own, pkg.Path()+".")
 		if d, ok := m.specializations[id]; !ok || d.Name != SpecializationName("graphBox", id) {
 			t.Errorf("missing specialization for %s", id)
 		}

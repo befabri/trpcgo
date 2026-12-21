@@ -78,6 +78,20 @@ type ContainerForestBound struct {
 	Values ContainerForestAlias `json:"values" validate:"dive,dive,dive,min=1"`
 }
 
+// ContainerIndex and ContainerLevels reach themselves through a collection
+// without a name.
+type ContainerIndex map[string][]ContainerIndex
+
+type ContainerIndexBound struct {
+	Values ContainerIndex `json:"values" validate:"dive,dive,dive,min=1"`
+}
+
+type ContainerLevels []map[string]ContainerLevels
+
+type ContainerLevelsBound struct {
+	Values ContainerLevels `json:"values" validate:"dive,dive,dive,min=1"`
+}
+
 type ContainerTree map[string]ContainerSubtree
 type ContainerSubtree = ContainerTree
 

@@ -1316,7 +1316,7 @@ type Input struct {
 		writeStaticContract(t, dir, mini, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
 		writeTestSources(t, dir, map[string]string{"check.ts": `import type { Input } from './trpc';
 import { InputSchema } from './schemas';
-type Equal<A, B> = (<X>() => X extends A ? 1 : 2) extends (<X>() => X extends B ? 1 : 2) ? true : false;
+import type { Equal } from './assertions';
 const input: Input = { ignored: { Value: ['a'] }, chain: { next: { seen: ['b'] } }, needed: { ID: 1 } };
 const parsed = InputSchema.parse(input);
 export const ignored: Input["ignored"] = parsed.ignored;
@@ -1328,4 +1328,37 @@ if (InputSchema.safeParse({ ...input, needed: { ID: 'one' } }).success) throw ne
 		assertTypeScriptCompiles(t, dir, "check.ts")
 		runTypeScript(t, dir, "check.ts")
 	}
+}
+
+// A tag can name a parameter whose argument is a generic alias. Where the
+// alias does not stand for what Go sends, the tag names that type instead, as
+// a field of the parameter's type does.
+func TestTagArgumentFollowsAliasOverBytes(t *testing.T) {
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		dir := t.TempDir()
+		symlinkNodeModules(t, dir)
+		writeTestSources(t, dir, map[string]string{"fixture.go": `package fixture
+type Row[T any] = []T
+type Page[T any] struct {
+    Rows any ` + "`" + `json:"rows,omitempty" tstype:"Array<T>" zod_omit:"true"` + "`" + `
+    First T ` + "`" + `json:"first"` + "`" + `
+}
+type Input struct {
+    Bytes Page[Row[byte]] ` + "`" + `json:"bytes"` + "`" + `
+    Counts Page[Row[int]] ` + "`" + `json:"counts"` + "`" + `
+}`})
+		pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
+		mapper := typemap.NewMapper(map[string]typemap.TypeMeta{"example.com/fixture.Row": {IsAlias: true}})
+		input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
+		writeStaticContract(t, dir, mini, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
+		writeTestSources(t, dir, map[string]string{"check.ts": `import type { output } from 'zod';
+import type { Equal } from './assertions';
+import type { Input } from './trpc';
+import { InputSchema } from './schemas';
+export const bytes: Equal<Input['bytes'], { rows?: string[]; first: string }> = true;
+export const counts: Equal<Input['counts']['rows'], number[][] | undefined> = true;
+export const parsed: Equal<output<typeof InputSchema>['bytes'], Input['bytes']> = true;
+`})
+		assertTypeScriptCompiles(t, dir, "check.ts")
+	})
 }

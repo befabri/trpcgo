@@ -433,6 +433,7 @@ func generateTypeGraphContract(t *testing.T, mini, static bool, names []string, 
 		if err := r.GenerateTS(filepath.Join(dir, "trpc.ts")); err != nil {
 			t.Fatal(err)
 		}
+		copyTypeScriptAssertions(t, dir)
 	}
 	writeTestSources(t, dir, map[string]string{"validate.ts": script})
 	assertTypeScriptCompiles(t, dir, "trpc.ts", "schemas.ts", "validate.ts")
@@ -613,6 +614,7 @@ func writeStaticContract(t *testing.T, dir string, mini bool, procs []codegen.Pr
 		t.Fatal(err)
 	}
 	writeTestSources(t, dir, map[string]string{"schemas.ts": schemas.String(), "trpc.ts": router.String()})
+	copyTypeScriptAssertions(t, dir)
 }
 
 func generateTS(t *testing.T, r *trpcgo.Router) string {
