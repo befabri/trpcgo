@@ -155,6 +155,10 @@ type ValidationScope struct {
 	Rules   []ValidateRule
 	Keys    *ValidationScope
 	Element *ValidationScope
+	// Root enters every collection below, as StructValidator does for a
+	// procedure input. Element holds the levels that are written out; a
+	// collection named below them is entered by its own schema.
+	Root bool
 }
 
 // ParseValidationScope compiles the structural part of validator's grammar.

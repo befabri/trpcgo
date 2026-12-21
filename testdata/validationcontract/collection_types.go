@@ -467,3 +467,45 @@ type ContainerLinksInput struct {
 	Map   ContainerPointerMap   `json:"map,omitempty" validate:"omitempty,dive"`
 	Rows  ContainerPointerRows  `json:"rows,omitempty" validate:"omitempty,dive"`
 }
+
+// The collections below are whole inputs, whose every element is validated.
+// Their elements lead back to themselves.
+type ContainerPointerNode *struct {
+	Name string                 `json:"name" validate:"required"`
+	Kids []ContainerPointerNode `json:"kids" validate:"dive"`
+}
+
+type (
+	ContainerPointerForest []ContainerPointerNode
+	ContainerPointerIndex  map[string][]ContainerPointerNode
+	ContainerPointerPair   [2]ContainerPointerNode
+)
+
+type ContainerRootLoop []ContainerRootStep
+
+type ContainerRootStep *[]struct {
+	Name string            `json:"name" validate:"required"`
+	Back ContainerRootLoop `json:"back"`
+}
+
+type ContainerRootOuter []ContainerRootInner
+
+type ContainerRootInner []struct {
+	Name string             `json:"name" validate:"required"`
+	Back ContainerRootOuter `json:"back" validate:"dive,dive"`
+}
+
+// ContainerEmbedNode leads back to itself through the fields of a struct it
+// embeds.
+type ContainerEmbedBase struct {
+	Kids []ContainerEmbedNode `json:"kids" validate:"dive"`
+}
+
+type ContainerEmbedNode *struct {
+	ContainerEmbedBase
+	Name string `json:"name" validate:"required"`
+}
+
+type ContainerEmbedInput struct {
+	Root ContainerEmbedNode `json:"root" validate:"required"`
+}

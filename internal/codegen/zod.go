@@ -750,7 +750,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			reference := nested
 			// Without dive, validator never enters the structs that a root
 			// collection's exported schema validates.
-			if e.rootCollections[name] && scope.Element == nil {
+			if e.rootCollections[name] && scope.Element == nil && !scope.Root {
 				reference.unvalidated, reference.skipValidation = true, true
 			}
 			base = reference.schemaName(name) + "Schema"

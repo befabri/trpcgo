@@ -390,7 +390,9 @@ func zodRootCollection(def typemap.TypeDef, defs map[string]typemap.TypeDef) boo
 				return false
 			}
 			visiting[ts] = true
-			field = declaredField(def)
+			if field = declaredField(def); field.Go().Inline != nil {
+				return true
+			}
 		}
 		return field.Go().Element != nil && reachesStruct(typemap.Field{Tree: field.Go().Element}, visiting)
 	}
@@ -403,10 +405,10 @@ func zodRootCollection(def typemap.TypeDef, defs map[string]typemap.TypeDef) boo
 // values StructValidator walks. Map keys are never validated.
 func zodRootScope(element typemap.Type) typemap.ValidationScope {
 	if element == nil {
-		return typemap.ValidationScope{}
+		return typemap.ValidationScope{Root: true}
 	}
 	inner := zodRootScope(typemap.Info(element).Element)
-	return typemap.ValidationScope{Element: &inner}
+	return typemap.ValidationScope{Element: &inner, Root: true}
 }
 
 // zodUnvalidatedTypes finds the named types validator never validates: the
@@ -456,7 +458,7 @@ func zodUnvalidatedTypes(defs map[string]typemap.TypeDef, reachable, collections
 				visitField(typemap.Field{Tree: field.Go().Element}, child, skip || scope.Element == nil && field.Go().ArrayLen == nil)
 			}
 		}
-		if !skip && (!collections[ts] || scope.Element != nil) {
+		if !skip && (!collections[ts] || scope.Element != nil || scope.Root) {
 			return
 		}
 		if def, exists := defs[ts]; exists && def.Kind != typemap.TypeDefUnion && !unvalidated[ts] {

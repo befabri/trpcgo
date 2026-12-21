@@ -305,7 +305,7 @@ func zodArrayDeclaredShape(field typemap.Field, scope typemap.ValidationScope, c
 		shape = n
 	case typemap.Ref:
 		name := n.DisplayName()
-		plain := wireOnly || variants.collections[name] && scope.Element == nil
+		plain := wireOnly || variants.collections[name] && scope.Element == nil && !scope.Root
 		switch {
 		case context && variants.contexts[name] && plain:
 			name = zodArrayWirePrefix + name
