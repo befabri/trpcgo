@@ -115,8 +115,13 @@ type Mapper struct {
 	expansions map[string]Ref
 	// tagParams holds, by the ID of a generic instance's schema or the
 	// instance of a generic alias, the type parameters that tags in its type
-	// arguments name; see shared.
-	tagParams map[string]map[string]bool
+	// arguments name, with the constraint of each; see shared.
+	tagParams map[string]map[string]Type
+	// tagChanges counts the changes to tagParams.
+	tagChanges int
+	// open holds the parameters that stand for any argument in a shared
+	// instance, with what they are in TypeScript; see openParameter.
+	open map[*types.TypeParam]Type
 
 	// Types being converted or described within the current definition.
 	// Recursion through an anonymous struct re-enters them without passing a
@@ -258,7 +263,8 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 		metas:           metas,
 		specializations: make(map[string]specialization),
 		expansions:      make(map[string]Ref),
-		tagParams:       make(map[string]map[string]bool),
+		tagParams:       make(map[string]map[string]Type),
+		open:            make(map[*types.TypeParam]Type),
 		converting:      new(typeutil.Map),
 		describing:      new(typeutil.Map),
 		trees:           make(map[types.Type][]mapped),
@@ -407,7 +413,8 @@ func (m *Mapper) Resolve(tree Type) Type { return ResolveType(tree, m.displayNam
 // a type argument can name the parameters of the declaration around it in
 // its tags, which Go's type does not hold: Box[struct{ P any `tstype:"T"` }]
 // is one instance wherever it is written, and T can be another type in each
-// place, or a type of the package. The schema leaves such a name unknown. The
+// place, or a type of the package. The schema has the constraint of T there,
+// or unknown. The
 // client writes the struct in the declaration that holds it, where T keeps
 // its meaning.
 func (m *Mapper) shared(origins map[string]TypeDef, display map[string]string) (schemas map[string]TypeDef, expansions map[string]Ref) {
@@ -418,7 +425,14 @@ func (m *Mapper) shared(origins map[string]TypeDef, display map[string]string) (
 			continue
 		}
 		schema := ResolveTypeDef(instance.TypeDef, display)
-		b := tagBinder{passed: m.passTag, argument: func(name string) Type {
+		passed := func(shared, name string) {
+			var bound Type
+			if i := slices.Index(origin.TypeParams, name); i >= 0 && i < len(origin.Bounds) {
+				bound = origin.Bounds[i]
+			}
+			m.passTag(shared, name, openBound(bound))
+		}
+		b := tagBinder{passed: passed, argument: func(name string) Type {
 			if i := slices.Index(origin.TypeParams, name); i >= 0 && name != "_" && i < instance.args.Len() {
 				return ResolveType(m.tagArgument(m.Tree(instance.args.At(i))), display)
 			}
@@ -433,52 +447,48 @@ func (m *Mapper) shared(origins map[string]TypeDef, display map[string]string) (
 		expansions[instance] = ResolveType(ref, display).(Ref)
 	}
 	// Each can pass its arguments on to others, which then leave the same
-	// names unknown. Repeat until none is given more.
-	done := make(map[string]int)
-	for settled := false; !settled; {
-		settled = true
-		given := func(id string) (unknown func(string) Type, more bool) {
-			names := m.tagParams[id]
-			if len(names) == done[id] {
-				return nil, false
+	// names open. Start again from the bound types until none is given more,
+	// so that the result does not depend on the order.
+	bound, named := maps.Clone(schemas), maps.Clone(expansions)
+	for changes := -1; changes != m.tagChanges; {
+		changes = m.tagChanges
+		for id, names := range m.tagParams {
+			names = maps.Clone(names)
+			open := func(name string) Type { return names[name] }
+			passed := func(shared, name string) { m.passTag(shared, name, names[name]) }
+			if ref, ok := named[id]; ok {
+				b := tagBinder{passed: passed, argument: open}
+				expansions[id] = b.bind(ref, ref).(Ref)
 			}
-			done[id], settled = len(names), false
-			return func(name string) Type {
-				if names[name] {
-					return Prim{Name: "unknown"}
-				}
-				return nil
-			}, true
-		}
-		for instance, ref := range expansions {
-			if unknown, more := given(instance); more {
-				b := tagBinder{passed: m.passTag, argument: unknown}
-				expansions[instance] = b.bind(ref, ref).(Ref)
+			if schema, ok := bound[id]; ok {
+				b := tagBinder{passed: passed, supplied: open}
+				b.definition(&schema, origins[schema.Instance.(Ref).ID])
+				b = tagBinder{argument: open}
+				schema.Instance = b.bind(schema.Instance, schema.Instance)
+				schemas[id] = schema
 			}
-		}
-		for id, schema := range schemas {
-			unknown, more := given(id)
-			if !more {
-				continue
-			}
-			b := tagBinder{passed: m.passTag, supplied: unknown}
-			b.definition(&schema, origins[schema.Instance.(Ref).ID])
-			b = tagBinder{argument: unknown}
-			schema.Instance = b.bind(schema.Instance, schema.Instance)
-			schemas[id] = schema
 		}
 	}
 	return schemas, expansions
 }
 
 // passTag records that a tag in the type arguments of an instance names the
-// type parameter name. shared is the ID of the instance's schema, or the
-// instance of an alias.
-func (m *Mapper) passTag(shared, name string) {
-	if m.tagParams[shared] == nil {
-		m.tagParams[shared] = make(map[string]bool)
+// type parameter name, whose arguments are all of type bound. shared is the ID
+// of the instance's schema, or the instance of an alias.
+func (m *Mapper) passTag(shared, name string, bound Type) {
+	names := m.tagParams[shared]
+	if names == nil {
+		names = make(map[string]Type)
+		m.tagParams[shared] = names
 	}
-	m.tagParams[shared][name] = true
+	if known, ok := names[name]; ok {
+		bound = joinBounds(known, bound)
+		if Print(bound) == Print(known) {
+			return
+		}
+	}
+	names[name] = bound
+	m.tagChanges++
 }
 
 // definition binds the tags of d, a concrete instance of origin that declares
@@ -490,6 +500,7 @@ func (b *tagBinder) definition(d *TypeDef, origin TypeDef) {
 		return
 	}
 	d.Fields = b.bind(Object{Fields: d.Fields}, Object{Fields: origin.Fields}).(Object).Fields
+	d.Bases = slices.Clone(d.Bases)
 	for i, base := range d.Bases {
 		if i < len(origin.Bases) {
 			d.Bases[i].Base = b.bind(base.Base, origin.Bases[i].Base)
@@ -568,6 +579,9 @@ func (m *Mapper) shape(t types.Type, written bool) Type {
 	case *types.Alias:
 		return m.aliasTree(t, written)
 	case *types.TypeParam:
+		if bound, open := m.open[t]; open {
+			return bound
+		}
 		return Param{Name: typeScriptIdentifier(t.Obj().Name())}
 	case *types.Pointer:
 		return m.shape(t.Elem(), written)
@@ -615,18 +629,26 @@ func (m *Mapper) typeArguments(list *types.TypeList) []Type {
 // A tag is the only part of an expanded type that can still need one of
 // its arguments. Look it up on use, as a parameter used nowhere else may
 // name a type the generator would otherwise never visit.
-func (m *Mapper) bindTypeArguments(t, origin Type, params *types.TypeParamList, args *types.TypeList) Type {
+func (m *Mapper) bindTypeArguments(t, origin Type, params *types.TypeParamList, args *types.TypeList, body types.Type) Type {
 	if args.Len() == 0 {
 		return t
 	}
-	b := tagBinder{passed: m.passTag}
-	b.argument = func(name string) Type {
+	index := func(name string) int {
 		for i := range params.Len() {
 			if name != "_" && typeScriptIdentifier(params.At(i).Obj().Name()) == name {
-				return m.tagArgument(m.Tree(args.At(i)))
+				return i
 			}
 		}
-		return nil
+		return -1
+	}
+	b := tagBinder{
+		argument: func(name string) Type {
+			if i := index(name); i >= 0 {
+				return m.tagArgument(m.Tree(args.At(i)))
+			}
+			return nil
+		},
+		passed: func(shared, name string) { m.passTag(shared, name, parameterBound(params, index(name), body)) },
 	}
 	return b.bind(t, origin)
 }
@@ -659,7 +681,7 @@ func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 		// The tags of the target are those of the generic declaration, as
 		// they are behind a generic alias.
 		origin := m.Tree(t.Origin())
-		return expandedFrom(m.bindTypeArguments(target, origin, t.Origin().TypeParams(), t.TypeArgs()), origin)
+		return expandedFrom(m.bindTypeArguments(target, origin, t.Origin().TypeParams(), t.TypeArgs(), genericBody(t)), origin)
 	}
 	if t.TypeArgs().Len() > 0 {
 		return m.instanceTree(t)
@@ -707,7 +729,7 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 			return ref
 		}
 		declared := m.Tree(origin.Rhs())
-		rhs := expandedFrom(m.bindTypeArguments(m.Tree(t.Rhs()), declared, origin.TypeParams(), t.TypeArgs()), declared)
+		rhs := expandedFrom(m.bindTypeArguments(m.Tree(t.Rhs()), declared, origin.TypeParams(), t.TypeArgs(), genericBody(t)), declared)
 		if !meta.IsAlias {
 			return rhs
 		}
@@ -875,6 +897,17 @@ type genericOwner interface {
 	TypeArgs() *types.TypeList
 }
 
+// genericBody returns what the generic declaration of t, an instance, declares.
+func genericBody(t types.Type) types.Type {
+	switch t := t.(type) {
+	case *types.Named:
+		return t.Origin().Underlying()
+	case *types.Alias:
+		return t.Origin().Rhs()
+	}
+	return t
+}
+
 func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends *[]Extend, extendsAt *[]int, fieldComments map[int]string) []Refinement {
 	adapter := FieldAdapter[types.Type]{
 		Fields: func(t types.Type) []EmbeddedField[types.Type] {
@@ -924,7 +957,7 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends 
 				if override, ok := f.Tree.(Opaque); ok {
 					origin = Opaque{Source: override.Source, Actual: origin}
 				}
-				f.Tree = expandedFrom(m.bindTypeArguments(f.Tree, origin, base.TypeParams(), base.TypeArgs()), origin)
+				f.Tree = expandedFrom(m.bindTypeArguments(f.Tree, origin, base.TypeParams(), base.TypeArgs(), genericBody(owner)), origin)
 			} else if inner != st {
 				f.Tree = expandedFrom(f.Tree, nil)
 			}

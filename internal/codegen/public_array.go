@@ -212,9 +212,13 @@ func (p *goArrayPlan) reference(n typemap.Ref, context bool) (typemap.Ref, bool)
 		if !context {
 			return n, false
 		}
-		if n.ID == instance.ID {
-			// The reference tells more than the shared instance.
-			instance.Args = n.Args
+		// The reference tells more than the shared instance, also behind
+		// an alias of it.
+		for ref, ok := n, true; ok; ref, ok = ref.Zod.(typemap.Ref) {
+			if ref.ID == instance.ID {
+				instance.Args = ref.Args
+				break
+			}
 		}
 		return typemap.Ref{ID: p.variant(origin.Name, true), Args: instance.Args}, true
 	}

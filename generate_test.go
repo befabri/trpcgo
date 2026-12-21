@@ -1516,3 +1516,60 @@ for (const next of ['junk', { links: [{ name: '' }] }]) {
 		runTypeScript(t, dir, "check.ts")
 	})
 }
+
+// A declaration that several references share has the constraint of a
+// parameter in place of the arguments, as TypeScript accepts nothing wider
+// there. Declarations with different constraints share both. An alias of an
+// instance keeps the arguments it was declared with.
+func TestSharedDeclarationsKeepConstraints(t *testing.T) {
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		dir := t.TempDir()
+		symlinkNodeModules(t, dir)
+		writeTestSources(t, dir, map[string]string{"fixture.go": `package fixture
+type Slug string
+type ID[K ~string] = string
+type Key[K ~string] = struct { Of any ` + "`" + `json:"of" tstype:"Record<K, number>"` + "`" + ` }
+type Either[K ~int | ~string] = struct { By any ` + "`" + `json:"by" tstype:"Record<K, number>"` + "`" + ` }
+type Box[T any] struct { Value T ` + "`" + `json:"value"` + "`" + ` }
+type Page[T any] struct {
+    Items []T ` + "`" + `json:"items"` + "`" + `
+    After any ` + "`" + `json:"after,omitempty" tstype:"T" zod_omit:"true"` + "`" + `
+}
+type Slugs[T ~string] struct { F Box[*struct { P any ` + "`" + `json:"p,omitempty" tstype:"Record<T, number>"` + "`" + ` }] ` + "`" + `json:"f"` + "`" + ` }
+type Counts[T ~int] struct { F Box[*struct { P any ` + "`" + `json:"p,omitempty" tstype:"Record<T, number>"` + "`" + ` }] ` + "`" + `json:"f"` + "`" + ` }
+type Event[P any] = struct { Payload any ` + "`" + `json:"payload,omitempty" tstype:"P"` + "`" + ` }
+type SlugBox = Box[Event[Slug]]
+type Input struct {
+    ID Box[*ID[Slug]] ` + "`" + `json:"id"` + "`" + `
+    Page Page[ID[Slug]] ` + "`" + `json:"page"` + "`" + `
+    Key Box[*Key[Slug]] ` + "`" + `json:"key"` + "`" + `
+    Either Box[*Either[Slug]] ` + "`" + `json:"either"` + "`" + `
+    Slugs Slugs[Slug] ` + "`" + `json:"slugs"` + "`" + `
+    Counts Counts[int] ` + "`" + `json:"counts"` + "`" + `
+    Rows [2]SlugBox ` + "`" + `json:"rows"` + "`" + `
+}`, "check.ts": `import type { output } from 'zod';
+import type { Equal } from './assertions';
+import type { InputSchema } from './schemas';
+import type { Input } from './trpc';
+export const checks: [
+  Equal<Input['id'], { value?: string }>,
+  Equal<Input['page'], { items: string[]; after?: string }>,
+  Equal<output<typeof InputSchema>['page'], Input['page']>,
+  Equal<Input['key'], { value?: { of: Record<string, number> } }>,
+  Equal<Input['either'], { value?: { by: Record<string | number, number> } }>,
+  Equal<Input['slugs'], { f: { value?: { p?: Record<string | number, number> } } }>,
+  Equal<Input['counts'], Input['slugs']>,
+  Equal<Input['rows'], { value: { payload?: string } }[]>,
+] = [true, true, true, true, true, true, true, true];
+`})
+		pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
+		metas := make(map[string]typemap.TypeMeta)
+		for _, alias := range []string{"ID", "Key", "Either", "Event", "SlugBox"} {
+			metas["example.com/fixture."+alias] = typemap.TypeMeta{IsAlias: true}
+		}
+		mapper := typemap.NewMapper(metas)
+		input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
+		writeStaticContract(t, dir, mini, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
+		assertTypeScriptCompiles(t, dir, "check.ts")
+	})
+}

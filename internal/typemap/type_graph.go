@@ -3,6 +3,7 @@ package typemap
 import (
 	"crypto/sha256"
 	"fmt"
+	"go/token"
 	"go/types"
 	"maps"
 	"reflect"
@@ -207,7 +208,7 @@ func (m *Mapper) element(t types.Type) Type {
 		return elem(t)
 	}
 	origin := elem(named.Origin())
-	return expandedFrom(m.bindTypeArguments(elem(t), origin, named.Origin().TypeParams(), named.TypeArgs()), origin)
+	return expandedFrom(m.bindTypeArguments(elem(t), origin, named.Origin().TypeParams(), named.TypeArgs(), genericBody(named)), origin)
 }
 
 // containsTypeParameter reports whether t refers to a type parameter, as an
@@ -259,7 +260,7 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 	if _, exists := m.specializations[id]; exists {
 		return
 	}
-	t = sharedInstance(t)
+	t = m.sharedInstance(t)
 	instance.Args = m.typeArguments(t.TypeArgs())
 	name = SpecializationName(name, id)
 	m.specializations[id] = specialization{} // Register before walking a recursive body.
@@ -286,10 +287,10 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 //	type Event[P any] = struct { Payload any `tstype:"P"` }
 //
 // is not part of the Go type Event stands for, so Box[Event[Login]] and
-// Box[Event[Logout]] are one instance. Such an argument becomes any here, and
-// each reference keeps its own.
-func sharedInstance(t *types.Named) *types.Named {
-	args, changed := sharedArguments(t.TypeArgs())
+// Box[Event[Logout]] are one instance. Such an argument becomes a parameter of
+// the same constraint here, and each reference keeps its own.
+func (m *Mapper) sharedInstance(t *types.Named) *types.Named {
+	args, changed := m.sharedArguments(t.TypeArgs())
 	if !changed {
 		return t
 	}
@@ -300,10 +301,10 @@ func sharedInstance(t *types.Named) *types.Named {
 	return shared.(*types.Named)
 }
 
-func sharedArguments(list *types.TypeList) ([]types.Type, bool) {
+func (m *Mapper) sharedArguments(list *types.TypeList) ([]types.Type, bool) {
 	args, changed := make([]types.Type, list.Len()), false
 	for i := range args {
-		arg, ok := sharedArgument(list.At(i))
+		arg, ok := m.sharedArgument(list.At(i))
 		args[i], changed = arg, changed || ok
 	}
 	return args, changed
@@ -311,17 +312,17 @@ func sharedArguments(list *types.TypeList) ([]types.Type, bool) {
 
 // sharedArgument returns the type argument t without what the Go type does
 // not hold, and whether that differs from t.
-func sharedArgument(t types.Type) (types.Type, bool) {
+func (m *Mapper) sharedArgument(t types.Type) (types.Type, bool) {
 	switch t := t.(type) {
 	case *types.Alias:
 		if t.TypeArgs().Len() == 0 {
 			return t, false
 		}
 		origin := t.Origin()
-		args, changed := sharedArguments(t.TypeArgs())
+		args, changed := m.sharedArguments(t.TypeArgs())
 		for i := range args {
 			if !holdsTypeParameter(origin.Rhs(), origin.TypeParams().At(i)) {
-				args[i], changed = types.Universe.Lookup("any").Type(), true
+				args[i], changed = m.openParameter(origin.TypeParams(), i, origin.Rhs()), true
 			}
 		}
 		if !changed {
@@ -333,26 +334,26 @@ func sharedArgument(t types.Type) (types.Type, bool) {
 		}
 		return shared, true
 	case *types.Named:
-		shared := sharedInstance(t)
+		shared := m.sharedInstance(t)
 		return shared, shared != t
 	case *types.Pointer:
-		elem, changed := sharedArgument(t.Elem())
+		elem, changed := m.sharedArgument(t.Elem())
 		if changed {
 			return types.NewPointer(elem), true
 		}
 	case *types.Slice:
-		elem, changed := sharedArgument(t.Elem())
+		elem, changed := m.sharedArgument(t.Elem())
 		if changed {
 			return types.NewSlice(elem), true
 		}
 	case *types.Array:
-		elem, changed := sharedArgument(t.Elem())
+		elem, changed := m.sharedArgument(t.Elem())
 		if changed {
 			return types.NewArray(elem, t.Len()), true
 		}
 	case *types.Map:
-		key, keyChanged := sharedArgument(t.Key())
-		elem, changed := sharedArgument(t.Elem())
+		key, keyChanged := m.sharedArgument(t.Key())
+		elem, changed := m.sharedArgument(t.Elem())
 		if changed || keyChanged {
 			return types.NewMap(key, elem), true
 		}
@@ -361,7 +362,7 @@ func sharedArgument(t types.Type) (types.Type, bool) {
 		for i := range fields {
 			f := t.Field(i)
 			fields[i], tags[i] = f, t.Tag(i)
-			if typ, ok := sharedArgument(f.Type()); ok {
+			if typ, ok := m.sharedArgument(f.Type()); ok {
 				fields[i], changed = types.NewField(f.Pos(), f.Pkg(), f.Name(), typ, f.Embedded()), true
 			}
 		}
@@ -370,6 +371,51 @@ func sharedArgument(t types.Type) (types.Type, bool) {
 		}
 	}
 	return t, false
+}
+
+// openParameter returns a type that stands for every argument the parameter at
+// index i can have. It is mapped to what each of them is in TypeScript.
+func (m *Mapper) openParameter(params *types.TypeParamList, i int, body types.Type) types.Type {
+	name := types.NewTypeName(token.NoPos, nil, "any "+params.At(i).Obj().Name(), nil)
+	open := types.NewTypeParam(name, types.NewInterfaceType(nil, nil))
+	m.open[open] = parameterBound(params, i, body)
+	return open
+}
+
+// parameterBound returns the TypeScript constraint of the parameter at index
+// i, or unknown for one without.
+func parameterBound(params *types.TypeParamList, i int, body types.Type) Type {
+	return openBound(typeParamBounds(params, body)[i])
+}
+
+func openBound(bound Type) Type {
+	union, ok := bound.(Union)
+	switch {
+	case bound == nil:
+		return Prim{Name: "unknown"}
+	case ok && len(union.Members) == 1:
+		return union.Members[0]
+	}
+	return bound
+}
+
+// joinBounds returns a type that holds every value of a and of b.
+func joinBounds(a, b Type) Type {
+	set := typeSet{kinds: make(map[string]bool)}
+	for _, bound := range []Type{a, b} {
+		members := []Type{bound}
+		if union, ok := bound.(Union); ok {
+			members = union.Members
+		}
+		for _, member := range members {
+			kind, ok := member.(Prim)
+			if !ok || kind.Name == "unknown" {
+				return Prim{Name: "unknown"}
+			}
+			set.kinds[kind.Name] = true
+		}
+	}
+	return openBound(set.typeScript())
 }
 
 // SpecializationName returns the schema name of id, an instantiation of the
