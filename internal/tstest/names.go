@@ -38,7 +38,7 @@ func Names(ctx context.Context) (keywords, globals []string, err error) {
 // error, so it compiles again without the rejected modules until none fails.
 func typeNameKeywords(ctx context.Context, modules string) ([]string, error) {
 	list := exec.CommandContext(ctx, "node", "--input-type=module", "-e",
-		`const { textToKeywordObj } = await import("typescript/unstable/ast/scanner"); process.stdout.write(JSON.stringify(Object.keys(textToKeywordObj)));`)
+		`const { textToKeywordObj } = await import("typescript/ast/scanner"); process.stdout.write(JSON.stringify(Object.keys(textToKeywordObj)));`)
 	list.Dir = filepath.Dir(modules)
 	out, err := list.Output()
 	if err != nil {
@@ -97,7 +97,7 @@ func IdentifierRanges(ctx context.Context) (start, continues []rune, err error) 
 		return nil, nil, err
 	}
 	list := exec.CommandContext(ctx, "node", "--input-type=module", "-e", `
-const { isIdentifierStart, isIdentifierPart } = await import("typescript/unstable/ast/scanner");
+const { isIdentifierStart, isIdentifierPart } = await import("typescript/ast/scanner");
 const ranges = (test) => {
   const out = [];
   let low = -1;
