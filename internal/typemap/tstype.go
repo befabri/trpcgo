@@ -288,14 +288,7 @@ func expandedFrom(t, origin Type) Type {
 // each generic alias instance in t, whose argument no longer holds what the
 // instance stands for.
 func tagArgument(t Type, expansion func(Ref)) Type {
-	argument := func(t Type) Type { return tagArgument(t, expansion) }
 	switch n := t.(type) {
-	case Prim:
-		n.Go = writtenFacts(n.Go)
-		return n
-	case Param:
-		n.Go = writtenFacts(n.Go)
-		return n
 	case Ref:
 		if n.Alias && n.Zod != nil {
 			expansion(n)
@@ -306,32 +299,12 @@ func tagArgument(t Type, expansion func(Ref)) Type {
 		} else {
 			n.Zod = nil
 		}
-		n.Go = writtenFacts(n.Go)
-		return n
-	case Array:
-		n.Go, n.Elem = writtenFacts(n.Go), argument(n.Elem)
-		return n
-	case Record:
-		n.Go, n.Key, n.Value = writtenFacts(n.Go), argument(n.Key), argument(n.Value)
-		return n
-	case Object:
-		n.Go = writtenFacts(n.Go)
-		n.Fields = slices.Clone(n.Fields)
-		for i := range n.Fields {
-			n.Fields[i].Tree = argument(n.Fields[i].Tree)
-		}
-		return n
-	case Union:
-		n.Members = slices.Clone(n.Members)
-		for i, member := range n.Members {
-			n.Members[i] = argument(member)
-		}
-		return n
+		return mapFacts(n, writtenFacts)
 	case Opaque:
 		n.Actual = nil
 		return n
 	}
-	return t
+	return mapFacts(MapChildren(t, func(t Type) Type { return tagArgument(t, expansion) }), writtenFacts)
 }
 
 // writtenFacts keeps the Go facts that decide how a position writes a type:
@@ -356,54 +329,76 @@ func Validated(t Type) Type {
 // Go metadata. A tstype tag keeps the type it replaces, in the same form, so
 // that [Validated] still finds what a schema of the tagged field validates.
 func Public(t Type) Type {
-	return publicType(t, true)
+	t = mapFacts(MapChildren(t, Public), func(*GoInfo) *GoInfo { return nil })
+	switch n := t.(type) {
+	case Ref:
+		n.Zod = nil
+		return n
+	case Opaque:
+		// The arguments are already in public form.
+		n.Actual = Public(n.Actual)
+		return n
+	}
+	return t
 }
 
-// An argument inserted into a tag is only printed. Keeping both a nested
-// tag's actual type and its arguments there doubles the tree at every level
-// when the tag spells out the type it replaces.
-func publicType(t Type, keepActual bool) Type {
-	public := func(t Type) Type { return publicType(t, keepActual) }
-	switch n := t.(type) {
-	case Prim:
-		n.Go = nil
-		return n
-	case Param:
-		n.Go = nil
-		return n
-	case Ref:
-		n.Go, n.Zod = nil, nil
-		n.Args = slices.Clone(n.Args)
-		for i, arg := range n.Args {
-			n.Args[i] = public(arg)
+// MapChildren returns a copy of t in which f replaces each type that t is
+// written with. What a reference stands for in a schema and the types of a
+// tstype tag are left to the caller: each use treats them in its own way.
+func MapChildren(t Type, f func(Type) Type) Type {
+	list := func(types []Type) []Type {
+		types = slices.Clone(types)
+		for i, t := range types {
+			types[i] = f(t)
 		}
+		return types
+	}
+	switch n := t.(type) {
+	case Ref:
+		n.Args = list(n.Args)
 		return n
 	case Array:
-		n.Go, n.Elem = nil, public(n.Elem)
+		n.Elem = f(n.Elem)
 		return n
 	case Record:
-		n.Go, n.Key, n.Value = nil, public(n.Key), public(n.Value)
+		n.Key, n.Value = f(n.Key), f(n.Value)
 		return n
 	case Object:
-		n.Go = nil
 		n.Fields = slices.Clone(n.Fields)
-		for i := range n.Fields {
-			n.Fields[i].Tree = public(n.Fields[i].Tree)
+		for i, field := range n.Fields {
+			n.Fields[i].Tree = f(field.Tree)
 		}
 		return n
 	case Union:
-		n.Members = slices.Clone(n.Members)
-		for i, member := range n.Members {
-			n.Members[i] = public(member)
-		}
+		n.Members = list(n.Members)
 		return n
-	case Opaque:
-		if keepActual {
-			n.Actual = public(n.Actual)
-		} else {
-			n.Actual = nil
-		}
-		// The arguments are already in public form and immutable.
+	case Extend:
+		n.Base = f(n.Base)
+		return n
+	}
+	return t
+}
+
+// mapFacts returns a copy of t in which f replaces its Go metadata.
+func mapFacts(t Type, f func(*GoInfo) *GoInfo) Type {
+	switch n := t.(type) {
+	case Prim:
+		n.Go = f(n.Go)
+		return n
+	case Param:
+		n.Go = f(n.Go)
+		return n
+	case Ref:
+		n.Go = f(n.Go)
+		return n
+	case Array:
+		n.Go = f(n.Go)
+		return n
+	case Record:
+		n.Go = f(n.Go)
+		return n
+	case Object:
+		n.Go = f(n.Go)
 		return n
 	}
 	return t

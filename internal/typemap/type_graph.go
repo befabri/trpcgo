@@ -14,35 +14,16 @@ import (
 // visit the actual type and bound arguments, leaving its source text alone.
 func ResolveType(t Type, display map[string]string) Type {
 	resolve := func(t Type) Type { return ResolveType(t, display) }
+	t = mapFacts(t, func(info *GoInfo) *GoInfo { return resolveInfo(info, display) })
 	switch n := t.(type) {
-	case Prim:
-		n.Go = resolveInfo(n.Go, display)
-		return n
-	case Param:
-		n.Go = resolveInfo(n.Go, display)
-		return n
 	case Ref:
-		n.Go = resolveInfo(n.Go, display)
 		if name := display[n.ID]; name != "" {
 			n.Name = name
 		}
-		n.Args = slices.Clone(n.Args)
-		for i, a := range n.Args {
-			n.Args[i] = resolve(a)
-		}
 		n.Zod = resolve(n.Zod)
-		return n
-	case Array:
-		n.Go = resolveInfo(n.Go, display)
-		n.Elem = resolve(n.Elem)
-		return n
-	case Record:
-		n.Go = resolveInfo(n.Go, display)
-		n.Key, n.Value = resolve(n.Key), resolve(n.Value)
-		return n
+		t = n
 	case Object:
 		n.Refinements = cloneRefinements(n.Refinements)
-		n.Go = resolveInfo(n.Go, display)
 		n.Fields = slices.Clone(n.Fields)
 		for i, f := range n.Fields {
 			n.Fields[i] = ResolveField(f, display)
@@ -55,17 +36,8 @@ func ResolveType(t Type, display map[string]string) Type {
 			n.Arguments[name] = resolve(arg)
 		}
 		return n
-	case Union:
-		n.Members = slices.Clone(n.Members)
-		for i, m := range n.Members {
-			n.Members[i] = resolve(m)
-		}
-		return n
-	case Extend:
-		n.Base = resolve(n.Base)
-		return n
 	}
-	return t
+	return MapChildren(t, resolve)
 }
 
 // ResolveTypeDef returns a deep copy with all type references resolved. Keeping

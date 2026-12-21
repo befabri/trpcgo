@@ -761,33 +761,6 @@ func instantiate(t typemap.Type, arguments map[string]typemap.Type) typemap.Type
 		if argument, ok := arguments[n.Name]; ok {
 			return argument
 		}
-	case typemap.Ref:
-		n.Args = slices.Clone(n.Args)
-		for i, argument := range n.Args {
-			n.Args[i] = instantiate(argument, arguments)
-		}
-		return n
-	case typemap.Array:
-		n.Elem = instantiate(n.Elem, arguments)
-		return n
-	case typemap.Record:
-		n.Key, n.Value = instantiate(n.Key, arguments), instantiate(n.Value, arguments)
-		return n
-	case typemap.Object:
-		n.Fields = slices.Clone(n.Fields)
-		for i, f := range n.Fields {
-			n.Fields[i].Tree = instantiate(f.Tree, arguments)
-		}
-		return n
-	case typemap.Union:
-		n.Members = slices.Clone(n.Members)
-		for i, member := range n.Members {
-			n.Members[i] = instantiate(member, arguments)
-		}
-		return n
-	case typemap.Extend:
-		n.Base = instantiate(n.Base, arguments)
-		return n
 	case typemap.Opaque:
 		bound := make(map[string]typemap.Type, len(n.Arguments))
 		for name, argument := range n.Arguments {
@@ -801,7 +774,7 @@ func instantiate(t typemap.Type, arguments map[string]typemap.Type) typemap.Type
 		n.Arguments = bound
 		return n
 	}
-	return t
+	return typemap.MapChildren(t, func(t typemap.Type) typemap.Type { return instantiate(t, arguments) })
 }
 
 // expansion returns what the generic alias instance n is written as in
@@ -828,14 +801,6 @@ func (p *goArrayPlan) expansion(n typemap.Ref, context bool) (typemap.Type, bool
 		generic, _ := p.shape(origin.Alias, false)
 		concrete, _ := p.shape(n.Zod, context)
 		return typemap.Print(instantiate(generic, arguments)) == typemap.Print(concrete)
-	}
-	if n.Instance == "" {
-		// Nothing identifies an instance written by hand.
-		if same() {
-			return n, false
-		}
-		concrete, _ := p.shape(n.Zod, context)
-		return concrete, true
 	}
 	// A recursive defined pointer below the alias is written out once and
 	// left untyped where it recurs, under one Go identity.

@@ -141,8 +141,6 @@ func zodWireCheck(f typemap.Field, value, path string, style typemap.ZodStyle, c
 			check = "$goWireMap(" + value + ", " + path + ", " + keyCheck + ", " + zodWireElement(typemap.Field{Tree: n.Value}, style, checks) + ")"
 		case typemap.Prim:
 			check = zodWireValue(typemap.ZodBaseForTSType(n.Name, info.GoKind), value, path, checks)
-		case typemap.Object:
-			check = zodWireObjectCheck(n.Fields, value, path, style, checks)
 		case typemap.Ref:
 			check = zodWirePrefix + n.DisplayName() + "(" + value + ", " + path + ")"
 		}
@@ -262,8 +260,6 @@ func zodMergePredicate(field typemap.Field, value, previous string) string {
 			// Go decodes each map entry into a fresh value, so an object's
 			// entries are already what Go holds, and null resets the map.
 			return value
-		case typemap.Object:
-			expression = zodMergeObjectExpression(typemap.TypeDef{Fields: n.Fields}, value, previous)
 		case typemap.Ref:
 			expression = zodMergePrefix + n.DisplayName() + "(" + value + ", " + previous + ")"
 		default:
