@@ -199,7 +199,16 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 
 // containsTypeParameter reports whether t refers to a type parameter, as an
 // instantiation inside a generic declaration's body may.
-func containsTypeParameter(t types.Type, seen map[types.Type]bool) bool {
+func containsTypeParameter(t types.Type) bool { return holdsTypeParameter(t, nil) }
+
+// holdsTypeParameter reports whether the Go type t stands for refers to
+// param, or to any type parameter if param is nil. An alias inside t can name
+// a parameter that its own type does not hold.
+func holdsTypeParameter(t types.Type, param *types.TypeParam) bool {
+	return refersToParameter(t, param, make(map[types.Type]bool))
+}
+
+func refersToParameter(t types.Type, param *types.TypeParam, seen map[types.Type]bool) bool {
 	t = types.Unalias(t)
 	if seen[t] {
 		return false
@@ -207,24 +216,24 @@ func containsTypeParameter(t types.Type, seen map[types.Type]bool) bool {
 	seen[t] = true
 	switch t := t.(type) {
 	case *types.TypeParam:
-		return true
+		return param == nil || t == param
 	case *types.Named:
 		for arg := range t.TypeArgs().Types() {
-			if containsTypeParameter(arg, seen) {
+			if refersToParameter(arg, param, seen) {
 				return true
 			}
 		}
 	case *types.Pointer:
-		return containsTypeParameter(t.Elem(), seen)
+		return refersToParameter(t.Elem(), param, seen)
 	case *types.Slice:
-		return containsTypeParameter(t.Elem(), seen)
+		return refersToParameter(t.Elem(), param, seen)
 	case *types.Array:
-		return containsTypeParameter(t.Elem(), seen)
+		return refersToParameter(t.Elem(), param, seen)
 	case *types.Map:
-		return containsTypeParameter(t.Key(), seen) || containsTypeParameter(t.Elem(), seen)
+		return refersToParameter(t.Key(), param, seen) || refersToParameter(t.Elem(), param, seen)
 	case *types.Struct:
 		for i := 0; i < t.NumFields(); i++ {
-			if containsTypeParameter(t.Field(i).Type(), seen) {
+			if refersToParameter(t.Field(i).Type(), param, seen) {
 				return true
 			}
 		}
@@ -237,6 +246,8 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 	if _, exists := m.specializations[id]; exists {
 		return
 	}
+	t = sharedInstance(t)
+	instance.Args = m.typeArguments(t.TypeArgs())
 	name = SpecializationName(name, id)
 	m.specializations[id] = specialization{} // Register before walking a recursive body.
 	defer m.definitionScope()()
@@ -253,6 +264,99 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 		d.Alias = m.Tree(t.Underlying())
 	}
 	m.specializations[id] = specialization{d, t.TypeArgs()}
+}
+
+// sharedInstance returns t, an instance whose schema and declaration every
+// reference to one Go type shares, without what only the spelling of a
+// reference tells. The parameter of
+//
+//	type Event[P any] = struct { Payload any `tstype:"P"` }
+//
+// is not part of the Go type Event stands for, so Box[Event[Login]] and
+// Box[Event[Logout]] are one instance. Such an argument becomes any here, and
+// each reference keeps its own.
+func sharedInstance(t *types.Named) *types.Named {
+	args, changed := sharedArguments(t.TypeArgs())
+	if !changed {
+		return t
+	}
+	shared, err := types.Instantiate(nil, t.Origin(), args, false)
+	if err != nil {
+		return t
+	}
+	return shared.(*types.Named)
+}
+
+func sharedArguments(list *types.TypeList) ([]types.Type, bool) {
+	args, changed := make([]types.Type, list.Len()), false
+	for i := range args {
+		arg, ok := sharedArgument(list.At(i))
+		args[i], changed = arg, changed || ok
+	}
+	return args, changed
+}
+
+// sharedArgument returns the type argument t without what the Go type does
+// not hold, and whether that differs from t.
+func sharedArgument(t types.Type) (types.Type, bool) {
+	switch t := t.(type) {
+	case *types.Alias:
+		if t.TypeArgs().Len() == 0 {
+			return t, false
+		}
+		origin := t.Origin()
+		args, changed := sharedArguments(t.TypeArgs())
+		for i := range args {
+			if !holdsTypeParameter(origin.Rhs(), origin.TypeParams().At(i)) {
+				args[i], changed = types.Universe.Lookup("any").Type(), true
+			}
+		}
+		if !changed {
+			return t, false
+		}
+		shared, err := types.Instantiate(nil, origin, args, false)
+		if err != nil {
+			return t, false
+		}
+		return shared, true
+	case *types.Named:
+		shared := sharedInstance(t)
+		return shared, shared != t
+	case *types.Pointer:
+		elem, changed := sharedArgument(t.Elem())
+		if changed {
+			return types.NewPointer(elem), true
+		}
+	case *types.Slice:
+		elem, changed := sharedArgument(t.Elem())
+		if changed {
+			return types.NewSlice(elem), true
+		}
+	case *types.Array:
+		elem, changed := sharedArgument(t.Elem())
+		if changed {
+			return types.NewArray(elem, t.Len()), true
+		}
+	case *types.Map:
+		key, keyChanged := sharedArgument(t.Key())
+		elem, changed := sharedArgument(t.Elem())
+		if changed || keyChanged {
+			return types.NewMap(key, elem), true
+		}
+	case *types.Struct:
+		fields, tags, changed := make([]*types.Var, t.NumFields()), make([]string, t.NumFields()), false
+		for i := range fields {
+			f := t.Field(i)
+			fields[i], tags[i] = f, t.Tag(i)
+			if typ, ok := sharedArgument(f.Type()); ok {
+				fields[i], changed = types.NewField(f.Pos(), f.Pkg(), f.Name(), typ, f.Embedded()), true
+			}
+		}
+		if changed {
+			return types.NewStruct(fields, tags), true
+		}
+	}
+	return t, false
 }
 
 // SpecializationName returns the schema name of id, an instantiation of the
@@ -280,7 +384,7 @@ func (m *Mapper) instanceTree(t *types.Named) Type {
 	switch {
 	case basicInstance(t):
 		ref.Zod = Ref{ID: originID}
-	case !containsTypeParameter(t, make(map[types.Type]bool)):
+	case !containsTypeParameter(t):
 		m.resolveSpecialization(t, ref, name)
 		id := instanceID(t)
 		ref.Zod = Ref{ID: id}

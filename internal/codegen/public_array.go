@@ -212,6 +212,10 @@ func (p *goArrayPlan) reference(n typemap.Ref, context bool) (typemap.Ref, bool)
 		if !context {
 			return n, false
 		}
+		if n.ID == instance.ID {
+			// The reference tells more than the shared instance.
+			instance.Args = n.Args
+		}
 		return typemap.Ref{ID: p.variant(origin.Name, true), Args: instance.Args}, true
 	}
 	if !context {
