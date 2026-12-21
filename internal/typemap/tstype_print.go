@@ -75,6 +75,11 @@ func (p Printer) Print(t Type) string {
 		}
 		return t.instantiate(func(name string) string {
 			if arg, ok := t.Arguments[name]; ok {
+				// Whatever stands beside the name in the tag binds tighter
+				// than the bar of a union.
+				if _, union := arg.(Union); union && t.Source != name {
+					return "(" + p.Print(arg) + ")"
+				}
 				return p.Print(arg)
 			}
 			if p.Override != nil {
