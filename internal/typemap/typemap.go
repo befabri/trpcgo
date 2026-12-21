@@ -716,8 +716,8 @@ func leadsTo(t types.Type, target *types.Named, seen *typeutil.Map) bool {
 	case *types.Map:
 		return leadsTo(t.Key(), target, seen) || leadsTo(t.Elem(), target, seen)
 	case *types.Struct:
-		for f := range t.Fields() {
-			if leadsTo(f.Type(), target, seen) {
+		for _, field := range FieldTypes(types.Type(t), structFields()) {
+			if leadsTo(field, target, seen) {
 				return true
 			}
 		}
@@ -969,24 +969,9 @@ func embeddedType(t types.Type) types.Type {
 	}
 }
 
-type genericOwner interface {
-	TypeParams() *types.TypeParamList
-	TypeArgs() *types.TypeList
-}
-
-// genericBody returns what the generic declaration of t, an instance, declares.
-func genericBody(t types.Type) types.Type {
-	switch t := t.(type) {
-	case *types.Named:
-		return t.Origin().Underlying()
-	case *types.Alias:
-		return t.Origin().Rhs()
-	}
-	return t
-}
-
-func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends *[]Extend, extendsAt *[]int, fieldComments map[int]string) []Refinement {
-	adapter := FieldAdapter[types.Type]{
+// structFields reads the fields of a struct for [CollectJSONFields].
+func structFields() FieldAdapter[types.Type] {
+	return FieldAdapter[types.Type]{
 		Fields: func(t types.Type) []EmbeddedField[types.Type] {
 			st := t.Underlying().(*types.Struct)
 			fields := make([]EmbeddedField[types.Type], st.NumFields())
@@ -1005,41 +990,61 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends 
 			_, ok := t.Underlying().(*types.Struct)
 			return t, ok, pointer
 		},
-		Declared: func(t types.Type) bool {
-			_, anonymous := types.Unalias(t).(*types.Struct)
-			return !anonymous
-		},
-		Base: m.Tree,
-		Lookup: func(t types.Type, name string) ([]int, bool) {
-			obj, indexes, _ := types.LookupFieldOrMethod(t, false, structPackage(t), name)
-			f, ok := obj.(*types.Var)
-			return indexes, ok && f.IsField()
-		},
-		Describe: func(owner types.Type, index int) Field {
-			return describeHiddenField(owner.Underlying().(*types.Struct).Field(index).Type())
-		},
-		Map: func(owner types.Type, index int, name string, omitted bool, tag TSTypeTag, hasTag bool) Field {
-			inner := owner.Underlying().(*types.Struct)
-			var comments map[int]string
-			if inner == st {
-				comments = fieldComments
+	}
+}
+
+type genericOwner interface {
+	TypeParams() *types.TypeParamList
+	TypeArgs() *types.TypeList
+}
+
+// genericBody returns what the generic declaration of t, an instance, declares.
+func genericBody(t types.Type) types.Type {
+	switch t := t.(type) {
+	case *types.Named:
+		return t.Origin().Underlying()
+	case *types.Alias:
+		return t.Origin().Rhs()
+	}
+	return t
+}
+
+func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends *[]Extend, extendsAt *[]int, fieldComments map[int]string) []Refinement {
+	adapter := structFields()
+	adapter.Declared = func(t types.Type) bool {
+		_, anonymous := types.Unalias(t).(*types.Struct)
+		return !anonymous
+	}
+	adapter.Base = m.Tree
+	adapter.Lookup = func(t types.Type, name string) ([]int, bool) {
+		obj, indexes, _ := types.LookupFieldOrMethod(t, false, structPackage(t), name)
+		f, ok := obj.(*types.Var)
+		return indexes, ok && f.IsField()
+	}
+	adapter.Describe = func(owner types.Type, index int) Field {
+		return describeHiddenField(owner.Underlying().(*types.Struct).Field(index).Type())
+	}
+	adapter.Map = func(owner types.Type, index int, name string, omitted bool, tag TSTypeTag, hasTag bool) Field {
+		inner := owner.Underlying().(*types.Struct)
+		var comments map[int]string
+		if inner == st {
+			comments = fieldComments
+		}
+		field := inner.Field(index)
+		f := m.collectField(field, inner.Tag(index), name, omitted, tag, hasTag, comments, index)
+		// A promoted field belongs to its embedded type. Its tags
+		// can use the parameters of that type, even in a generic outer
+		// declaration with different parameters.
+		if base, ok := owner.(genericOwner); ok && base.TypeArgs().Len() > 0 {
+			origin := m.Tree(field.Origin().Type())
+			if override, ok := f.Tree.(Opaque); ok {
+				origin = Opaque{Source: override.Source, Actual: origin}
 			}
-			field := inner.Field(index)
-			f := m.collectField(field, inner.Tag(index), name, omitted, tag, hasTag, comments, index)
-			// A promoted field belongs to its embedded type. Its tags
-			// can use the parameters of that type, even in a generic outer
-			// declaration with different parameters.
-			if base, ok := owner.(genericOwner); ok && base.TypeArgs().Len() > 0 {
-				origin := m.Tree(field.Origin().Type())
-				if override, ok := f.Tree.(Opaque); ok {
-					origin = Opaque{Source: override.Source, Actual: origin}
-				}
-				f.Tree = expandedFrom(m.bindTypeArguments(f.Tree, origin, base.TypeParams(), base.TypeArgs(), genericBody(owner)), origin)
-			} else if inner != st {
-				f.Tree = expandedFrom(f.Tree, nil)
-			}
-			return f
-		},
+			f.Tree = expandedFrom(m.bindTypeArguments(f.Tree, origin, base.TypeParams(), base.TypeArgs(), genericBody(owner)), origin)
+		} else if inner != st {
+			f.Tree = expandedFrom(f.Tree, nil)
+		}
+		return f
 	}
 	mapped, bases, positions, refs := CollectJSONFields(types.Type(st), adapter, extends != nil)
 	*fields = mapped

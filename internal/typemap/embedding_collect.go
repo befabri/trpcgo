@@ -141,3 +141,17 @@ func compareFieldPath(a, b string) int {
 	}
 	return cmp.Compare(len(x), len(y))
 }
+
+// FieldTypes returns the types of the fields that [CollectJSONFields] maps for
+// root when it is written out, those of embedded structs included.
+func FieldTypes[T comparable](root T, a FieldAdapter[T]) []T {
+	var list []T
+	a.Describe = nil
+	a.Lookup = func(T, string) ([]int, bool) { return nil, false }
+	a.Map = func(owner T, index int, _ string, _ bool, _ TSTypeTag, _ bool) Field {
+		list = append(list, a.Fields(owner)[index].Type)
+		return Field{}
+	}
+	CollectJSONFields(root, a, false)
+	return list
+}

@@ -301,8 +301,8 @@ func reflectLeadsTo(t, target reflect.Type, seen map[reflect.Type]bool) bool {
 	case reflect.Pointer, reflect.Slice, reflect.Array:
 		return reflectLeadsTo(t.Elem(), target, seen)
 	case reflect.Struct:
-		for i := range t.NumField() {
-			if reflectLeadsTo(t.Field(i).Type, target, seen) {
+		for _, field := range typemap.FieldTypes(t, reflectFieldAdapter(nil)) {
+			if reflectLeadsTo(field, target, seen) {
 				return true
 			}
 		}
