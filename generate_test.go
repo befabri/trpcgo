@@ -1503,6 +1503,7 @@ type Page[T any] struct {
     After any ` + "`" + `json:"after,omitempty" tstype:"T" zod_omit:"true"` + "`" + `
 }
 type Slugs[T ~string] struct { F Box[*struct { P any ` + "`" + `json:"p,omitempty" tstype:"Record<T, number>"` + "`" + ` }] ` + "`" + `json:"f"` + "`" + ` }
+type Lists[T ~int | ~string] struct { F Box[*struct { P any ` + "`" + `json:"p,omitempty" tstype:"readonly T[]"` + "`" + ` }] ` + "`" + `json:"f"` + "`" + ` }
 type Counts[T ~int] struct { F Box[*struct { P any ` + "`" + `json:"p,omitempty" tstype:"Record<T, number>"` + "`" + ` }] ` + "`" + `json:"f"` + "`" + ` }
 type Event[P any] = struct { Payload any ` + "`" + `json:"payload,omitempty" tstype:"P"` + "`" + ` }
 type SlugBox = Box[Event[Slug]]
@@ -1513,6 +1514,7 @@ type Input struct {
     Either Box[*Either[Slug]] ` + "`" + `json:"either"` + "`" + `
     Slugs Slugs[Slug] ` + "`" + `json:"slugs"` + "`" + `
     Counts Counts[int] ` + "`" + `json:"counts"` + "`" + `
+    Lists Lists[Slug] ` + "`" + `json:"lists"` + "`" + `
     Rows [2]SlugBox ` + "`" + `json:"rows"` + "`" + `
 }`, "check.ts": `import type { output } from 'zod';
 import type { Equal } from './assertions';
@@ -1526,8 +1528,9 @@ export const checks: [
   Equal<Input['either'], { value?: { by: Record<string | number, number> } }>,
   Equal<Input['slugs'], { f: { value?: { p?: Record<string | number, number> } } }>,
   Equal<Input['counts'], Input['slugs']>,
+  Equal<Input['lists'], { f: { value?: { p?: readonly (string | number)[] } } }>,
   Equal<Input['rows'], { value: { payload?: string } }[]>,
-] = [true, true, true, true, true, true, true, true];
+] = [true, true, true, true, true, true, true, true, true];
 `})
 		pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
 		metas := make(map[string]typemap.TypeMeta)
@@ -1538,5 +1541,85 @@ export const checks: [
 		input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
 		writeStaticContract(t, dir, mini, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
 		assertTypeScriptCompiles(t, dir, "check.ts")
+	})
+}
+
+// TypeScript resolves the arguments of an alias at once. A declared pointer to
+// an instance of one, such as type P *List[P], says what the instance stands
+// for, or the alias would refer to itself in a circle.
+func TestRecursivePointersToInstancesCompile(t *testing.T) {
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		dir := t.TempDir()
+		symlinkNodeModules(t, dir)
+		writeTestSources(t, dir, map[string]string{"fixture.go": `package fixture
+type L[T any] []T
+type P *L[P]
+type M[V any] map[string]V
+type PM *M[PM]
+type Wrap[T any] = struct { V T ` + "`" + `json:"v"` + "`" + `; N int ` + "`" + `json:"n"` + "`" + ` }
+type PW *Wrap[PW]
+type Page[T any] []T
+type Tree[T any] *Page[Tree[T]]
+type LP = L[PL]
+type PL *LP
+type AL[T any] = L[T]
+type PA *AL[PA]
+type Q[T any] *struct { N Q[T] ` + "`" + `json:"n"` + "`" + `; V T ` + "`" + `json:"v"` + "`" + ` }
+type PQ *Q[PQ]
+type Tagged[T any] []struct { V T ` + "`" + `json:"v"` + "`" + `; X any ` + "`" + `json:"x,omitempty" tstype:"T" zod_omit:"true"` + "`" + ` }
+type PT *Tagged[PT]
+type State string
+const ( On State = "on"; Off State = "off" )
+type ME[V any] map[State]V
+type PE *ME[PE]
+type QR[T any] *struct { N QR[T] ` + "`" + `json:"n"` + "`" + `; R []T ` + "`" + `json:"r"` + "`" + `; X any ` + "`" + `json:"x,omitempty" tstype:"T" zod_omit:"true"` + "`" + ` }
+type PR *QR[PR]
+type AQ = QR[PZ]
+type PZ *AQ
+type G[T any] *struct { N G[T] ` + "`" + `json:"n"` + "`" + `; B QR[G[T]] ` + "`" + `json:"b"` + "`" + ` }
+type H[T any] *QR[H[T]]
+type Input struct {
+    P P ` + "`" + `json:"p,omitempty"` + "`" + `
+    Map PM ` + "`" + `json:"map,omitempty"` + "`" + `
+    Wrap PW ` + "`" + `json:"wrap,omitempty"` + "`" + `
+    Tree Tree[int8] ` + "`" + `json:"tree,omitempty"` + "`" + `
+    Alias PL ` + "`" + `json:"alias,omitempty"` + "`" + `
+    Aliases PA ` + "`" + `json:"aliases,omitempty"` + "`" + `
+    Pointer PQ ` + "`" + `json:"pointer,omitempty"` + "`" + `
+    Kept PR ` + "`" + `json:"kept,omitempty"` + "`" + `
+    KeptAlias PZ ` + "`" + `json:"keptAlias,omitempty"` + "`" + `
+    Generic H[string] ` + "`" + `json:"generic,omitempty"` + "`" + `
+    Inner G[int] ` + "`" + `json:"inner,omitempty"` + "`" + `
+    Tagged PT ` + "`" + `json:"tagged,omitempty"` + "`" + `
+    Enum PE ` + "`" + `json:"enum,omitempty"` + "`" + `
+}`, "check.ts": `import type { Equal } from './assertions';
+import { InputSchema } from './schemas';
+import type { H, Input, P, PM, PR, PW, Tree } from './trpc';
+export const checks: [
+  Equal<P, P[]>,
+  Equal<PM, { [key: string]: PM }>,
+  Equal<PW, { v?: PW; n: number }>,
+  Equal<Tree<number>, Tree<number>[]>,
+  Equal<PR['r'], PR[]>,
+  Equal<PR['x'], PR | undefined>,
+  Equal<H<string>['r'], H<string>[]>,
+] = [true, true, true, true, true, true, true];
+const input: Input = { p: [[], [[]]], map: { a: { b: {} } }, wrap: { n: 1, v: { n: 2 } }, tree: [[]], kept: { r: [{ r: [] }] }, enum: { on: { off: {} } } };
+const parsed: Input = InputSchema.parse(input);
+void parsed;
+for (const invalid of [{ p: [[1]] }, { map: { a: { b: 1 } } }, { wrap: { n: 1, v: { n: 'x' } } }, { tree: [['x']] }, { kept: { r: [{ r: 1 }] } }]) {
+  if (InputSchema.safeParse(invalid).success) throw new Error('not validated: ' + JSON.stringify(invalid));
+}
+`})
+		pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
+		metas := map[string]typemap.TypeMeta{"example.com/fixture.State": {ConstValues: []string{`"on"`, `"off"`}}}
+		for _, alias := range []string{"Wrap", "LP", "AL", "AQ"} {
+			metas["example.com/fixture."+alias] = typemap.TypeMeta{IsAlias: true}
+		}
+		mapper := typemap.NewMapper(metas)
+		input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
+		writeStaticContract(t, dir, mini, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
+		assertTypeScriptCompiles(t, dir, "check.ts")
+		runTypeScript(t, dir, "check.ts")
 	})
 }

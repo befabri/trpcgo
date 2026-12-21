@@ -277,7 +277,7 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 	} else {
 		d.Kind = TypeDefAlias
 		m.describing.Set(t, true) // As in registerAlias.
-		d.Alias = m.Tree(t.Underlying())
+		d.Alias = m.body(t.Underlying())
 	}
 	m.specializations[id] = specialization{d, t.TypeArgs()}
 }

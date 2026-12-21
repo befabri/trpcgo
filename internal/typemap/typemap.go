@@ -624,14 +624,7 @@ func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 		if pointsNowhere(t) {
 			return Prim{Name: "unknown"}
 		}
-		target := m.shape(ptr.Elem(), written)
-		if t.TypeArgs().Len() == 0 {
-			return expandedFrom(target, nil)
-		}
-		// The tags of the target are those of the generic declaration, as
-		// they are behind a generic alias.
-		origin := m.Tree(t.Origin())
-		return expandedFrom(m.bindTypeArguments(target, origin, t.Origin().TypeParams(), t.TypeArgs(), genericBody(t)), origin)
+		return m.target(t, ptr, written)
 	}
 	if t.TypeArgs().Len() > 0 {
 		return m.instanceTree(t)
@@ -854,12 +847,74 @@ func (m *Mapper) registerAlias(id, name string, underlying types.Type, meta Type
 	// recursive occurrence stops at its name, as it does in reflection.
 	m.describing.Set(obj.Type(), true)
 	params, bounds := declarationTypeParams(obj, underlying)
-	alias := m.Tree(underlying)
+	alias := m.body(underlying)
 	m.defs[id] = TypeDef{ID: id, PkgPath: pkgPath(obj), PkgName: pkgName(obj), Name: name, Kind: TypeDefAlias, Alias: alias,
 		Comment:    meta.Comment,
 		TypeParams: params,
 		Bounds:     bounds,
 	}
+}
+
+// target returns what the defined pointer t points to, written out.
+func (m *Mapper) target(t *types.Named, ptr *types.Pointer, written bool) Type {
+	target := m.shape(ptr.Elem(), written)
+	if t.TypeArgs().Len() == 0 {
+		return expandedFrom(target, nil)
+	}
+	// The tags of the target are those of the generic declaration, as they
+	// are behind a generic alias.
+	origin := m.shape(t.Origin().Underlying(), false)
+	return expandedFrom(m.bindTypeArguments(target, origin, t.Origin().TypeParams(), t.TypeArgs(), genericBody(t)), origin)
+}
+
+// body returns what the declaration of a collection or a defined pointer over
+// underlying says.
+func (m *Mapper) body(underlying types.Type) Type {
+	ptr, ok := underlying.(*types.Pointer)
+	if !ok {
+		return m.Tree(underlying)
+	}
+	// An instance of another declared pointer.
+	if named, ok := types.Unalias(ptr.Elem()).(*types.Named); ok && named.TypeArgs().Len() > 0 {
+		if inner, ok := named.Underlying().(*types.Pointer); ok {
+			body := writtenOut(m.target(named, inner, false))
+			return WithGo(body, m.goInfo(ptr, body))
+		}
+	}
+	return writtenOut(m.Tree(ptr))
+}
+
+// writtenOut returns t, what a declared pointer stands for, without a
+// reference to an instance of another alias at its root. TypeScript resolves
+// the arguments of an alias at once, so type P = List<P> is circular, and
+// type P = P[] is not.
+func writtenOut(t Type) Type {
+	ref, ok := t.(Ref)
+	if !ok {
+		return t
+	}
+	if zod, ok := ref.Zod.(Ref); ref.Alias && ref.Zod != nil || ok && zod.Zod != nil {
+		// What an alias stands for, or the instance it names.
+		if body := writtenOut(ref.Zod); ref.Alias || !sameReference(body, ref.Zod) {
+			return WithGo(body, Info(ref))
+		}
+		return t
+	}
+	if info := Info(ref); len(ref.Args) > 0 && info.Element != nil {
+		switch info.GoKind {
+		case "slice", "array":
+			return WithGo(Array{Elem: info.Element}, info)
+		case "map":
+			return WithGo(Record{Key: info.Key, Value: info.Element, Partial: len(Info(info.Key).EnumValues) > 0}, info)
+		}
+	}
+	return t
+}
+
+func sameReference(a, b Type) bool {
+	x, ok := a.(Ref)
+	y, also := b.(Ref)
+	return ok && also && x.ID == y.ID
 }
 
 // declarationTypeParams returns the type parameters a generic named type or
