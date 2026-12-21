@@ -289,7 +289,7 @@ func declarationBody(def typemap.TypeDef) string {
 // member. The open member keeps the constants as autocomplete suggestions
 // while admitting every value Go allows; validate:"oneof=..." closes the set.
 func unionBody(def typemap.TypeDef) string {
-	underlying := enumUnderlyingField(def).Primitive()
+	underlying := declaredField(def).Primitive()
 	open := underlying
 	// A number intersection cannot serve as a numeric Record index
 	// signature, so only string is intersected with {}.

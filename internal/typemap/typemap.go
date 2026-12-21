@@ -37,7 +37,7 @@ type TypeDef struct {
 	Fields       []Field  // Kind == TypeDefInterface
 	UnionMembers []string // Kind == TypeDefUnion (TS-formatted values)
 
-	Underlying      *Field    // Go metadata of a union's or alias's underlying type.
+	Underlying      Type      // Underlying basic type of a union.
 	Specializations []TypeDef // Concrete generic schemas; TypeScript keeps the generic declaration.
 	Alias           Type      // Right-hand side of a type alias.
 	Bases           []Extend  // Embedded types that the interface extends.
@@ -443,7 +443,6 @@ func (m *Mapper) passTag(schema, name string) {
 func (b *tagBinder) definition(d *TypeDef, origin TypeDef) {
 	if d.Alias != nil {
 		d.Alias = b.bind(d.Alias, origin.Alias)
-		d.Underlying.Tree = d.Alias
 		return
 	}
 	d.Fields = b.bind(Object{Fields: d.Fields}, Object{Fields: origin.Fields}).(Object).Fields
@@ -744,7 +743,7 @@ func (m *Mapper) registerUnion(id, name string, meta TypeMeta, obj types.Object)
 		Kind:         TypeDefUnion,
 		Comment:      meta.Comment,
 		UnionMembers: meta.ConstValues,
-		Underlying:   m.typeField(underlying),
+		Underlying:   m.Tree(underlying),
 		TypeParams:   params,
 		Bounds:       bounds,
 	}
@@ -763,7 +762,6 @@ func (m *Mapper) registerAlias(id, name string, underlying types.Type, meta Type
 	alias := m.Tree(underlying)
 	m.defs[id] = TypeDef{ID: id, PkgPath: pkgPath(obj), PkgName: pkgName(obj), Name: name, Kind: TypeDefAlias, Alias: alias,
 		Comment:    meta.Comment,
-		Underlying: &Field{Tree: alias},
 		TypeParams: params,
 		Bounds:     bounds,
 	}

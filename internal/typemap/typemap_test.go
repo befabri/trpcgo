@@ -187,7 +187,7 @@ func TestContainerElementType(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := NewMapper(nil).typeField(tt.typ).Go().Element
+			got := Info(NewMapper(nil).Tree(tt.typ)).Element
 			if tt.want == "" {
 				if got != nil {
 					t.Errorf("non-container has element metadata: %#v", got)
@@ -205,7 +205,7 @@ func TestContainerElementTypeStruct(t *testing.T) {
 	st := types.NewStruct([]*types.Var{nameField}, []string{`json:"name"`})
 	item := types.NewNamed(types.NewTypeName(0, pkg, "Item", nil), st, nil)
 
-	got := NewMapper(nil).typeField(types.NewSlice(item)).Go().Element
+	got := Info(NewMapper(nil).Tree(types.NewSlice(item))).Element
 	if got == nil || Info(got).GoKind != "struct" {
 		t.Errorf("containerElementType([]Item) = %#v, want struct element", got)
 	}

@@ -1561,7 +1561,7 @@ for (const invalid of [{ ...record, id: "" }, { ...record, errors: [{ message: "
 // and property names that merely spell a parameter do not count as a use.
 func TestTypeParametersMarkUnusedParameters(t *testing.T) {
 	defs := []typemap.TypeDef{
-		{Name: "Kind", Kind: typemap.TypeDefUnion, TypeParams: []string{"P"}, UnionMembers: []string{`"queued"`, `"P"`}, Underlying: &typemap.Field{Tree: typemap.Prim{Name: "string"}}},
+		{Name: "Kind", Kind: typemap.TypeDefUnion, TypeParams: []string{"P"}, UnionMembers: []string{`"queued"`, `"P"`}, Underlying: typemap.Prim{Name: "string"}},
 		{Name: "ID", Kind: typemap.TypeDefAlias, TypeParams: []string{"T"}, Alias: typemap.Prim{Name: "string"}},
 		{Name: "List", Kind: typemap.TypeDefAlias, TypeParams: []string{"T"}, Alias: typemap.Array{Elem: typemap.Param{Name: "T"}}},
 		{Name: "Box", Kind: typemap.TypeDefInterface, TypeParams: []string{"T", "U"}, Fields: []typemap.Field{

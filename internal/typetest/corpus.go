@@ -91,7 +91,7 @@ func (c *Corpus) Check(t *testing.T, fixture string, procs []codegen.ProcEntry, 
 			check(d.Instance)
 		}
 		if d.Underlying != nil {
-			check(d.Underlying.Tree)
+			check(d.Underlying)
 		}
 		for _, s := range d.Specializations {
 			declaration(s)

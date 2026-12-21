@@ -573,15 +573,20 @@ func writeZodMeta(ew *errWriter, def typemap.TypeDef, style typemap.ZodStyle) {
 // every value of the underlying kind, since only a validator such as oneof
 // closes the set of constants.
 func writeZodEnum(ew *errWriter, def typemap.TypeDef, style typemap.ZodStyle) {
-	field := enumUnderlyingField(def)
+	field := declaredField(def)
 	ew.printf("export const %sSchema = %s", def.Name, typemap.ZodType(field, style))
 	writeZodMeta(ew, def, style)
 	ew.println(";")
 }
 
-func enumUnderlyingField(def typemap.TypeDef) typemap.Field {
+// declaredField returns the value an alias or a union declares as a field
+// without rules.
+func declaredField(def typemap.TypeDef) typemap.Field {
+	if def.Kind == typemap.TypeDefAlias {
+		return typemap.Field{Tree: def.Alias}
+	}
 	if def.Underlying != nil {
-		return *def.Underlying
+		return typemap.Field{Tree: def.Underlying}
 	}
 	if def.IsStringUnion() {
 		return typemap.Field{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}}
@@ -594,10 +599,7 @@ func enumUnderlyingField(def typemap.TypeDef) typemap.Field {
 
 func (e zodSchemaEmitter) writeAlias(ew *errWriter, def typemap.TypeDef, cycles map[string]map[string]bool) {
 	style := e.style
-	underlying := typemap.Field{Tree: def.Alias}
-	if def.Underlying != nil {
-		underlying = *def.Underlying
-	}
+	underlying := declaredField(def)
 	e.declares = true
 	zodStr := e.fieldToZod(underlying)
 	if e.rootCollections[def.Name] && !e.arrayContext && !e.skipValidation {

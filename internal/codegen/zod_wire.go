@@ -84,14 +84,8 @@ function $goWireArray(value: unknown, path: readonly PropertyKey[], length: numb
 		switch def.Kind {
 		case typemap.TypeDefInterface:
 			check = "value == null ? undefined : " + zodWireObjectCheck(def.Fields, "value", "path", style, checks)
-		case typemap.TypeDefAlias:
-			field := typemap.Field{Tree: def.Alias}
-			if def.Underlying != nil {
-				field = *def.Underlying
-			}
-			check = zodWireCheck(field, "value", "path", style, checks)
-		case typemap.TypeDefUnion:
-			check = zodWireCheck(enumUnderlyingField(def), "value", "path", style, checks)
+		case typemap.TypeDefAlias, typemap.TypeDefUnion:
+			check = zodWireCheck(declaredField(def), "value", "path", style, checks)
 		default:
 			check = "undefined"
 		}
@@ -210,11 +204,7 @@ function $goMergeArray(raw: unknown, decode: (value: unknown) => unknown): unkno
 		case typemap.TypeDefInterface:
 			expression = zodMergeObjectExpression(def, "value", "previous")
 		case typemap.TypeDefAlias:
-			field := typemap.Field{Tree: def.Alias}
-			if def.Underlying != nil {
-				field = *def.Underlying
-			}
-			expression = zodMergePredicate(field, "value", "previous")
+			expression = zodMergePredicate(declaredField(def), "value", "previous")
 		default:
 			expression = "value === null && previous !== undefined ? previous : value"
 		}

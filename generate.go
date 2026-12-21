@@ -316,7 +316,6 @@ func resolveAliasDefTS(t reflect.Type, key string, defs *reflectDefs) {
 	defs.describing[t] = true
 	body := defs.container(t)
 	d.Alias = typemap.WithGo(body, defs.goInfo(t, body))
-	d.Underlying = &typemap.Field{Tree: d.Alias}
 }
 
 func reflectFieldAdapter(defs *reflectDefs) typemap.FieldAdapter[reflect.Type] {

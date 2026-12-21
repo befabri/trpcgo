@@ -64,10 +64,7 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	}
 	d.Alias = ResolveType(d.Alias, display)
 	d.Instance = ResolveType(d.Instance, display)
-	if d.Underlying != nil {
-		f := ResolveField(*d.Underlying, display)
-		d.Underlying = &f
-	}
+	d.Underlying = ResolveType(d.Underlying, display)
 	d.Specializations = slices.Clone(d.Specializations)
 	for i := range d.Specializations {
 		d.Specializations[i] = ResolveTypeDef(d.Specializations[i], display)
@@ -127,10 +124,6 @@ func JSONStringOption(tag, kind string) bool {
 		}
 	}
 	return false
-}
-
-func (m *Mapper) typeField(t types.Type) *Field {
-	return &Field{Tree: m.Tree(t)}
 }
 
 // A reference to a named collection keeps its underlying children for
@@ -258,7 +251,6 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 		d.Kind = TypeDefAlias
 		m.describing.Set(t, true) // As in registerAlias.
 		d.Alias = m.Tree(t.Underlying())
-		d.Underlying = &Field{Tree: d.Alias}
 	}
 	m.specializations[id] = specialization{d, t.TypeArgs()}
 }

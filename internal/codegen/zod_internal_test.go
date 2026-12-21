@@ -227,7 +227,7 @@ if (!InputSchema.shape.value) throw new Error('object shape API lost');
 
 func TestPublicGoConstantsRemainOpen(t *testing.T) {
 	for _, tc := range []struct{ kind, ts, literal string }{{"string", "string", `"known"`}, {"int8", "number", "1"}} {
-		def := typemap.TypeDef{Name: "Value", Kind: typemap.TypeDefUnion, UnionMembers: []string{tc.literal}, Underlying: &typemap.Field{Tree: typemap.Prim{Name: tc.ts, Go: &typemap.GoInfo{GoKind: tc.kind}}}}
+		def := typemap.TypeDef{Name: "Value", Kind: typemap.TypeDefUnion, UnionMembers: []string{tc.literal}, Underlying: typemap.Prim{Name: tc.ts, Go: &typemap.GoInfo{GoKind: tc.kind}}}
 		var output bytes.Buffer
 		writeTypeDef(newErrWriter(&output), def)
 		open := tc.ts

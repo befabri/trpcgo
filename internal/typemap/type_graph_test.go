@@ -39,7 +39,7 @@ func TestRecursiveNamedContainersRetainIdentity(t *testing.T) {
 	defs := mapper.Defs()
 	expected := map[string]string{"Tree": "Record<string, Tree>", "List": "List[]", "Nodes": "Record<string, Edges>", "Edges": "Nodes[]"}
 	for _, def := range defs {
-		if def.Kind != TypeDefAlias || Print(def.Alias) != expected[def.Name] || def.Underlying == nil || def.Underlying.Go().Element == nil {
+		if def.Kind != TypeDefAlias || Print(def.Alias) != expected[def.Name] || Info(def.Alias).Element == nil {
 			t.Errorf("recursive definition lost metadata: %#v", def)
 		}
 	}
@@ -74,7 +74,7 @@ func TestConcreteGenericMetadataPreservesKindsAndDeclarations(t *testing.T) {
 		if def.Name == "Values" {
 			for _, instance := range def.Specializations {
 				values++
-				if instance.Underlying == nil || Info(instance.Underlying.Go().Element).GoKind != "int8" {
+				if Info(Info(instance.Alias).Element).GoKind != "int8" {
 					t.Fatalf("generic container lost element kind: %#v", instance)
 				}
 			}
@@ -791,10 +791,10 @@ func TestRecursionThroughAnonymousStructsTerminates(t *testing.T) {
 					def = candidate.Specializations[0]
 				}
 			}
-			if Print(def.Alias) != tc.alias || def.Underlying == nil {
+			if Print(def.Alias) != tc.alias {
 				t.Fatalf("recursive definition = %#v, want alias %s", def, tc.alias)
 			}
-			field := inlineField(t, def.Underlying.Go().Element, tc.field)
+			field := inlineField(t, Info(def.Alias).Element, tc.field)
 			if !strings.HasPrefix(Print(field.Tree), tc.def) || field.Go().Element != nil || field.Go().Inline != nil {
 				t.Fatalf("recursive field was expanded past its named reference: %#v", field)
 			}

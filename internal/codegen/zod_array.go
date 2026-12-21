@@ -39,15 +39,7 @@ function $goMergeFixedArray(raw: unknown, previous: unknown, length: number, zer
 		case typemap.TypeDefInterface:
 			expression = zodZeroObject(def)
 		case typemap.TypeDefAlias, typemap.TypeDefUnion:
-			if def.Underlying != nil {
-				expression = zodZeroValue(*def.Underlying)
-			} else if def.Kind == typemap.TypeDefUnion && def.IsStringUnion() {
-				expression = `""`
-			} else if def.Kind == typemap.TypeDefUnion {
-				expression = "0"
-			} else {
-				expression = zodZeroValue(typemap.Field{Tree: def.Alias})
-			}
+			expression = zodZeroValue(declaredField(def))
 		}
 		m.add(fmt.Sprintf("function %s(): unknown { return %s; }", zodZeroPrefix+name, expression))
 	}
@@ -187,8 +179,8 @@ func zodArrayTypes(declarations []typemap.TypeDef, defs map[string]typemap.TypeD
 				visitField(field, context, params)
 			}
 		}
-		if def.Underlying != nil {
-			visitField(*def.Underlying, context, params)
+		if def.Kind != typemap.TypeDefInterface {
+			visitField(declaredField(def), context, params)
 		}
 	}
 	visitField = func(field typemap.Field, context bool, params []string) {
@@ -419,11 +411,7 @@ function $goOmitZeroArray<S extends z.core.$ZodType, W extends z.core.$ZodType>(
 		case typemap.TypeDefInterface:
 			expression = zodArrayStructIsZero(def, "value")
 		case typemap.TypeDefAlias, typemap.TypeDefUnion:
-			field := enumUnderlyingField(def)
-			if def.Kind == typemap.TypeDefAlias && def.Underlying == nil {
-				field = typemap.Field{Tree: def.Alias}
-			}
-			expression = zodArrayIsZero(field, "value")
+			expression = zodArrayIsZero(declaredField(def), "value")
 		}
 		m.add(fmt.Sprintf("function %s%s: boolean { return %s; }", zodIsZeroPrefix+name, typemap.ZodParameters([]string{"value: unknown"}, expression), expression))
 	}

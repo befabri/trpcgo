@@ -166,33 +166,9 @@ func resolveZodDives(defs map[string]typemap.TypeDef, reachable map[string]bool,
 
 func (d *zodDives) definition(def typemap.TypeDef) typemap.TypeDef {
 	def.Fields, _ = d.fields(def.Fields)
-	if def.Alias == nil && def.Underlying == nil {
-		return def
-	}
-	underlying := typemap.Field{Tree: def.Alias}
-	if def.Underlying != nil {
-		underlying = *def.Underlying
-	}
-	scope, err := typemap.FieldValidationScope(underlying)
-	if err != nil {
-		return def
-	}
-	if scope.Element == nil {
-		// The exported schema of a collection validates every struct its
-		// elements reach.
-		scope.Element = zodRootScope(underlying.Go().Element).Element
-	}
-	tree, changed := d.resolve(underlying.Tree, scope)
-	if !changed {
-		return def
-	}
-	underlying.Tree = tree
-	if def.Alias != nil {
-		def.Alias = tree
-	}
-	if def.Underlying != nil {
-		def.Underlying = &underlying
-	}
+	// The exported schema of a collection validates every struct its elements
+	// reach.
+	def.Alias, _ = d.resolve(def.Alias, zodRootScope(typemap.Info(def.Alias).Element))
 	return def
 }
 
@@ -270,9 +246,6 @@ func (d *zodDives) children(t typemap.Type) (element, key typemap.Type, ok bool)
 		}
 		seen[name] = true
 		t = def.Alias
-		if def.Underlying != nil {
-			t = def.Underlying.Tree
-		}
 		if info := typemap.Info(t); info.Element != nil {
 			return d.element(name, info.Element), info.Key, true
 		}
@@ -358,17 +331,10 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 				return err
 			}
 		}
-		if def.Underlying != nil {
-			scope, err := typemap.FieldValidationScope(*def.Underlying)
-			if err != nil {
-				return fmt.Errorf("zod validation %s: %w", path, err)
-			}
-			return checkField(*def.Underlying, scope, path)
+		if def.Kind == typemap.TypeDefInterface {
+			return nil
 		}
-		if def.Kind == typemap.TypeDefAlias {
-			return checkField(typemap.Field{Tree: def.Alias}, typemap.ValidationScope{}, path)
-		}
-		return nil
+		return checkField(declaredField(def), typemap.ValidationScope{}, path)
 	}
 	checkField = func(field typemap.Field, scope typemap.ValidationScope, path string) error {
 		if field.ValidationError != "" {
@@ -602,8 +568,8 @@ func hoistZodCustomPredicates(order []string, defs map[string]typemap.TypeDef, s
 			}
 			field(&value.Fields[i])
 		}
-		if value.Underlying != nil {
-			field(value.Underlying)
+		if value.Kind == typemap.TypeDefAlias {
+			element(value.Alias)
 		}
 		for i := range value.Refinements {
 			if !zodRefinementOmitted(value.Refinements[i], omitted) {
