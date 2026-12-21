@@ -408,3 +408,29 @@ type RecursiveEntry struct {
 type RecursiveEntriesInput struct {
 	Values RecursiveEntries `json:"values" validate:"dive"`
 }
+
+// ContainerSections reaches itself through an alias of a collection.
+type ContainerSection = map[string]*struct {
+	Title    string            `json:"title" validate:"required"`
+	Sections ContainerSections `json:"sections" validate:"max=2,dive,required"`
+}
+
+type ContainerSections []ContainerSection
+
+type ContainerSectionsInput struct {
+	Sections ContainerSections `json:"sections" validate:"dive,dive"`
+}
+
+// ContainerLinks reaches itself through a defined pointer.
+type ContainerLinks []struct {
+	Name string        `json:"name" validate:"required"`
+	Next ContainerLink `json:"next"`
+}
+
+type ContainerLink *struct {
+	Links ContainerLinks `json:"links" validate:"dive"`
+}
+
+type ContainerLinksInput struct {
+	Item ContainerLink `json:"item"`
+}

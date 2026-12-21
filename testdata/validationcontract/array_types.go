@@ -367,3 +367,44 @@ type ArrayClientEmbedded struct {
 type ArrayZeroOmitTimes struct {
 	Values [2]time.Time `json:"values" validate:"omitempty,dive,required"`
 }
+
+// ArraySlots is a named fixed array of structs. The omission tag of a field
+// skips the dive for the zero value.
+type ArraySlots [2]struct {
+	Name string `json:"name" validate:"required"`
+}
+
+type ArraySlotsOmitted struct {
+	Slots ArraySlots   `json:"slots" validate:"omitempty,dive"`
+	Zero  ArraySlots   `json:"zero" validate:"omitzero,dive"`
+	Rows  []ArraySlots `json:"rows" validate:"dive,omitempty,dive"`
+}
+
+// The types below recur below a dive that an omission tag can skip.
+type ArrayRingSlots [2]*struct {
+	Next ArrayRingSlots `json:"next" validate:"omitempty,dive,required"`
+}
+
+type ArrayRingNode struct {
+	Name  string            `json:"name" validate:"required"`
+	Slots [2]*ArrayRingNode `json:"slots" validate:"omitempty,dive,required"`
+}
+
+type ArrayRings struct {
+	Slots ArrayRingSlots `json:"slots" validate:"dive"`
+	Node  ArrayRingNode  `json:"node"`
+}
+
+// ArrayMenuRows reaches a recursive collection inside a fixed array with a
+// dive that adds no rule.
+type ArrayMenu []struct {
+	Label    string    `json:"label" validate:"required"`
+	Children ArrayMenu `json:"children" validate:"dive"`
+}
+
+type ArrayMenuRows struct {
+	Rows [1]struct {
+		Menu  ArrayMenu `json:"menu" validate:"dive"`
+		Plain ArrayMenu `json:"plain"`
+	} `json:"rows" validate:"dive"`
+}

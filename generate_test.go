@@ -1483,3 +1483,36 @@ export const bytes: Equal<Input['x']['p']['g']['p']['h']['p']['i'], string> = tr
 	writeStaticContract(t, dir, false, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
 	assertTypeScriptCompiles(t, dir, "check.ts")
 }
+
+// A defined pointer is left untyped where it recurs. An alias of a collection
+// in between has a schema of its own, which its references name in place of
+// what the pointer cuts short.
+func TestAliasInPointerCycleNamesItsSchema(t *testing.T) {
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		dir := t.TempDir()
+		symlinkNodeModules(t, dir)
+		writeTestSources(t, dir, map[string]string{"fixture.go": `package fixture
+type Links = []struct {
+    Name string ` + "`" + `json:"name" validate:"required"` + "`" + `
+    Next Link ` + "`" + `json:"next"` + "`" + `
+}
+type Link *struct { Links Links ` + "`" + `json:"links" validate:"dive"` + "`" + ` }
+type Input struct { Item Link ` + "`" + `json:"item"` + "`" + ` }`})
+		pkg := parseFixture(t, "example.com/fixture", filepath.Join(dir, "fixture.go"))
+		mapper := typemap.NewMapper(map[string]typemap.TypeMeta{"example.com/fixture.Links": {IsAlias: true}})
+		input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
+		writeStaticContract(t, dir, mini, []codegen.ProcEntry{{Path: "save", ProcType: "mutation", Input: input, Output: typemap.Prim{Name: "string"}}}, mapper.Defs(), codegen.ZodOptions{})
+		writeTestSources(t, dir, map[string]string{"check.ts": `import { InputSchema, LinksSchema } from './schemas';
+import type { Input } from './trpc';
+const input: Input = { item: { links: [{ name: 'a', next: { links: [{ name: 'b' }] } }] } };
+const parsed: Input = InputSchema.parse(input);
+void parsed;
+for (const next of ['junk', { links: [{ name: '' }] }]) {
+  const links = [{ name: 'a', next }];
+  if (InputSchema.safeParse({ item: { links } }).success || LinksSchema.safeParse(links).success) throw new Error('not validated: ' + JSON.stringify(next));
+}
+`})
+		assertTypeScriptCompiles(t, dir, "check.ts")
+		runTypeScript(t, dir, "check.ts")
+	})
+}
