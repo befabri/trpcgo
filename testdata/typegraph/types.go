@@ -446,6 +446,53 @@ type ScopedHolder[Scope any] struct {
 	Value  Scope `json:"value"`
 }
 
+// TagLoop refers to itself with a struct whose tag names its parameter.
+type TagLoop[T any] struct {
+	Value T `json:"value"`
+	Next  *TagLoop[struct {
+		Tagged any `json:"tagged,omitempty" tstype:"T" zod_omit:"true"`
+	}] `json:"next"`
+}
+
+// TagBoxLoop does so with another generic type in between.
+type TagBoxLoop[T any] struct {
+	Value T `json:"value"`
+	Next  *TagBoxLoop[Scoped[struct {
+		Tagged any `json:"tagged,omitempty" tstype:"T[]"`
+	}]] `json:"next"`
+}
+
+// TagTwice passes such a struct through a second generic type.
+type TagTwice[T any] struct {
+	Held TagHolder[struct {
+		Tagged any `json:"tagged,omitempty" tstype:"T" zod_omit:"true"`
+	}] `json:"held"`
+}
+
+type TagHolder[V any] struct {
+	Held Scoped[V] `json:"held"`
+}
+
+// TagRows holds an instance whose client type is written from the Go type, in
+// a fixed array and beside one.
+type TagRows[T any] struct {
+	Rows [2]Scoped[*struct {
+		Tagged any   `json:"tagged,omitempty" tstype:"T" zod_omit:"true"`
+		Items  []int `json:"items"`
+	}] `json:"rows"`
+	Row Scoped[*struct {
+		Tagged any   `json:"tagged,omitempty" tstype:"T" zod_omit:"true"`
+		Items  []int `json:"items"`
+	}] `json:"row"`
+}
+
+type NestedTagInput struct {
+	Loop  TagLoop[ScopeItem]    `json:"loop"`
+	Boxed TagBoxLoop[ScopeItem] `json:"boxed"`
+	Twice TagTwice[ScopeItem]   `json:"twice"`
+	Rows  TagRows[ScopeItem]    `json:"rows"`
+}
+
 // ScopedInput reaches the same instance of ScopedItems through a promoted
 // field and through Other.
 type ScopedInput struct {

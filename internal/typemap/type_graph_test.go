@@ -167,10 +167,9 @@ func TestSpecializationBindsTagsWithoutPositions(t *testing.T) {
 	}
 }
 
-// A tag in a struct passed as a type argument still uses the parameters of
-// the enclosing declaration. A tag alone does not distinguish two Go
-// instantiations that require different TypeScript types, so each reference
-// names a schema with the bindings of its own arguments.
+// A tag in a struct passed as a type argument uses the parameters of the
+// enclosing declaration. All references to one Go instance share its schema,
+// also through a second generic type, so the schema leaves the name unknown.
 func TestNestedArgumentTagBindings(t *testing.T) {
 	pkg := graphTypes(t, `
 type Box[V any] struct { Value V `+"`tstype:\"V\" zod_omit:\"true\"`"+` }
@@ -192,10 +191,9 @@ type Input struct { A Outer[string]; B Outer[int]; C Alias[bool] }`)
 		for i, field := range fields {
 			fields[i] = m.Resolve(field)
 		}
-		want := map[string]bool{
-			"{ Data: string }": true, "{ Data: number }": true,
-			"{ Rows: ReadonlyArray<string> }": true, "{ Rows: ReadonlyArray<number> }": true,
-			"{ Phantom: string }": true, "{ Phantom: number }": true, "{ Via: boolean }": true,
+		want := map[string]int{
+			"{ Data: unknown }": 2, "{ Rows: ReadonlyArray<unknown> }": 2,
+			"{ Phantom: unknown }": 2, "{ Via: unknown }": 1,
 		}
 		schemas := make(map[string]TypeDef)
 		for _, d := range m.Defs() {
@@ -212,10 +210,12 @@ type Input struct { A Outer[string]; B Outer[int]; C Alias[bool] }`)
 				members = &schema
 				if strings.Contains(ref.ID, ".Box[") {
 					got := Print(schema.Fields[0].Tree)
-					if !want[got] || Print(Validated(schema.Fields[0].Tree)) != got {
-						t.Errorf("order %v: Box has %s, actual %s", order, got, Print(Validated(schema.Fields[0].Tree)))
+					if actual := Print(Validated(schema.Fields[0].Tree)); actual != got {
+						t.Errorf("order %v: Box has %s, actual %s", order, got, actual)
 					}
-					delete(want, got)
+					if want[got]--; want[got] == 0 {
+						delete(want, got)
+					}
 					return
 				}
 			}
@@ -235,9 +235,10 @@ type Input struct { A Outer[string]; B Outer[int]; C Alias[bool] }`)
 }
 
 // Go keeps one instance for two identical struct literals written as type
-// arguments, so the three declarations below hold the same field type. Each
-// still binds the tag of the literal it wrote, whichever is mapped first: a
-// parameter of its own, or the package type of that name.
+// arguments, so the three declarations below hold the same field type and
+// share its schema. The client of each still has the tag of the literal it
+// wrote, whichever is mapped first: a parameter of its own, or the package
+// type of that name.
 func TestIdenticalLiteralArgumentsKeepTheirTagScope(t *testing.T) {
 	pkg := graphTypes(t, `
 type Scope struct{ ID int }
@@ -270,8 +271,8 @@ type Input struct { A A[Item]; B B[int]; P Plain }`)
 			box := declared[Schema(holder.Fields[0].Tree).(Ref).ID]
 			client := Print(holder.Fields[0].Tree)
 			schema := Print(Validated(box.Fields[0].Tree).(Object).Fields[0].Tree)
-			if schema != want[i] || client != "Box<{ P: "+want[i]+" }>" {
-				t.Errorf("mapped in the order %v, %s has the tag %s in its schema and the field %s, want %s", order, input.Field(i).Name(), schema, client, want[i])
+			if schema != "unknown" || client != "Box<{ P: "+want[i]+" }>" {
+				t.Errorf("mapped in the order %v, %s has the tag %s in its schema and the field %s, want unknown and %s", order, input.Field(i).Name(), schema, client, want[i])
 			}
 		}
 	}

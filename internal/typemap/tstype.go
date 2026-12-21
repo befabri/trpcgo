@@ -3,8 +3,6 @@ package typemap
 import (
 	"maps"
 	"slices"
-	"strconv"
-	"strings"
 )
 
 // A Type is a TypeScript type the generator writes, kept as a tree until a
@@ -118,14 +116,23 @@ type tagBinder struct {
 	// argument returns what the type parameter name is bound to, as
 	// tagArgument writes it, or nil for a name that is not a parameter.
 	argument func(name string) Type
-	bound    int
+	// supplied does the same for the tags of a type that came in for a
+	// parameter of the origin. Without it those tags stay as they are.
+	supplied func(name string) Type
+	// passed is told each name bound in the arguments of a reference, with
+	// the ID of the schema the reference names.
+	passed func(schema, name string)
+	names  []string // The names bound so far.
 	// foreign is set for the tag of a field another declaration wrote.
 	foreign bool
 }
 
 func (b *tagBinder) bind(t, origin Type) Type {
-	if _, param := origin.(Param); param || origin == nil {
+	if origin == nil {
 		return t
+	}
+	if _, param := origin.(Param); param {
+		return b.supply(t)
 	}
 	switch n := t.(type) {
 	case Opaque:
@@ -136,9 +143,13 @@ func (b *tagBinder) bind(t, origin Type) Type {
 		n.Actual = b.bind(n.Actual, source.Actual)
 		n.Arguments = maps.Clone(n.Arguments)
 		for name, arg := range n.Arguments {
-			n.Arguments[name] = b.bind(arg, source.Arguments[name])
+			if declared, ok := source.Arguments[name]; ok {
+				n.Arguments[name] = b.bind(arg, declared)
+			} else {
+				n.Arguments[name] = b.supply(arg)
+			}
 		}
-		if b.foreign {
+		if b.foreign || b.argument == nil {
 			return n
 		}
 		for name := range n.References() {
@@ -147,7 +158,7 @@ func (b *tagBinder) bind(t, origin Type) Type {
 					n.Arguments = make(map[string]Type)
 				}
 				n.Arguments[name] = arg
-				b.bound++
+				b.names = append(b.names, name)
 			}
 		}
 		return n
@@ -181,21 +192,36 @@ func (b *tagBinder) bind(t, origin Type) Type {
 			return t
 		}
 		// A tag in a struct written as a type argument is in the scope of
-		// the declaration that wrote it. The reference then names its own
-		// copy of the instance's schema; see definitions.bound.
+		// the declaration that wrote it.
 		n.Args = slices.Clone(n.Args)
-		before := b.bound
+		before := len(b.names)
 		for i, arg := range n.Args {
 			n.Args[i] = b.bind(arg, source.Args[i])
+		}
+		if schema, ok := n.Zod.(Ref); ok && !n.Alias && b.passed != nil {
+			for _, name := range b.names[before:] {
+				b.passed(schema.ID, name)
+			}
 		}
 		// Visit the expanded copy of an argument only when it has a
 		// binding. Repeatedly copying an untouched alias can double
 		// the work with each level of nesting.
-		if n.Alias && b.bound != before {
+		if n.Alias && len(b.names) != before {
 			n.Zod = b.bind(n.Zod, source.Zod)
 		}
 		return n
 	}
+	return t
+}
+
+// supply binds the tags of t, a type that came in for a type parameter.
+func (b *tagBinder) supply(t Type) Type {
+	if b.supplied == nil {
+		return t
+	}
+	inner := tagBinder{argument: b.supplied, passed: b.passed}
+	t = inner.bind(t, t)
+	b.names = append(b.names, inner.names...)
 	return t
 }
 
@@ -315,124 +341,6 @@ func writtenFacts(info *GoInfo) *GoInfo {
 		return nil
 	}
 	return &GoInfo{GoKind: info.GoKind, IsPointer: info.IsPointer, ArrayLen: info.ArrayLen}
-}
-
-// bindsTags reports whether a tag in one of the types holds an argument.
-func bindsTags(list ...Type) bool {
-	for _, t := range list {
-		switch n := t.(type) {
-		case Opaque:
-			if len(n.Arguments) > 0 || bindsTags(n.Actual) {
-				return true
-			}
-		case Ref:
-			if bindsTags(n.Args...) {
-				return true
-			}
-		case Array:
-			if bindsTags(n.Elem) {
-				return true
-			}
-		case Record:
-			if bindsTags(n.Key, n.Value) {
-				return true
-			}
-		case Object:
-			for _, f := range n.Fields {
-				if bindsTags(f.Tree) {
-					return true
-				}
-			}
-		case Union:
-			if bindsTags(n.Members...) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// writeTypeKey writes a type argument so that two arguments a schema or a
-// position could write differently never share a key: by the identities of
-// its declarations, with its Go facts and with what its tags are bound to.
-func writeTypeKey(b *strings.Builder, t Type) {
-	facts := func(info *GoInfo) {
-		if info == nil {
-			return
-		}
-		b.WriteByte('@')
-		b.WriteString(info.GoKind)
-		if info.IsPointer {
-			b.WriteByte('*')
-		}
-		if info.ArrayLen != nil {
-			b.WriteString(strconv.FormatInt(*info.ArrayLen, 10))
-		}
-	}
-	list := func(types []Type) {
-		for _, t := range types {
-			writeTypeKey(b, t)
-			b.WriteByte(',')
-		}
-	}
-	switch n := t.(type) {
-	case nil:
-		b.WriteByte('~')
-	case Prim:
-		b.WriteString("p:" + n.Name)
-		facts(n.Go)
-	case Lit:
-		b.WriteString("l:" + n.Value)
-	case Param:
-		b.WriteString("t:" + n.Name)
-	case Ref:
-		b.WriteString("r:" + n.ID + "<")
-		list(n.Args)
-		b.WriteByte('>')
-		if zod, ok := n.Zod.(Ref); ok {
-			b.WriteString("=" + zod.ID)
-		}
-		b.WriteString("#" + n.Instance)
-		facts(n.Go)
-	case Array:
-		b.WriteByte('[')
-		writeTypeKey(b, n.Elem)
-		b.WriteByte(']')
-		facts(n.Go)
-	case Record:
-		b.WriteByte('{')
-		list([]Type{n.Key, n.Value})
-		b.WriteByte('}')
-		if n.Partial {
-			b.WriteByte('?')
-		}
-		facts(n.Go)
-	case Object:
-		b.WriteString("o{")
-		for _, f := range n.Fields {
-			b.WriteString(strconv.Quote(f.Name))
-			if f.Optional {
-				b.WriteByte('?')
-			}
-			b.WriteByte(':')
-			writeTypeKey(b, f.Tree)
-			b.WriteByte(';')
-		}
-		b.WriteByte('}')
-		facts(n.Go)
-	case Union:
-		b.WriteString("u(")
-		list(n.Members)
-		b.WriteByte(')')
-	case Opaque:
-		b.WriteString("x:" + strconv.Quote(n.Source) + "{")
-		for _, name := range slices.Sorted(maps.Keys(n.Arguments)) {
-			b.WriteString(name + "=")
-			writeTypeKey(b, n.Arguments[name])
-			b.WriteByte(';')
-		}
-		b.WriteByte('}')
-	}
 }
 
 // Validated returns the type the schema of a field of type t validates: the

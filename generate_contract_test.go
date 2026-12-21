@@ -595,10 +595,10 @@ void [assigned, items, first, pick, byKey, element, declared];
 }
 
 // A tag is bound in the scope of the declaration that wrote it, whichever
-// reference is mapped first: Go keeps one instance for the identical struct
-// literals of ScopedItems, ScopedCounts and ScopedPlain. The argument a tag
-// takes is written as a field of its type is. Reflection does not retain
-// the parameter name in a tstype tag.
+// reference is mapped first. Go keeps one instance for the identical struct
+// literals of ScopedItems, ScopedCounts and ScopedPlain, so their one schema
+// leaves the name unknown. The argument a tag takes is written as a field of
+// its type is. Reflection does not retain the parameter name in a tstype tag.
 func TestZodTagArgumentsFollowTheirDeclaration(t *testing.T) {
 	script := `
 import type { output } from 'zod';
@@ -610,12 +610,10 @@ type Tag<T extends { held: { value: { tagged?: unknown } } }> = NonNullable<T['h
 const items: Equal<Tag<ScopedInput['items']>, ScopeItem> = true;
 const counts: Equal<Tag<ScopedInput['counts']>, number> = true;
 const plain: Equal<Tag<ScopedInput['plain']>, Scope> = true;
-const parsedItems: Equal<Tag<Parsed['items']>, ScopeItem> = true;
-const parsedCounts: Equal<Tag<Parsed['counts']>, number> = true;
-const parsedPlain: Equal<Tag<Parsed['plain']>, Scope> = true;
-// One binding reached twice is still that binding.
-const promoted: Equal<Tag<Parsed>, { note: string }> = true;
-const other: Equal<Tag<Parsed['other']>, { note: string }> = true;
+const promoted: Equal<Tag<ScopedInput>, { note: string }> = true;
+const other: Equal<Tag<ScopedInput['other']>, { note: string }> = true;
+type Shared = { value: { tagged?: unknown } };
+const shared: Equal<Parsed['held'] | Parsed['other' | 'items' | 'counts' | 'plain']['held'], Shared> = true;
 const pointer: Equal<NonNullable<NonNullable<ScopedInput['pointer']>['tagged']>, ScopeItem[]> = true;
 const parsedPointer: Equal<NonNullable<NonNullable<Parsed['pointer']>['tagged']>, ScopeItem[]> = true;
 // The element of the tag is the type of the field beside it.
@@ -631,12 +629,42 @@ const input: ScopedInput = {
   bytes: { value: { payload: 'AQ==', check: [1, 2] } }, padded: { value: [null, 1] }, text: { value: 'AQ==' },
 };
 const parsed = ScopedInputSchema.parse(input);
-const assigned: ScopedInput = parsed;
+const assigned: Pick<ScopedInput, 'scope' | 'pointer' | 'bytes' | 'padded' | 'text'> = parsed;
 if (parsed.items.held.value.tagged !== input.items.held.value.tagged) throw new Error('unvalidated field was not preserved');
-void [items, counts, plain, parsedItems, parsedCounts, parsedPlain, promoted, other, pointer, parsedPointer, bytes, padded, text, parsedBytes, parsedPadded, assigned];
+void [items, counts, plain, promoted, other, shared, pointer, parsedPointer, bytes, padded, text, parsedBytes, parsedPadded, assigned];
 `
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		generateTypeGraphContract(t, mini, true, []string{"ScopedInput"}, script)
+	})
+}
+
+// A generic type can pass on a struct whose tag names its own parameter: to
+// itself, to another generic type, or into a fixed array, where the client
+// writes the instance out too. No generated file may name the parameter
+// outside the declaration that has it.
+func TestZodNestedTagArgumentsNameNoParameter(t *testing.T) {
+	script := `
+import { NestedTagInputSchema } from './schemas';
+import type { NestedTagInput, ScopeItem } from './trpc';
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+type Loop = NonNullable<NestedTagInput['loop']['next']>;
+const loop: Equal<Loop['value'], { tagged?: ScopeItem }> = true;
+type Boxed = NonNullable<NestedTagInput['boxed']['next']>;
+const boxed: Equal<Boxed['value'], { value: { tagged?: ScopeItem[] } }> = true;
+const twice: Equal<NestedTagInput['twice']['held']['held'], { value: { tagged?: ScopeItem } }> = true;
+const input: NestedTagInput = {
+  loop: { value: { name: 'a' }, next: { value: { tagged: { name: 'b' } } } },
+  boxed: { value: { name: 'a' }, next: { value: { value: { tagged: [{ name: 'b' }] } } } },
+  twice: { held: { held: { value: { tagged: { name: 'a' } } } } },
+  rows: { rows: [{ value: { tagged: 1, items: null } }, { value: null }], row: { value: { tagged: 1, items: [1] } } },
+};
+const parsed = NestedTagInputSchema.parse(input);
+if (parsed.loop.next?.value.tagged !== input.loop.next?.value.tagged) throw new Error('unvalidated field was not preserved');
+if (NestedTagInputSchema.safeParse({ ...input, loop: { value: { name: 1 } } }).success) throw new Error('validated field accepted a number');
+void [loop, boxed, twice];
+`
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		generateTypeGraphContract(t, mini, true, []string{"NestedTagInput"}, script)
 	})
 }
 

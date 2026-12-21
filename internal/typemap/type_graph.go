@@ -276,7 +276,7 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 	m.specializations[id] = specialization{} // Register before walking a recursive body.
 	defer m.definitionScope()()
 	m.names[id] = name
-	m.resolved, m.finished = nil, nil
+	m.resolved = nil
 	d := TypeDef{ID: id, Name: name, PkgPath: pkgPath(t.Obj()), PkgName: pkgName(t.Obj()), Kind: TypeDefInterface, Instance: instance}
 	meta := m.metas[instance.ID]
 	d.Comment = meta.Comment
