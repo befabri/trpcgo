@@ -305,13 +305,13 @@ func zodArrayDeclaredShape(field typemap.Field, scope typemap.ValidationScope, c
 		shape = n
 	case typemap.Ref:
 		name := n.DisplayName()
-		if context && variants.contexts[name] {
-			if wireOnly {
-				name = zodArrayWirePrefix + name
-			} else {
-				name = zodArrayPrefix + name
-			}
-		} else if (wireOnly || variants.collections[name] && scope.Element == nil) && variants.unvalidated[name] {
+		plain := wireOnly || variants.collections[name] && scope.Element == nil
+		switch {
+		case context && variants.contexts[name] && plain:
+			name = zodArrayWirePrefix + name
+		case context && variants.contexts[name]:
+			name = zodArrayPrefix + name
+		case plain && variants.unvalidated[name]:
 			name = zodUnvalidatedPrefix + name
 		}
 		shape = typemap.Ref{ID: schemaShapeName(name, variants.passthrough)}
@@ -321,26 +321,41 @@ func zodArrayDeclaredShape(field typemap.Field, scope typemap.ValidationScope, c
 	default:
 		return typemap.Prim{Name: "unknown"}, false
 	}
+	if !wireOnly && zodArrayOmission(field) != "" {
+		plain, _ := zodArrayDeclaredShape(field, typemap.ValidationScope{}, context, true, variants)
+		if typemap.Print(plain) != typemap.Print(shape) {
+			shape = typemap.Union{Members: []typemap.Type{shape, plain}}
+		}
+	}
 	return shape, nullable
 }
 
 // applyZodArrayRules applies field's rules to base. On a fixed array, required
 // and omitempty test reflect.Value.IsZero: the array is zero only when every
 // element is, and a non-nil empty collection or pointer inside it is nonzero.
+// zodArrayOmission returns the tag that lets the zero value of a fixed array
+// skip the rules after it, dive included, or "". The schema of such a field is
+// a union with a branch no rule applies to.
+func zodArrayOmission(field typemap.Field) string {
+	info := field.Go()
+	if info.ArrayLen == nil {
+		return ""
+	}
+	for _, rule := range field.Validate {
+		if rule.Tag == "omitempty" && !info.IsPointer || rule.Tag == "omitzero" {
+			return rule.Tag
+		}
+	}
+	return ""
+}
+
 func applyZodArrayRules(base string, field typemap.Field, style typemap.ZodStyle, checks *zodSchemaChecks, zeroSchema string) string {
 	if field.Go().ArrayLen == nil {
 		return typemap.ApplyZodRules(base, field, style)
 	}
 	zero := zodArrayIsZero(field, "value")
 	predicate := zodArrayRuleProgram(field, field.Validate, "value", zero)
-	omitted := ""
-	for _, rule := range field.Validate {
-		if rule.Tag == "omitempty" && !field.Go().IsPointer || rule.Tag == "omitzero" {
-			omitted = rule.Tag
-			break
-		}
-	}
-	if omitted != "" {
+	if omitted := zodArrayOmission(field); omitted != "" {
 		// The omission branch skips the later rules, dive included, but still
 		// checks the Go wire type, bounds and known keys.
 		wire := base

@@ -251,7 +251,7 @@ func writeZodShapeTypes(m *zodModule, plan EmitPlan, defs map[string]typemap.Typ
 			case typemap.TypeDefAlias, typemap.TypeDefUnion:
 				underlying := declaredField(def)
 				var scope typemap.ValidationScope
-				if variants.collections[name] && !context && !wireOnly {
+				if variants.collections[name] && !wireOnly {
 					scope = zodRootScope(underlying.Go().Element)
 				}
 				t, _ := zodArrayDeclaredShape(underlying, scope, context, wireOnly, variants)
@@ -432,6 +432,11 @@ func zodUnvalidatedTypes(defs map[string]typemap.TypeDef, reachable, collections
 		}
 	}
 	visitField = func(field typemap.Field, scope typemap.ValidationScope, skip bool) {
+		field.Validate = scope.Rules
+		if !skip && scope.Element != nil && zodArrayOmission(field) != "" {
+			// The branch that no rule applies to.
+			visitField(field, typemap.ValidationScope{}, false)
+		}
 		skip = skip || zodStructOnlyScope(scope.Rules)
 		if field.Go().Inline != nil {
 			visitDefinition(*field.Go().Inline, skip)

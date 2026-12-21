@@ -602,7 +602,7 @@ func (e zodSchemaEmitter) writeAlias(ew *errWriter, def typemap.TypeDef, cycles 
 	underlying := declaredField(def)
 	e.declares = true
 	zodStr := e.fieldToZod(underlying)
-	if e.rootCollections[def.Name] && !e.arrayContext && !e.skipValidation {
+	if e.rootCollections[def.Name] && !e.skipValidation {
 		// The exported schema validates the collection as a procedure input,
 		// the way StructValidator validates every struct its elements reach.
 		zodStr = e.scopedFieldToZod(underlying, zodRootScope(underlying.Go().Element))
@@ -751,7 +751,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			// Without dive, validator never enters the structs that a root
 			// collection's exported schema validates.
 			if e.rootCollections[name] && scope.Element == nil {
-				reference.unvalidated = true
+				reference.unvalidated, reference.skipValidation = true, true
 			}
 			base = reference.schemaName(name) + "Schema"
 			if structOnly == "structonly" {
@@ -765,25 +765,20 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		}
 	}
 	zeroSchema := ""
-	if info.ArrayLen != nil && !e.skipValidation {
-		for _, rule := range f.Validate {
-			if rule.Tag == "omitempty" && !info.IsPointer || rule.Tag == "omitzero" {
-				wireEmitter := e
-				wireEmitter.skipValidation = true
-				wireField := f
-				wireField.Optional, wireField.ValidateOmitempty = false, false
-				wireField.WhenAnyPresent = nil
-				// wrap handles a nil pointer separately. Keep the omission
-				// branch an array, so later rules can read its length.
-				if info.IsPointer {
-					array := info
-					array.IsPointer = false
-					wireField.Tree = typemap.WithGo(wireField.Tree, array)
-				}
-				zeroSchema = wireEmitter.scopedFieldToZod(wireField, typemap.ValidationScope{})
-				break
-			}
+	if !e.skipValidation && zodArrayOmission(f) != "" {
+		wireEmitter := e
+		wireEmitter.skipValidation = true
+		wireField := f
+		wireField.Optional, wireField.ValidateOmitempty = false, false
+		wireField.WhenAnyPresent = nil
+		// wrap handles a nil pointer separately. Keep the omission branch an
+		// array, so later rules can read its length.
+		if info.IsPointer {
+			array := info
+			array.IsPointer = false
+			wireField.Tree = typemap.WithGo(wireField.Tree, array)
 		}
+		zeroSchema = wireEmitter.scopedFieldToZod(wireField, typemap.ValidationScope{})
 	}
 	base = applyZodArrayRules(base, f, style, e.checks, zeroSchema)
 	if a, ok := t.(typemap.Array); ok && info.ArrayLen != nil {
