@@ -21,7 +21,10 @@ Checks follow validator v10.30.6 or newer and are tested on Go 1.26 and Go 1.27.
 
 - `validate:"omitempty"` does not make a key optional; only an optional TypeScript property does. See [Struct Tags](/struct-tags/#json-tags).
 - Rules before an omission tag always run: `required,omitempty,min=3` rejects `""` through `required` and skips only `min`.
-- `omitempty` and `omitzero` on a struct skip its own rules while no field is set. Without them, a struct that is left out is validated as the zero value Go creates.
+- `omitempty` and `omitzero` on a struct skip its own rules while no field is set. Without them, a struct that is left out is validated as the zero value Go creates, so the schema requires the key when that value breaks a rule.
+- On a struct that holds a [type that marshals itself](#types-that-marshal-themselves), `omitempty` and `omitzero` become comments: only Go can tell whether the struct is zero, and the schema applies its rules.
+- On an embedded struct, `omitempty` and `omitzero` have no effect in the schema.
+- `validate:"-"` skips the field and the rules of a struct it holds.
 - `omitnil` skips nil pointers, maps, and slices, and still validates scalar zero values.
 - `omitempty` on a map or slice skips only nil. A present empty collection still runs the later rules.
 - `omitzero` looks through pointers: a pointer to `0` or `""` skips the later rules, and so does an empty map or slice.
@@ -103,10 +106,12 @@ The TypeScript property is a string, and the schema validates the integer with `
 ## Types That Marshal Themselves
 
 - The schema follows the method Go reads the type with: any string for `UnmarshalText`, any JSON for `UnmarshalJSON`. Which strings are valid, only the server knows.
-- A `tstype` on such a field, or on an `any` field, is the type of the parsed value. The schema checks nothing more for it.
+- With `UnmarshalJSON` and no method that writes, the schema follows the Go fields and their rules, as the client's type does.
+- A `tstype` on such a field, on an `any` field, or on a list or a map of them, is the type of the parsed value. The schema checks nothing more for it.
 - A string type with text methods stays a string with its constants and rules.
 - A type that Go does not read as it writes it, for example with `MarshalText` alone, has the TypeScript type of what Go sends and a schema of what Go reads.
-- The rules of the field and of the type's own fields see the value the method made, so they run on the server alone and become comments. `required` and the omission tags still apply to a pointer.
+- The rules of the field and of the type's own fields see the value the method made, so they run on the server alone and become comments. So does a cross-field rule that compares such a value. `required` and the omission tags still apply to a pointer.
+- `unique` on a list or a map of such types compares their JSON, so two spellings of one value count as two. It becomes a comment when the value holds a pointer, as `netip.Addr` does.
 - `required`, `omitempty` and `omitzero` on a fixed array of such types fail generation: how the zero value is written is unknown.
 
 ## Go Versions

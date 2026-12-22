@@ -39,7 +39,7 @@ Pointer fields are optional even without `omitempty`. For named structs, `valida
 
 Optional fields allow omission; they do not automatically include `null`. A nil pointer without `omitempty` can still encode as JSON `null`. Use `omitempty` when nil means “leave this field out,” or explicitly model a nullable TypeScript field when `null` is part of your API.
 
-A list or a map cannot leave a nil pointer out, so its elements include `null`: `[]*User` generates `(User | null)[]`, and `map[string]*User` generates `Record<string, User | null>`. Rules that reject nil, such as `validate:"dive,required"`, keep the element type without it. Use `[]User` when no element is ever nil.
+A list or a map cannot leave a nil pointer out, so its elements include `null`: `[]*User` generates `(User | null)[]`, and `map[string]*User` generates `Record<string, User | null>`. Rules that reject nil, such as `validate:"dive,required"`, keep the element type without it, unless the list is a type of its own. Use `[]User` when no element is ever nil.
 
 ## TypeScript Overrides
 
@@ -64,7 +64,7 @@ type User struct {
 
 Type overrides may include commas, such as `Record<string, unknown>`.
 
-Type overrides only change TypeScript; JSON encoding and Zod validation still follow the Go type.
+Type overrides only change TypeScript; JSON encoding and Zod validation still follow the Go type. Where the schema accepts any JSON, the parsed value has the type of the tag.
 
 `tstype:"-"` also removes the field from the Zod schema, so a strict schema rejects the key even though Go still decodes it. Use `zod_omit:"true"` to keep the key and skip only its client validation, or `json:"-"` to exclude the field from JSON.
 

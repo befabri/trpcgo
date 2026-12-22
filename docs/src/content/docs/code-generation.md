@@ -129,7 +129,7 @@ type Invoice struct {
 }
 ```
 
-The method counts wherever `encoding/json` calls it. A struct that embeds a type gets its methods, so `struct{ time.Time }` is `unknown` and not an object. A method on the pointer type alone, such as `(*big.Int).MarshalJSON`, makes a field that holds the value `unknown`.
+The method counts wherever `encoding/json` calls it, so one type can have two forms: an integer with `MarshalJSON` is `unknown` as a value and a `number` as a map key. A struct that embeds a type gets its methods, so `struct{ time.Time }` is `unknown` and not an object. A method on the pointer type alone, such as `(*big.Int).MarshalJSON`, makes a field that holds the value `unknown`. A string type with text methods stays a string. On Go 1.27, `AppendText` counts as `MarshalText` does.
 
 Go 1.27 accepts letters in names from newer Unicode versions than TypeScript knows. Such a letter is written as `_u` and its code point, as in `T_u1C89`.
 
