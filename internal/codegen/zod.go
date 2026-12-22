@@ -131,14 +131,14 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, declarations []typemap.Type
 	arrayContexts, passthrough := zodArrayTypes(declarations, defsByName, reachable)
 	collections := zodRootCollections(defsByName, reachable)
 	unvalidated := zodUnvalidatedTypes(defsByName, reachable, collections)
-	emitter := zodSchemaEmitter{arrayContexts: arrayContexts, unvalidatedTypes: unvalidated, rootCollections: collections, passthroughTypes: passthrough, style: style, allowUnknownFields: opts.AllowUnknownFields, structRules: structRules, checks: newZodSchemaChecks(), zeros: &zodZeroChecks{defs: defsByName}}
+	emitter := zodSchemaEmitter{arrayContexts: arrayContexts, unvalidatedTypes: unvalidated, rootCollections: collections, passthroughTypes: passthrough, style: style, allowUnknownFields: opts.AllowUnknownFields, structRules: structRules, checks: newZodSchemaChecks(), zeros: newZodZeroChecks(defsByName)}
 	// Every helper is declared here and written only if the module uses it:
 	// integer maps and fixed arrays decode values as Go does before their
 	// schemas validate them.
 	writeZodWireChecks(&body, plan.Order, defsByName, style, emitter.checks, emitter.allowUnknownFields)
 	writeZodMergeHelpers(&body, plan.Order, defsByName, style)
 	writeZodArrayHelpers(&body, plan.Order, defsByName)
-	writeZodArrayRuleHelpers(&body, plan.Order, defsByName)
+	writeZodArrayRuleHelpers(&body, plan.Order, defsByName, style)
 	writeZodRefinementHelpers(&body)
 	writeZodTypedHelper(&body, style)
 	writeZodShapeTypes(&body, plan, defsByName, zodVariants{contexts: arrayContexts, unvalidated: unvalidated, collections: collections, passthrough: passthrough})
@@ -169,7 +169,7 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, declarations []typemap.Type
 		}
 	}
 
-	emitter.zeros.write(&body, emitter)
+	emitter.zeros.write(&body)
 
 	// The schemas have now registered every check they call, and the checks
 	// are declared before them.
@@ -424,7 +424,7 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 					fieldType = "Exclude<" + fieldType + ", undefined>"
 				}
 				zodType = fmt.Sprintf("z.lazy((): %s<%s, %s> => %s)", annotation, fieldType, fieldType, e.fieldToZod(inner))
-				zodType = typemap.ApplyZodOptional(zodType, f, style)
+				zodType = e.optional(zodType, f)
 				break
 			}
 		}
@@ -760,7 +760,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			// object emits this missing-value check.
 			return typemap.ZodOptional(nullable(schema, field), style)
 		}
-		return typemap.ApplyZodOptional(nullable(schema, field), field, style)
+		return e.optional(nullable(schema, field), field)
 	}
 	// A dive composes a named container from its underlying elements.
 	t := schemaContainer(f, scope)
@@ -780,7 +780,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 	case zodTaggedUnknown(f):
 		// No value is wrong, and the parsed one has the type of the tag, as
 		// the procedure input does.
-		return wrap(typemap.ZodTypeFrom("z.custom<"+e.publicType(f)+">()", f, style))
+		return wrap(typemap.ZodTypeFrom("$trpcgoTyped<"+e.publicType(f)+">(z.unknown())", f, style))
 	case info.GoKind == "[]byte" && scope.Element != nil:
 		child := typemap.Field{Tree: info.DiveElement()}
 		bytes := "z.array(" + e.scopedFieldToZod(child, *scope.Element) + ")"

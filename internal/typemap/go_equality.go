@@ -3,6 +3,7 @@ package typemap
 import (
 	"go/types"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -21,6 +22,15 @@ type GoEqualityType struct {
 	ByMethod bool
 	Element  *GoEqualityType
 	Fields   []GoEqualityField
+}
+
+// holdsMethod reports whether the value holds, in place, one that a method of
+// its type writes. Its zero is a string or JSON that only the method knows.
+func (d *GoEqualityType) holdsMethod() bool {
+	if d == nil || d.Pointer {
+		return false
+	}
+	return ByMethod(d.Kind) || d.Element.holdsMethod() || slices.ContainsFunc(d.Fields, func(f GoEqualityField) bool { return f.Type.holdsMethod() })
 }
 
 type GoEqualityField struct {

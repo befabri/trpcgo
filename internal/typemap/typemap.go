@@ -95,6 +95,10 @@ type Field struct {
 	InvalidZod     []ValidateRule // validate rules that cannot be emitted safely
 	ZodOmit        bool           // zod_omit:"true" — exclude from Zod schema
 
+	// ZeroSkipped reports that the field comes from an embedded struct whose
+	// validate tag skips the rules of its fields while the struct is zero.
+	ZeroSkipped bool
+
 	// promoted marks a field of an embedded struct, which another
 	// declaration wrote.
 	promoted bool

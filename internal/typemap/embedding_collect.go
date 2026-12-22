@@ -49,7 +49,7 @@ func CollectJSONFields[T comparable](root T, a FieldAdapter[T], allowExtends boo
 		path, scope         string
 		depth               int
 		inherited, excluded bool
-		skipped             bool // by the validate tag of the embedded field
+		skipped, omitted    bool // by the validate tag of the embedded field
 	}
 	next := []node{{typ: root}}
 	nextCount := map[T]int{root: 1}
@@ -97,10 +97,11 @@ func CollectJSONFields[T comparable](root T, a FieldAdapter[T], allowExtends boo
 					if pointer && !tag.Required {
 						child.scope = path
 					}
-					child.skipped = parent.skipped
+					child.skipped, child.omitted = parent.skipped, parent.omitted
 					if a.Rules != nil {
 						for _, rule := range a.Rules(f.Tag) {
 							child.skipped = child.skipped || StructOnlyZodTag(rule.Tag)
+							child.omitted = child.omitted || !pointer && (rule.Tag == "omitempty" || rule.Tag == "omitzero")
 						}
 					}
 					if !excluded && !parent.inherited && allowExtends && tag.Extends && (a.Declared == nil || a.Declared(base)) {
@@ -124,6 +125,7 @@ func CollectJSONFields[T comparable](root T, a FieldAdapter[T], allowExtends boo
 				if !excluded {
 					candidate.Field = a.Map(parent.typ, index, name, omitted, tag, hasTag)
 					candidate.Field.promoted = parent.depth > 0
+					candidate.Field.ZeroSkipped = parent.omitted
 					if parent.skipped {
 						applyValidateRules(&candidate.Field, skippedRules())
 					}

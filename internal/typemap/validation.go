@@ -3,6 +3,7 @@ package typemap
 import (
 	"cmp"
 	"fmt"
+	"go/types"
 	"reflect"
 	"slices"
 	"strconv"
@@ -371,13 +372,20 @@ func (p *ValidationProgram) tagName() string {
 	return cmp.Or(p.Config.TagName, "validate")
 }
 
+// hasStructRule reports whether the configuration has a rule for the struct
+// that one of names identifies.
+func (p *ValidationProgram) hasStructRule(names []string) bool {
+	return p != nil && slices.ContainsFunc(names, func(name string) bool { return len(p.Config.StructRules[name]) > 0 })
+}
+
 // hasRules reports whether validator finds rules in the struct t, on a field
-// of its own or of a struct it holds. known holds earlier answers.
-func hasRules[T comparable](t T, a FieldAdapter[T], p *ValidationProgram, known map[T]bool) bool {
+// of its own, on t as a whole or in a struct it holds. names returns what a
+// configured struct rule can call a type, and known holds earlier answers.
+func hasRules[T comparable](t T, a FieldAdapter[T], names func(T) []string, p *ValidationProgram, known map[T]bool) bool {
 	if has, ok := known[t]; ok {
 		return has
 	}
-	has := slices.ContainsFunc(a.Fields(t), func(f EmbeddedField[T]) bool {
+	has := p.hasStructRule(names(t)) || slices.ContainsFunc(a.Fields(t), func(f EmbeddedField[T]) bool {
 		if !f.Exported && !f.Embedded {
 			return false
 		}
@@ -389,13 +397,24 @@ func hasRules[T comparable](t T, a FieldAdapter[T], p *ValidationProgram, known 
 			return true
 		}
 		held, isStruct, pointer := a.Struct(f.Type)
-		return isStruct && !pointer && hasRules(held, a, p, known)
+		return isStruct && !pointer && hasRules(held, a, names, p, known)
 	})
 	known[t] = has
 	return has
 }
 
-// ReflectHasRules is hasRules for reflection.
-func ReflectHasRules(t reflect.Type, a FieldAdapter[reflect.Type], p *ValidationProgram, known map[reflect.Type]bool) bool {
-	return hasRules(t, a, p, known)
+func typesHasRules(t types.Type, p *ValidationProgram, known map[types.Type]bool) bool {
+	return hasRules(t, structFields(), func(t types.Type) []string {
+		named, ok := types.Unalias(t).(*types.Named)
+		if !ok {
+			return nil
+		}
+		return []string{named.Obj().Name(), TypeID(named.Obj()), instanceID(named)}
+	}, p, known)
+}
+
+// ReflectHasRules reports whether validator finds rules in the struct t. names
+// returns what a configured struct rule can call a type.
+func ReflectHasRules(t reflect.Type, a FieldAdapter[reflect.Type], names func(reflect.Type) []string, p *ValidationProgram, known map[reflect.Type]bool) bool {
+	return hasRules(t, a, names, p, known)
 }

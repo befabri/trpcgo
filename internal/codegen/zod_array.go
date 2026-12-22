@@ -373,11 +373,10 @@ func zodArrayDeclaredShape(field typemap.Field, scope typemap.ValidationScope, c
 
 // zodZeroOmission returns the tag that lets the zero value of a fixed array
 // or a struct skip the rules after it, dive and those of the struct's fields
-// included, or "". The schema of such a field is a union with a branch no rule
-// applies to.
+// included, or "". The schema of such a field has a branch no rule applies to.
 func zodZeroOmission(field typemap.Field) string {
 	info := field.Go()
-	if info.ArrayLen == nil && (!info.HasRules || zodUnknownZero(info.Equality) != nil) {
+	if info.ArrayLen == nil && !info.HasRules {
 		return ""
 	}
 	for _, rule := range field.Validate {
@@ -393,7 +392,7 @@ func zodZeroOmission(field typemap.Field) string {
 // element is, and a non-nil empty collection or pointer inside it is nonzero.
 func applyZodArrayRules(base string, field typemap.Field, style typemap.ZodStyle, checks *zodSchemaChecks, zeroSchema string) string {
 	if field.Go().ArrayLen == nil && zodZeroOmission(field) == "" {
-		if zodRequiresStruct(field) && zodUnknownZero(field.Go().Equality) == nil {
+		if zodRequiresStruct(field) {
 			return base + ".check(z.refine((value) => !(" + zodArrayIsZero(field, "value") + ")))"
 		}
 		return typemap.ApplyZodRules(base, field, style)
@@ -458,11 +457,26 @@ func zodArrayRuleProgram(field typemap.Field, rules []typemap.ValidateRule, valu
 	return strings.Join(parts, " && ")
 }
 
-func writeZodArrayRuleHelpers(m *zodModule, order []string, defs map[string]typemap.TypeDef) {
-	m.addSource(`// Use the independently compiled wire schema on the omission branch. This
-// retains nil pointer outputs and zeros outside dive's literal constraints.
-function $goOmitZero<S extends z.core.$ZodType, W extends z.core.$ZodType>(schema: S, wire: W, zero: (value: unknown) => boolean) {
-  return z.union([schema, z.pipe(wire, z.custom<z.core.output<W>>(zero))]);
+func writeZodArrayRuleHelpers(m *zodModule, order []string, defs map[string]typemap.TypeDef, style typemap.ZodStyle) {
+	schemaType := "z.ZodType"
+	if style == typemap.ZodMini {
+		schemaType = "z.ZodMiniType"
+	}
+	m.addSource(`// Go validates a struct that is not there as its zero value, so one whose zero
+// breaks a rule has to be there.
+function $goOptionalIf<S extends ` + schemaType + `>(schema: S, valid: boolean) {
+  return valid ? z.optional(schema) : schema;
+}
+
+// The wire schema has no rules, and accepts what Go decodes. The rules of schema
+// apply unless the value is zero, and their issues keep their paths.
+function $goOmitZero<W extends ` + schemaType + `>(schema: z.core.$ZodType, wire: W, zero: (value: unknown) => boolean) {
+  return wire.check((payload) => {
+    if (zero(payload.value)) return;
+    const result = z.safeParse(schema, payload.value);
+    if (result.success) payload.value = result.data as z.core.output<W>;
+    else for (const issue of result.error.issues) payload.issues.push({ ...issue, input: payload.value } as z.core.$ZodRawIssue);
+  });
 }
 `)
 	for _, name := range order {
@@ -539,8 +553,12 @@ func zodArrayZeroExpr(field typemap.Field, value string) string {
 		return zodArrayStructIsZero(*info.Inline, value)
 	}
 	switch info.GoKind {
-	case "map", "slice", "[]byte", "interface", "unknown", "json.RawMessage":
+	case "map", "slice", "[]byte", "interface", "unknown", "json.Number":
 		return "(" + value + " == null)"
+	case "json.RawMessage", typemap.KindText, typemap.KindJSON:
+		// Any JSON there makes a value. The zero that a method writes looks like
+		// one, too, and Go alone can tell.
+		return "(" + value + " === undefined)"
 	case "time.Time":
 		// The element decodes as Go does before reflect.IsZero tests it, so
 		// fractional digits beyond the ninth truncate to zero and an explicit

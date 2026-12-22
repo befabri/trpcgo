@@ -642,7 +642,10 @@ func (d *reflectDefs) goInfo(t reflect.Type, tree typemap.Type) typemap.GoInfo {
 		return info // Nothing outside its methods knows what it holds.
 	}
 	if info.GoKind == "struct" {
-		info.HasRules = typemap.ReflectHasRules(t, reflectFieldAdapter(nil), d.validation, d.withRules)
+		info.HasRules = typemap.ReflectHasRules(t, reflectFieldAdapter(nil), func(t reflect.Type) []string {
+			path := reflectPkgPath(t)
+			return []string{t.Name(), path + "." + t.Name(), reflectTypeName(t)}
+		}, d.validation, d.withRules)
 	}
 	if t.Kind() == reflect.Array {
 		n := int64(t.Len())

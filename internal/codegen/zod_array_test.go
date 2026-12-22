@@ -26,7 +26,7 @@ func TestArrayOmissionPreservesWireChecksAndWidensLiterals(t *testing.T) {
 			checks := newZodSchemaChecks()
 			writeZodMergeHelpers(&helpers, nil, nil, style)
 			writeZodWireChecks(&helpers, nil, nil, style, checks, false)
-			writeZodArrayRuleHelpers(&helpers, nil, nil)
+			writeZodArrayRuleHelpers(&helpers, nil, nil, style)
 			out.WriteString(allStatements(&helpers))
 			schema := applyZodArrayRules("z.array(z.literal(1))", field, style, checks, "z.array(z.int())")
 			runtime, body := typemap.HoistZodRuntimeHelpers(strings.Join(checks.declarations(), "\n") + "\nconst schema = " + schema + ";\n")

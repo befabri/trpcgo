@@ -117,6 +117,19 @@ func ZodMissingValuePredicate(f Field) string {
 	if f.Required {
 		return "false"
 	}
+	if ByMethod(info.GoKind) && !info.IsPointer {
+		// The value is not known, but it is zero. validator ignores a first
+		// required on a struct.
+		for i, rule := range f.Validate {
+			switch {
+			case rule.Tag == "omitempty" || rule.Tag == "omitzero":
+				return "true"
+			case rule.Tag == "required" && (i > 0 || info.ValidatorKind != "struct"):
+				return "false"
+			}
+		}
+		return "true"
+	}
 	zero := ""
 	switch {
 	case info.IsPointer:
@@ -134,7 +147,7 @@ func ZodMissingValuePredicate(f Field) string {
 	case info.GoKind == "time.Time":
 		zero = `"0001-01-01T00:00:00Z"`
 	}
-	if !info.IsPointer && AcceptsAnyJSON(info.GoKind) && !ByMethod(info.GoKind) {
+	if !info.IsPointer && AcceptsAnyJSON(info.GoKind) {
 		zero = "undefined"
 	}
 	if zero == "" {
@@ -599,17 +612,36 @@ func UnsupportedZodRules(rules []ValidateRule) []ValidateRule {
 // parameters.
 func InvalidZodRules(rules []ValidateRule, info GoInfo) []ValidateRule {
 	var invalid []ValidateRule
-	for _, r := range rules {
+	for i, r := range rules {
 		if len(r.Alternatives) > 0 {
 			invalid = append(invalid, InvalidZodRules(r.Alternatives, info)...)
 			continue
 		}
 		if invalidZodRule(r, info.GoKind) || r.Tag == "required" && ByMethod(info.GoKind) && !info.IsPointer ||
-			r.Tag == "unique" && r.Custom == nil && zodUniqueByMethod(Field{Tree: Prim{Go: &info}}, r.Param) {
+			r.Tag == "unique" && r.Custom == nil && zodUniqueByMethod(Field{Tree: Prim{Go: &info}}, r.Param) ||
+			testsZeroStruct(rules, i, info) && info.Equality.holdsMethod() {
 			invalid = append(invalid, r)
 		}
 	}
 	return invalid
+}
+
+// testsZeroStruct reports whether rules[i] asks if a struct is zero and the
+// answer matters: an omission skips the struct's rules, and a required that is
+// not the first rule rejects the zero.
+func testsZeroStruct(rules []ValidateRule, i int, info GoInfo) bool {
+	if info.GoKind != "struct" {
+		return false
+	}
+	switch rules[i].Tag {
+	case "omitempty":
+		return info.HasRules && !info.IsPointer
+	case "omitzero":
+		return info.HasRules
+	case "required":
+		return i > 0 && !info.IsPointer
+	}
+	return false
 }
 
 func invalidZodRule(rule ValidateRule, goKind string) bool {

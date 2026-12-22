@@ -200,6 +200,99 @@ for (const name of ['x', '01']) {
 	})
 }
 
+type ComposedAddress struct {
+	Street string `json:"street" validate:"required"`
+	Email  string `json:"email" validate:"required,email"`
+}
+
+type ComposedEmbed struct {
+	ComposedAddress `validate:"omitempty"`
+	Note            string `json:"note,omitempty"`
+}
+
+type ComposedRange struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+type ComposedInput struct {
+	Name    string          `json:"name" validate:"min=1"`
+	Home    ComposedAddress `json:"home,omitzero"`
+	Billing ComposedAddress `json:"billing" validate:"omitempty"`
+	Other   ComposedEmbed   `json:"other,omitzero"`
+	Extra   any             `json:"extra,omitempty" tstype:"string"`
+	List    []any           `json:"list,omitempty" tstype:"string[]"`
+}
+
+// Go validates a struct that is left out as its zero value. The schema decides
+// that per field, so the object keeps the methods Zod refuses on a refined one,
+// and an omission tag keeps the paths of the issues below it.
+func TestZodAbsentStructsKeepPlainObjectSchemas(t *testing.T) {
+	t.Parallel()
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
+		trpcgo.MustQuery(r, "composed", func(context.Context, ComposedInput) (string, error) { return "", nil })
+		derive := `import { z } from 'zod';
+const picked = schema.pick({ name: true, home: true }), omitted = schema.omit({ home: true }), extended = schema.extend({ name: z.number() });`
+		if mini {
+			derive = `import * as z from 'zod/mini';
+const picked = z.pick(schema, { name: true, home: true }), omitted = z.omit(schema, { home: true }), extended = z.extend(schema, { name: z.number() });`
+		}
+		checkGeneratedZod(t, r, `import { ComposedInputSchema as schema } from './schemas.ts';
+`+derive+`
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+const address = { street: 'a', email: 'a@example.com' }, zero = { street: '', email: '' };
+const valid = { name: 'n', home: address, billing: zero };
+const extra: string | undefined = schema.parse({ ...valid, extra: 'x' }).extra;
+const list: string[] | undefined = schema.parse({ ...valid, list: ['x'] }).list;
+assert(extra === 'x' && list?.length === 1, 'tagged values were lost');
+assert(schema.safeParse(valid).success, 'zero struct behind omitempty was rejected');
+assert(schema.safeParse({ ...valid, billing: address }).success, 'valid struct behind omitempty was rejected');
+assert(!schema.safeParse({ name: 'n', billing: zero }).success && !picked.safeParse({ name: 'n' }).success, 'a missing struct whose zero breaks its rules was accepted');
+assert(picked.safeParse({ name: 'n', home: address }).success && omitted.safeParse({ name: 'n', billing: zero }).success, 'pick or omit changed the schema');
+assert(extended.safeParse({ ...valid, name: 1 }).success, 'extend did not replace a field');
+for (const [billing, path] of [[{ street: 'a' }, 'email'], [{ street: 'a', email: 'x' }, 'email'], [{ street: 1, email: 'a@example.com' }, 'street'], [{ street: '', email: 'a@example.com' }, 'street']] as const) {
+  const result = schema.safeParse({ ...valid, billing });
+  assert(!result.success, 'accepted ' + JSON.stringify(billing));
+  assert(result.error.issues.length === 1 && result.error.issues[0]!.path.join('.') === 'billing.' + path, 'issue at another path: ' + JSON.stringify(result.error.issues));
+}
+for (const io of ['input', 'output'] as const) {
+  type Json = { required?: string[]; $defs?: { ComposedInput?: Json } };
+  const json = z.toJSONSchema(schema, { io }) as Json, root = json.$defs?.ComposedInput ?? json;
+  assert(root.required?.join() === 'name,home,billing', 'JSON Schema requires ' + root.required?.join());
+}
+`)
+	})
+}
+
+type StructRuleInput struct {
+	Range   ComposedRange `json:"range,omitzero"`
+	Skipped ComposedRange `json:"skipped" validate:"omitempty"`
+}
+
+// A configured struct rule runs on the zero value as the tags of its fields do.
+func TestZodStructRulesSeeAbsentStructs(t *testing.T) {
+	t.Parallel()
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini), trpcgo.WithZodValidation(zodconfig.Config{StructRules: map[string][]zodconfig.StructRule{
+			"ComposedRange": {{Predicate: "(value: { start: number; end: number }) => value.end > value.start"}},
+		}}))
+		trpcgo.MustQuery(r, "rules", func(context.Context, StructRuleInput) (string, error) { return "", nil })
+		checkGeneratedZod(t, r, `
+import { StructRuleInputSchema as schema } from './schemas.ts';
+const range = { start: 1, end: 2 }, zero = { start: 0, end: 0 };
+for (const [value, accepted] of [
+  [{ range, skipped: zero }, true], [{ range, skipped: range }, true],
+  [{ range, skipped: { start: 2, end: 1 } }, false], [{ range: zero, skipped: zero }, false], [{ skipped: zero }, false],
+] as const) {
+  if (schema.safeParse(value).success !== accepted) throw new Error(JSON.stringify(value) + ' should be ' + (accepted ? 'accepted' : 'rejected'));
+}
+`)
+	})
+}
+
 type ZodCaseInput struct {
 	Name  string `json:"name" validate:"lowercase,min=1,max=12"`
 	Code  string `json:"code" validate:"uppercase,len=3"`
