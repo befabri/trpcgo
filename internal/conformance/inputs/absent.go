@@ -25,7 +25,7 @@ func init() {
 		judge.Of[FormInput](none, `{"address":{}}`, `{"address":{"street":"","email":""}}`, `{"address":{"street":"a"}}`),
 		judge.Of[HiddenZerosInput](none, empty, other), judge.Of[AbsentArraysInput](none, empty), judge.Of[PaddedNumbersInput](none, `{"numbers":[]}`),
 		judge.Of[ElementsInput](none, `{"p":[{"s":"a"}]}`, `{"p":[{"s":"a","id":"f47ac10b-58cc-4372-a567-0e02b2c3d479"}]}`),
-		judge.Of[RulesFirstInput](none, `{"sized":null}`, `{"sized":[0,0],"distinct":null}`, `{"sized":[0,0],"least":[0,0]}`, `{"sized":[0,1]}`),
+		judge.Of[RulesFirstInput](none, `{"sized":null}`, `{"sized":[0,0],"distinct":null}`, `{"sized":[0,0],"least":[0,0]}`, `{"sized":[0,1]}`), judge.Of[NilUnderDiveInput](none, `{"f":{}}`),
 		judge.Of[OmittedUUIDInput](none, `{"f":{"id":"00000000-0000-0000-0000-000000000000","ok":false}}`),
 		judge.Of[RingInput](`{"e":[{}]}`, `{"e":[{"e":[]}]}`, `{"e":[]}`, `{"e":[{"e":[{}]}]}`),
 	)
@@ -258,4 +258,13 @@ type RulesFirstInput struct {
 	Sized    [2]int `json:"sized" validate:"len=2,omitempty,dive,min=1"`
 	Least    [2]int `json:"least,omitzero" validate:"min=2,omitzero,dive,gt=0"`
 	Distinct [2]int `json:"distinct,omitzero" validate:"omitempty,unique"`
+}
+
+type NilsUnderDive struct {
+	A [2]*[]int `json:"a,omitzero" validate:"dive,dive,min=1"`
+}
+
+// NilUnderDiveInput: dive fails on a nil pointer.
+type NilUnderDiveInput struct {
+	F NilsUnderDive `json:"f,omitzero"`
 }

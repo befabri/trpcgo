@@ -585,6 +585,10 @@ func (e zodSchemaEmitter) zeroScopeValid(field typemap.Field, scope typemap.Vali
 	case !info.IsPointer && info.GoKind == "struct":
 		return e.zeroStructValid(field, scope.Rules)
 	}
+	field.ElementValidate = nil
+	if scope.Element != nil {
+		field.Validate = append(slices.Clone(field.Validate), typemap.ValidateRule{Tag: "dive"}) // It fails on a nil pointer.
+	}
 	missing := typemap.ZodMissingValuePredicate(field)
 	if typemap.HasCustomZodRule(field.Validate) {
 		return zodZero{live: func() string { return missing }}
