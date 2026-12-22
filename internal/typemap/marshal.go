@@ -17,8 +17,9 @@ const (
 	KindJSON = "json" // any JSON
 )
 
-// ownKind reports whether kind is that of a type with a JSON form of its own.
-func ownKind(kind string) bool { return kind == KindText || kind == KindJSON }
+// ByMethod reports whether kind is that of a value that only a method of its
+// type reads.
+func ByMethod(kind string) bool { return kind == KindText || kind == KindJSON }
 
 // A JSONForm says how the generated files describe a type with a JSON form of
 // its own. TypeScript describes what Go sends, and the schema what Go reads.
@@ -29,6 +30,9 @@ type JSONForm struct {
 	// Written is the TypeScript type of what Go sends where the type that
 	// the schema validates is another one, or "".
 	Written string
+	// WrittenByKind reports that Go sends the value by its kind and that a
+	// method reads it.
+	WrittenByKind bool
 }
 
 // ByKind reports whether the type has no form of its own.
@@ -46,6 +50,17 @@ func (f JSONForm) Tree(byKind func() Type) Type {
 	default:
 		t = byKind()
 	}
+	if f.WrittenByKind {
+		written := byKind()
+		if ref, ok := written.(Ref); ok {
+			ref.Zod = t
+			return ref
+		}
+		if prim, ok := written.(Prim); ok {
+			return Opaque{Source: prim.Name, Actual: t}
+		}
+		return Opaque{Source: "unknown", Actual: t}
+	}
 	if f.Written != "" {
 		return Opaque{Source: f.Written, Actual: t}
 	}
@@ -58,6 +73,9 @@ func (f JSONForm) Tree(byKind func() Type) Type {
 // [gojson.Methods.Sent], and byMethod that of [gojson.DecodesByMethod].
 func ValueForm(methods gojson.Methods, isString, addressable, byMethod bool) JSONForm {
 	sent, read := methods.Sent(addressable), gojson.ByKind
+	if isString && methods.MarshalJSON == gojson.NoMethod {
+		sent = gojson.ByKind // a string where the method applies and where not
+	}
 	if byMethod {
 		read = methods.Read()
 	}
@@ -100,6 +118,8 @@ func newForm(sent, read gojson.Form, isString bool) JSONForm {
 	}
 	if sent != read {
 		switch sent {
+		case gojson.ByKind:
+			form.WrittenByKind = true
 		case gojson.AsText:
 			form.Written = "string"
 		default:
@@ -233,21 +253,55 @@ func pointed(t types.Type) types.Type {
 	}
 }
 
+// formed returns the type of t, which is no pointer, in a place where
+// encoding/json gives its values the form given. The declaration of a type
+// describes a plain value. The same type can have another form as a map key, as
+// the element of a slice or behind a pointer, and is written out there.
+func (m *Mapper) formed(t types.Type, form JSONForm, written bool) Type {
+	plain := typesForm(t, false)
+	if form == plain {
+		return m.shape(t, written)
+	}
+	return form.Tree(func() Type {
+		t := types.Unalias(t)
+		if plain.Kind == "" && !isWellKnown(t) {
+			return m.kindShape(t, written) // The declaration goes by the kind as well.
+		}
+		if m.stopsAt(t) {
+			return Prim{Name: "unknown"} // Nothing declares what t holds.
+		}
+		m.describing.Set(t, true)
+		defer m.describing.Delete(t)
+		return m.kindShape(t.Underlying(), written)
+	})
+}
+
+// target returns the type of what a pointer that goes by its kind points to.
+func (m *Mapper) target(t types.Type, written bool) Type {
+	switch form := typesForm(t, false); {
+	case form.ByKind():
+		return m.shape(t, written)
+	case isPointer(t):
+		return m.kindShape(t, written)
+	}
+	return m.formed(t, JSONForm{}, written)
+}
+
+func isWellKnown(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && wellKnownTSTypes[TypeID(named.Obj())] != ""
+}
+
 // ownShape returns the type of t, which has the form given. It has a
 // declaration where a type of its kind without the methods has one.
 func (m *Mapper) ownShape(t types.Type, form JSONForm, written bool) Type {
 	target := pointed(t)
-	if alias, ok := target.(*types.Alias); ok && t != target {
-		return m.shape(alias, written)
+	if t != target || form != typesForm(t, false) {
+		return m.formed(target, form, written)
 	}
 	named, ok := target.(*types.Named)
-	tree := form.Tree(func() Type {
-		if ok && wellKnownTSTypes[TypeID(named.Obj())] != "" {
-			return m.kindShape(named.Underlying(), written)
-		}
-		return m.kindShape(target, written)
-	})
-	if !ok || form.Written != "" || named.TypeArgs().Len() > 0 || named.TypeParams().Len() > 0 {
+	tree := form.Tree(func() Type { return m.kindShape(target, written) })
+	if !ok || form.Written != "" || form.WrittenByKind || named.TypeArgs().Len() > 0 || named.TypeParams().Len() > 0 {
 		return tree
 	}
 	id, name := TypeID(named.Obj()), named.Obj().Name()
@@ -273,15 +327,7 @@ func (m *Mapper) elementTree(t types.Type, written bool) Type {
 		}
 		return m.Tree(t)
 	}
-	tree := m.ownShape(t, form, written)
-	info := m.goInfo(t, tree)
-	if form.Kind != "" {
-		info.GoKind = form.Kind
-	}
-	if tree = WithGo(tree, info); written {
-		return Public(tree)
-	}
-	return tree
+	return m.formedTree(t, form, form.Kind, written)
 }
 
 // keyTree returns the tree of t as the key of a map.
@@ -293,10 +339,20 @@ func (m *Mapper) keyTree(t types.Type, written bool) Type {
 		}
 		return m.Tree(t)
 	}
-	tree := form.Tree(func() Type { return m.kindShape(t, written) })
+	kind := form.Kind
+	if kind == "" {
+		kind = basicKind(t)
+	}
+	return m.formedTree(t, form, kind, written)
+}
+
+// formedTree is formed with the Go facts of t, whose kind is the one given
+// unless that is "".
+func (m *Mapper) formedTree(t types.Type, form JSONForm, kind string, written bool) Type {
+	tree := m.formed(t, form, written)
 	info := m.goInfo(t, tree)
-	if info.GoKind = form.Kind; info.GoKind == "" {
-		info.GoKind = basicKind(t)
+	if kind != "" {
+		info.GoKind = kind
 	}
 	if tree = WithGo(tree, info); written {
 		return Public(tree)

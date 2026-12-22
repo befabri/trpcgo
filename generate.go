@@ -233,28 +233,51 @@ func (d *reflectDefs) shape(t reflect.Type) typemap.Type {
 	return d.kindShape(t)
 }
 
+// formed returns the type of t, which is no pointer, in a place where
+// encoding/json gives its values the form given. It is the formed of the static
+// generator: a declaration describes a plain value, and a type that has another
+// form where it stands is written out.
+func (d *reflectDefs) formed(t reflect.Type, form typemap.JSONForm) typemap.Type {
+	plain := typemap.ReflectForm(t, false)
+	if form == plain {
+		return d.shape(t)
+	}
+	return form.Tree(func() typemap.Type {
+		if plain.Kind == "" && typemap.ReflectWellKnownTS(t) == "" {
+			return d.kindShape(t) // The declaration goes by the kind as well.
+		}
+		if d.describing[t] {
+			return typemap.Prim{Name: "unknown"} // Nothing declares what t holds.
+		}
+		d.describing[t] = true
+		defer delete(d.describing, t)
+		switch t.Kind() {
+		case reflect.Slice, reflect.Array, reflect.Map:
+			return d.container(t)
+		case reflect.Struct:
+			fields, _, _, refs := typemap.CollectJSONFields(t, reflectFieldAdapter(d), false)
+			return typemap.Object{Fields: fields, Refinements: refs}
+		}
+		return typemap.Prim{Name: cmp.Or(reflectKindTS[t.Kind()], "unknown")}
+	})
+}
+
 // ownShape returns the type of t, which has a JSON form of its own. It has a
 // declaration where a type of its kind without the methods has one.
 func (d *reflectDefs) ownShape(t reflect.Type, form typemap.JSONForm) typemap.Type {
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	tree := form.Tree(func() typemap.Type {
-		if typemap.ReflectWellKnownTS(t) != "" {
-			// What the type holds, without its methods.
-			if t.Kind() == reflect.Struct {
-				return typemap.Object{}
-			}
-			return d.container(t)
+	if t.Kind() == reflect.Pointer || form != typemap.ReflectForm(t, false) {
+		for t.Kind() == reflect.Pointer {
+			t = t.Elem()
 		}
-		return d.kindShape(t)
-	})
+		return d.formed(t, form)
+	}
+	tree := form.Tree(func() typemap.Type { return d.kindShape(t) })
 	switch t.Kind() {
 	case reflect.Struct, reflect.Map, reflect.Slice, reflect.Array:
 	default:
 		return tree
 	}
-	if form.Written != "" || t.Name() == "" || strings.Contains(t.Name(), "[") {
+	if form.Written != "" || form.WrittenByKind || t.Name() == "" || strings.Contains(t.Name(), "[") {
 		return tree
 	}
 	key := t.PkgPath() + "." + t.Name()
@@ -271,12 +294,7 @@ func (d *reflectDefs) elementTree(t reflect.Type) typemap.Type {
 	if form == typemap.ReflectForm(t, false) {
 		return d.tree(t)
 	}
-	tree := d.ownShape(t, form)
-	info := d.goInfo(t, tree)
-	if form.Kind != "" {
-		info.GoKind = form.Kind
-	}
-	return typemap.WithGo(tree, info)
+	return d.formedTree(t, form, form.Kind)
 }
 
 // keyTree returns the tree of t as the key of a map.
@@ -285,10 +303,16 @@ func (d *reflectDefs) keyTree(t reflect.Type) typemap.Type {
 	if form == typemap.ReflectForm(t, false) || typemap.ReflectWellKnownKind(t) == "time.Time" {
 		return d.tree(t)
 	}
-	tree := form.Tree(func() typemap.Type { return d.kindShape(t) })
+	return d.formedTree(t, form, cmp.Or(form.Kind, reflectBasicKind(t)))
+}
+
+// formedTree is formed with the Go facts of t, whose kind is the one given
+// unless that is "".
+func (d *reflectDefs) formedTree(t reflect.Type, form typemap.JSONForm, kind string) typemap.Type {
+	tree := d.formed(t, form)
 	info := d.goInfo(t, tree)
-	if info.GoKind = form.Kind; info.GoKind == "" {
-		info.GoKind = reflectBasicKind(t)
+	if kind != "" {
+		info.GoKind = kind
 	}
 	return typemap.WithGo(tree, info)
 }
@@ -299,6 +323,7 @@ func (d *reflectDefs) kindShape(t reflect.Type) typemap.Type {
 	if reflectPointsNowhere(t) {
 		return typemap.Prim{Name: "unknown"}
 	}
+	pointer := t.Kind() == reflect.Pointer
 	for t.Kind() == reflect.Pointer {
 		if t.Name() != "" && reflectLeadsTo(t.Elem(), t, make(map[reflect.Type]bool)) {
 			key := t.PkgPath() + "." + t.Name()
@@ -308,6 +333,9 @@ func (d *reflectDefs) kindShape(t reflect.Type) typemap.Type {
 			return typemap.Ref{ID: key}
 		}
 		t = t.Elem()
+	}
+	if pointer && !typemap.ReflectForm(t, false).ByKind() {
+		return d.formed(t, typemap.JSONForm{})
 	}
 	if ts := typemap.ReflectWellKnownTS(t); ts != "" {
 		return typemap.Prim{Name: ts}
@@ -606,7 +634,7 @@ func (d *reflectDefs) goInfo(t reflect.Type, tree typemap.Type) typemap.GoInfo {
 		t = t.Elem()
 	}
 	info.GoType = t.String()
-	if info.GoKind == typemap.KindText || info.GoKind == typemap.KindJSON {
+	if typemap.ByMethod(info.GoKind) {
 		return info // Nothing outside its methods knows what it holds.
 	}
 	if info.GoKind == "struct" {

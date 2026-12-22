@@ -134,7 +134,7 @@ func ZodMissingValuePredicate(f Field) string {
 	case info.GoKind == "time.Time":
 		zero = `"0001-01-01T00:00:00Z"`
 	}
-	if !info.IsPointer && acceptsAnyJSON(info.GoKind) && !ownKind(info.GoKind) {
+	if !info.IsPointer && AcceptsAnyJSON(info.GoKind) && !ByMethod(info.GoKind) {
 		zero = "undefined"
 	}
 	if zero == "" {
@@ -604,7 +604,7 @@ func InvalidZodRules(rules []ValidateRule, info GoInfo) []ValidateRule {
 			invalid = append(invalid, InvalidZodRules(r.Alternatives, info)...)
 			continue
 		}
-		if invalidZodRule(r, info.GoKind) || r.Tag == "required" && ownKind(info.GoKind) && !info.IsPointer {
+		if invalidZodRule(r, info.GoKind) || r.Tag == "required" && ByMethod(info.GoKind) && !info.IsPointer {
 			invalid = append(invalid, r)
 		}
 	}
@@ -626,7 +626,7 @@ func invalidZodRule(rule ValidateRule, goKind string) bool {
 	if goKind == "json.Number" {
 		goKind = "string"
 	}
-	if ownKind(goKind) {
+	if ByMethod(goKind) {
 		// The rules see the Go value, which only its methods can read from
 		// the JSON. A pointer to it can be nil all the same, so required and
 		// the omissions stay.

@@ -558,7 +558,7 @@ func (m *Mapper) kindShape(t types.Type, written bool) Type {
 		}
 		return Param{Name: typeScriptIdentifier(t.Obj().Name())}
 	case *types.Pointer:
-		return m.shape(t.Elem(), written)
+		return m.target(t.Elem(), written)
 	case *types.Slice:
 		if basic, ok := types.Unalias(t.Elem()).Underlying().(*types.Basic); ok && basic.Kind() == types.Byte {
 			return Prim{Name: "string"}
@@ -568,8 +568,8 @@ func (m *Mapper) kindShape(t types.Type, written bool) Type {
 		return Array{Elem: child(t.Elem())}
 	case *types.Map:
 		record := Record{Key: m.keyTree(t.Key(), written), Value: child(t.Elem())}
-		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[TypeID(named.Obj())].ConstValues) > 0 && typesKeyForm(named).ByKind() {
-			record.Partial = true
+		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[TypeID(named.Obj())].ConstValues) > 0 && typesKeyForm(named).ByKind() && typesForm(named, false).Kind == "" {
+			record.Partial = true // The declaration of the key lists its constants.
 		}
 		return record
 	case *types.Basic:
@@ -640,7 +640,7 @@ func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 		if pointsNowhere(t) {
 			return Prim{Name: "unknown"}
 		}
-		return m.target(t, ptr, written)
+		return m.definedPointer(t, ptr, written)
 	}
 	if t.TypeArgs().Len() > 0 {
 		return m.instanceTree(t)
@@ -871,9 +871,9 @@ func (m *Mapper) registerAlias(id, name string, underlying types.Type, meta Type
 	}
 }
 
-// target returns what the defined pointer t points to, written out.
-func (m *Mapper) target(t *types.Named, ptr *types.Pointer, written bool) Type {
-	target := m.shape(ptr.Elem(), written)
+// definedPointer returns what the defined pointer t points to, written out.
+func (m *Mapper) definedPointer(t *types.Named, ptr *types.Pointer, written bool) Type {
+	target := m.target(ptr.Elem(), written)
 	if t.TypeArgs().Len() == 0 {
 		return expandedFrom(target, nil)
 	}
@@ -893,7 +893,7 @@ func (m *Mapper) body(underlying types.Type) Type {
 	// An instance of another declared pointer.
 	if named, ok := types.Unalias(ptr.Elem()).(*types.Named); ok && named.TypeArgs().Len() > 0 {
 		if inner, ok := named.Underlying().(*types.Pointer); ok {
-			body := writtenOut(m.target(named, inner, false))
+			body := writtenOut(m.definedPointer(named, inner, false))
 			return WithGo(body, m.goInfo(ptr, body))
 		}
 	}

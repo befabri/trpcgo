@@ -154,7 +154,7 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 		t = types.Unalias(declared)
 	}
 	info.GoType = types.TypeString(t, func(p *types.Package) string { return p.Name() })
-	if ownKind(info.GoKind) {
+	if ByMethod(info.GoKind) {
 		return info // Nothing outside its methods knows what it holds.
 	}
 	if a, ok := t.Underlying().(*types.Array); ok {
