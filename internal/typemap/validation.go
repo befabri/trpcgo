@@ -409,7 +409,7 @@ func typesHasRules(t types.Type, p *ValidationProgram, known map[types.Type]bool
 		if !ok {
 			return nil
 		}
-		return []string{named.Obj().Name(), TypeID(named.Obj()), instanceID(named)}
+		return []string{named.Obj().Name(), TypeID(named.Obj()), InstanceID(named)}
 	}, p, known)
 }
 

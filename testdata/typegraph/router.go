@@ -35,14 +35,20 @@ func init() {
 	define[IntegerMapInput]()
 	define[AnonymousMenu]()
 	define[AnonymousRecursionInput]()
+	define[PageInput]()
+	define[ScopedInput]()
+	define[NestedTagInput]()
+	define[DecodedEnumInput]()
+	define[OneofNamedInput]()
+	define[EnumInput]()
+	define[FlagInput]()
 }
 
 // Names returns the name of every fixture Register knows.
 func Names() []string { return slices.Sorted(maps.Keys(registrations)) }
 
-// Register exposes the named fixtures through the public router API so
-// reflection sees the procedure inputs the static mapper reads from types.go.
-// An unknown name panics rather than letting a test silently skip a fixture.
+// Register registers a procedure for each of the named fixtures. An unknown
+// name panics rather than letting a test silently skip a fixture.
 func Register(r *trpcgo.Router, names ...string) {
 	for _, name := range names {
 		register, ok := registrations[name]

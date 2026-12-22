@@ -16,8 +16,8 @@ type Nested struct {
 
 func Router() *trpcgo.Router {
 	r := trpcgo.NewRouter()
-	// The a/b prefixes make the string and int payloads reflect before the
-	// struct ones, so confusing ID with the payload type is caught.
+	// The string and int payloads come before the struct ones, so confusing
+	// ID with the payload type is caught.
 	trpcgo.MustVoidQuery(r, "aString", func(context.Context) (trpcgo.TrackedEvent[string], error) {
 		return trpcgo.Tracked("42", "hello"), nil
 	})

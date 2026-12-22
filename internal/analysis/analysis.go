@@ -52,19 +52,17 @@ type Options struct {
 	ExportedTypes bool
 }
 
+// LoadMode is what the generator reads of a package and of those it imports.
+const LoadMode = packages.NeedName | packages.NeedTypes | packages.NeedSyntax |
+	packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps |
+	packages.NeedModule
+
 // Analyze loads the given Go package patterns and finds all tRPC procedure registrations,
 // along with type metadata (const groups, type aliases, comments). It fails when
 // the patterns match a registration it cannot read and that no //trpcgo:skip
 // comment leaves out, or two of one path that need different clients.
 func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
-	cfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedTypes | packages.NeedSyntax |
-			packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps |
-			packages.NeedModule,
-		Dir: dir,
-	}
-
-	pkgs, err := packages.Load(cfg, patterns...)
+	pkgs, err := packages.Load(&packages.Config{Mode: LoadMode, Dir: dir}, patterns...)
 	if err != nil {
 		return nil, fmt.Errorf("loading packages: %w", err)
 	}
@@ -76,7 +74,6 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	var procedures []Procedure
 	var problems []problem
 	var exported []ExportedType
-	metas := make(map[string]typemap.TypeMeta)
 
 	for _, pkg := range pkgs {
 		if opts.ExportedTypes {
@@ -88,9 +85,6 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 			procedures = append(procedures, found...)
 			problems = append(problems, unread...)
 		}
-
-		extractConstGroups(pkg, metas)
-		extractTypeInfo(pkg, metas)
 	}
 
 	procedures, conflicts := onePerPath(procedures)
@@ -98,13 +92,11 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 		return nil, problemsError(problems)
 	}
 
-	extractImportedTypeInfo(pkgs, metas)
-
 	// packages.Load does not promise an order, and output must not change
 	// between runs.
 	slices.SortFunc(exported, func(a, b ExportedType) int { return cmp.Compare(a.ID, b.ID) })
 
-	return &Result{Procedures: procedures, TypeMetas: metas, ExportedTypes: exported, Warnings: unmatchedWarnings(pkgs)}, nil
+	return &Result{Procedures: procedures, TypeMetas: TypeMetas(pkgs), ExportedTypes: exported, Warnings: unmatchedWarnings(pkgs)}, nil
 }
 
 // sourceError returns the first error of the matched packages and of what they
@@ -144,11 +136,12 @@ func exportedTypes(pkg *packages.Package) []ExportedType {
 	return out
 }
 
-// extractImportedTypeInfo registers metadata for types in packages the matched
-// ones import, limited to the root packages' module so third-party enum types
+// TypeMetas returns what the source says about the types that pkgs declare and
+// about those they import from their own modules, so third-party enum types
 // such as time.Duration never leak in as unions. Only the types conversion
 // reaches are emitted, because registerUnion and registerAlias run lazily.
-func extractImportedTypeInfo(pkgs []*packages.Package, metas map[string]typemap.TypeMeta) {
+func TypeMetas(pkgs []*packages.Package) map[string]typemap.TypeMeta {
+	metas := make(map[string]typemap.TypeMeta)
 	rootModules := make(map[string]bool)
 	rootPkgs := make(map[*packages.Package]bool)
 	for _, pkg := range pkgs {
@@ -156,6 +149,8 @@ func extractImportedTypeInfo(pkgs []*packages.Package, metas map[string]typemap.
 		if pkg.Module != nil && pkg.Module.Path != "" {
 			rootModules[pkg.Module.Path] = true
 		}
+		extractConstGroups(pkg, metas)
+		extractTypeInfo(pkg, metas)
 	}
 
 	packages.Visit(pkgs, func(pkg *packages.Package) bool {
@@ -169,6 +164,7 @@ func extractImportedTypeInfo(pkgs []*packages.Package, metas map[string]typemap.
 		extractTypeInfo(pkg, metas)
 		return true
 	}, nil)
+	return metas
 }
 
 // extractConstGroups appends the TypeScript literal of each constant pkg

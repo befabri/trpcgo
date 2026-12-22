@@ -2,11 +2,10 @@
 // contracts in the library and the go-playground validator oracle in the
 // example server module.
 //
-// Each feature is a pair of files. The *_types.go file holds only Go
-// declarations: the static mapper type-checks those files directly, without
-// loading the module, so they must not import the router. The *_cases.go file
-// declares the feature's cases and registers its input types from init through
-// defineCases, which makes every case visible to both suites at once.
+// Each feature is a pair of files. The *_types.go file holds the input types.
+// The *_cases.go file declares the feature's cases and registers its input
+// types from init through defineCases, which makes every case visible to both
+// suites at once.
 //
 // Add a regression to the feature it belongs to rather than to a new file.
 // Every tag needs an accepted and a rejected control, and a rejection must be
@@ -90,8 +89,8 @@ func defineFixtures(inputs ...fixture) {
 // Cases returns every case using the default validator configuration.
 func Cases() []Case { return slices.Clone(cases) }
 
-// RegisterCases exposes exactly the selected case types to reflection, matching
-// the static mapper's inputs, including when a test isolates a helper dependency.
+// RegisterCases registers a procedure for each type of the selected cases and
+// for no other, so that a test can isolate a helper dependency.
 func RegisterCases(r *trpcgo.Router, cases []Case) {
 	seen := make(map[string]bool)
 	for _, tc := range cases {

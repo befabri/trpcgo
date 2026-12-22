@@ -1,7 +1,5 @@
 package validationcontract
 
-// Keep these input declarations separate from the runtime registrations so the
-// same types can be loaded by both static analysis and reflection.
 type ScalarRequiredInteger struct {
 	Value int `json:"value" validate:"required"`
 }

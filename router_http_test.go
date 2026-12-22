@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -940,7 +938,7 @@ func TestCrossingMergesDoNotWaitForEachOther(t *testing.T) {
 	}
 }
 
-func TestWithOutputParserCodegenReflectionUsesUnknown(t *testing.T) {
+func TestWithOutputParserMakesOutputUnknown(t *testing.T) {
 	r := trpcgo.NewRouter()
 	base := trpcgo.Procedure().WithOutputParser(func(v any) (any, error) {
 		u, _ := v.(User)
@@ -953,15 +951,7 @@ func TestWithOutputParserCodegenReflectionUsesUnknown(t *testing.T) {
 		return User{ID: "1", Name: "Alice"}, nil
 	}, base)
 
-	outputPath := filepath.Join(t.TempDir(), "trpc.ts")
-	if err := r.GenerateTS(outputPath); err != nil {
-		t.Fatalf("GenerateTS failed: %v", err)
-	}
-	data, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ts := string(data)
+	ts := generateTS(t, r)
 
 	if !strings.Contains(ts, "$Query<void, unknown>") {
 		t.Errorf("expected $Query<void, unknown> for untyped WithOutputParser, got:\n%s", ts)

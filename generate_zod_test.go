@@ -1,17 +1,12 @@
 package trpcgo_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -641,16 +636,8 @@ func TestGenerateZodVoidInputProducesNothing(t *testing.T) {
 		return "hi", nil
 	})
 
-	dir := t.TempDir()
-	out := filepath.Join(dir, "zod.ts")
-	if err := r.GenerateZod(out); err != nil {
-		t.Fatalf("GenerateZod: %v", err)
-	}
-
-	if _, err := os.Stat(out); err == nil {
-		data, _ := os.ReadFile(out)
-		t.Logf("Unexpected zod output:\n%s", string(data))
-		t.Error("expected no Zod file when all inputs are void")
+	if zod := generateZod(t, r); zod != "" {
+		t.Errorf("expected no Zod file when all inputs are void, got:\n%s", zod)
 	}
 }
 
@@ -661,12 +648,8 @@ func TestGenerateZodScalarInputsProduceNothing(t *testing.T) {
 	trpcgo.MustQuery(r, "echo", func(_ context.Context, input string) (string, error) { return input, nil })
 	trpcgo.MustQuery(r, "count", func(_ context.Context, input int) (int, error) { return input, nil })
 
-	out := filepath.Join(t.TempDir(), "zod.ts")
-	if err := r.GenerateZod(out); err != nil {
-		t.Fatalf("GenerateZod: %v", err)
-	}
-	if data, err := os.ReadFile(out); err == nil {
-		t.Fatalf("expected no Zod file when no input has a schema, got:\n%s", data)
+	if zod := generateZod(t, r); zod != "" {
+		t.Fatalf("expected no Zod file when no input has a schema, got:\n%s", zod)
 	}
 }
 
@@ -809,34 +792,6 @@ func TestGenerateZodExtends(t *testing.T) {
 		}
 
 	})
-}
-
-func TestGenerateZodStaleFileCleanup(t *testing.T) {
-	dir := t.TempDir()
-	zodOut := filepath.Join(dir, "zod.ts")
-
-	r1 := trpcgo.NewRouter()
-	trpcgo.Mutation(r1, "login", func(_ context.Context, input ZodLoginInput) (string, error) {
-		return "", nil
-	})
-	if err := r1.GenerateZod(zodOut); err != nil {
-		t.Fatalf("GenerateZod (with inputs): %v", err)
-	}
-	if _, err := os.ReadFile(zodOut); err != nil {
-		t.Fatalf("Zod file should exist after generation with inputs: %v", err)
-	}
-
-	r2 := trpcgo.NewRouter()
-	trpcgo.VoidQuery(r2, "ping", func(_ context.Context) (string, error) {
-		return "pong", nil
-	})
-	if err := r2.GenerateZod(zodOut); err != nil {
-		t.Fatalf("GenerateZod (void inputs): %v", err)
-	}
-
-	if _, err := os.ReadFile(zodOut); err == nil {
-		t.Error("stale Zod file should be removed when all inputs are void")
-	}
 }
 
 func TestGenerateZodUnsupportedComment(t *testing.T) {
@@ -1402,31 +1357,10 @@ func TestZodConfigurationAppliedBeforeFieldBinding(t *testing.T) {
 	config := zodconfig.Config{TagName: "binding", Aliases: map[string]string{
 		"requiredText": "required,min=2", "afterStart": "gtfield=Start", "nonemptyList": "min=1,dive,required",
 	}}
-	forEachGeneration(t, func(t *testing.T, mini, static bool) {
-		dir := t.TempDir()
-		symlinkNodeModules(t, dir)
-		if static {
-			pkg := parseFixture(t, "github.com/befabri/trpcgo/testdata/validationconfig", "testdata/validationconfig/types.go")
-			program, err := typemap.CompileValidation(config)
-			if err != nil {
-				t.Fatal(err)
-			}
-			mapper := typemap.NewMapper(nil)
-			mapper.SetValidation(program)
-			input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type())))
-			procs := []codegen.ProcEntry{{Path: "input", ProcType: "query", Input: typemap.Ref{ID: input}, Output: typemap.Prim{Name: "boolean"}}}
-			writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{Validation: program})
-		} else {
-			router := trpcgo.NewRouter(trpcgo.WithZodMini(mini), trpcgo.WithZodValidation(config))
-			trpcgo.MustQuery(router, "input", func(context.Context, fixture.Input) (bool, error) { return true, nil })
-			if err := router.GenerateZod(filepath.Join(dir, "schemas.ts")); err != nil {
-				t.Fatal(err)
-			}
-			if err := router.GenerateTS(filepath.Join(dir, "trpc.ts")); err != nil {
-				t.Fatal(err)
-			}
-		}
-		program := `import { InputSchema } from './schemas';
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini), trpcgo.WithZodValidation(config))
+		trpcgo.MustQuery(r, "input", func(context.Context, fixture.Input) (bool, error) { return true, nil })
+		checkGeneratedFiles(t, r, `import { InputSchema } from './schemas';
 import type { Input } from './trpc';
 const valid: Input={start:1,end:2,child:{name:'ok'},anonymous:{name:'ok'},values:['ok']};
 // @ts-expect-error alias required must remove JSON omitempty optionality
@@ -1437,10 +1371,7 @@ for(const input of [
  {...valid,end:1}, {...valid,child:{}}, {...valid,child:{name:'x'}},
  {...valid,anonymous:{name:''}}, {...valid,values:[]}, {...valid,values:['']}
 ]) {if(InputSchema.safeParse(input).success) throw new Error('configured rule lost: '+JSON.stringify(input));}
-`
-		writeTestSources(t, dir, map[string]string{"main.ts": program})
-		assertTypeScriptCompiles(t, dir, "trpc.ts", "schemas.ts", "main.ts")
-		runTypeScript(t, dir, "main.ts")
+`)
 	})
 }
 
@@ -1456,27 +1387,6 @@ func TestGenerateZodUsesRouterUnknownFieldPolicy(t *testing.T) {
 		}
 		if !strings.Contains(output, expected) {
 			t.Fatalf("strict=%v lost object policy:\n%s", strict, output)
-		}
-	}
-}
-
-func TestInvalidZodConfigurationPreservesFiles(t *testing.T) {
-	r := trpcgo.NewRouter(trpcgo.WithZodValidation(zodconfig.Config{Aliases: map[string]string{"first": "second", "second": "first"}}))
-	trpcgo.MustQuery(r, "input", func(context.Context, fixture.Input) (bool, error) { return true, nil })
-	for _, generate := range []func(string) error{r.GenerateTS, r.GenerateZod} {
-		path := filepath.Join(t.TempDir(), "out.ts")
-		if err := os.WriteFile(path, []byte("previous output"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := generate(path); err == nil {
-			t.Fatal("cyclic configuration accepted")
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(data) != "previous output" {
-			t.Fatalf("invalid configuration overwrote output: %s", data)
 		}
 	}
 }
@@ -1508,8 +1418,6 @@ if (schemas.CustomDynamicInputSchema.safeParse({}).success) throw new Error('mis
 
 // Every alias is a valid module import and also a local in some generated
 // callback or guard, so the original expressions must bind to the import.
-// Both mappers run because only the static one keeps a Go alias as a
-// reference.
 func TestZodCustomPredicateImportHygiene(t *testing.T) {
 	t.Parallel()
 	for _, alias := range []string{"check", "value", "result", "data", "integer"} {
@@ -1627,59 +1535,20 @@ for (const test of cases) {
   if (result.success !== test.valid) throw new Error(test.type + ': ' + test.json + ', expected valid=' + test.valid);
 }
 ` + checks
-	forEachGeneration(t, func(t *testing.T, mini, static bool) {
-		if !static {
-			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
-			register(r)
-			checkGeneratedZod(t, r, script)
-			return
-		}
-		pkg := parseFixture(t, "example.com/fieldcomposition", "testdata/fieldcomposition/types.go")
-		m := typemap.NewMapper(nil)
-		var procs []codegen.ProcEntry
-		seen := map[string]bool{}
-		for _, test := range inputs {
-			if seen[test.Type] {
-				continue
-			}
-			seen[test.Type] = true
-			input := m.Tree(pkg.Scope().Lookup(test.Type).Type())
-			procs = append(procs, codegen.ProcEntry{Path: test.Type, ProcType: "query", Input: input, Output: typemap.Prim{Name: "string"}})
-		}
-		for i := range procs {
-			procs[i].Input = m.Resolve(procs[i].Input)
-		}
-		checkGeneratedZodFile(t, func(path string) error {
-			var out bytes.Buffer
-			if err := codegen.WriteZodSchemas(&out, procs, m.Defs(), zodStyle(mini), codegen.ZodOptions{}); err != nil {
-				return err
-			}
-			return os.WriteFile(path, out.Bytes(), 0o644)
-		}, script)
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
+		register(r)
+		checkGeneratedZod(t, r, script)
 	})
 }
 
 func TestZodSchemaSpecificRecursiveTypes(t *testing.T) {
 	t.Parallel()
-	forEachGeneration(t, func(t *testing.T, mini, static bool) {
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
+		trpcgo.MustQuery(r, "node", func(context.Context, schemaissues.Node) (string, error) { return "", nil })
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
-		if static {
-			pkg := parseFixture(t, "schemaissues", "testdata/schemaissues/types.go")
-			m := typemap.NewMapper(map[string]typemap.TypeMeta{"schemaissues.Tags": {IsAlias: true}, "schemaissues.Links": {IsAlias: true}})
-			input := m.Tree(pkg.Scope().Lookup("Node").Type())
-			procs := []codegen.ProcEntry{{Path: "node", ProcType: "query", Input: m.Resolve(input), Output: typemap.Prim{Name: "string"}}}
-			writeStaticContract(t, dir, mini, procs, m.Defs(), codegen.ZodOptions{})
-		} else {
-			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
-			trpcgo.MustQuery(r, "node", func(context.Context, schemaissues.Node) (string, error) { return "", nil })
-			if err := r.GenerateZod(filepath.Join(dir, "schemas.ts")); err != nil {
-				t.Fatal(err)
-			}
-			if err := r.GenerateTS(filepath.Join(dir, "trpc.ts")); err != nil {
-				t.Fatal(err)
-			}
-		}
 		script := `
 import type * as z from 'zod';
 import { NodeSchema } from './schemas';
@@ -1704,7 +1573,7 @@ for (const input of [{ ...leaf, tags: [{ name: '' }] }, { ...leaf, inline: { z: 
   if (NodeSchema.safeParse(input).success) throw new Error('invalid nested value accepted');
 }
 `
-		writeTestSources(t, dir, map[string]string{"barrel.ts": "export * from './trpc';\nexport * from './schemas';\n", "validate.ts": script})
+		writeTestSources(t, dir, map[string]string{"trpc.ts": generateTS(t, r), "schemas.ts": generateZod(t, r), "barrel.ts": "export * from './trpc';\nexport * from './schemas';\n", "validate.ts": script})
 		assertTypeScriptCompiles(t, dir, "barrel.ts", "validate.ts")
 		runTypeScript(t, dir, "validate.ts")
 	})
@@ -1712,30 +1581,13 @@ for (const input of [{ ...leaf, tags: [{ name: '' }] }, { ...leaf, inline: { z: 
 
 func TestZodNonStructExtendsKeepsOtherSchemas(t *testing.T) {
 	t.Parallel()
-	forEachGeneration(t, func(t *testing.T, mini, static bool) {
-		dir := t.TempDir()
-		symlinkNodeModules(t, dir)
-		if static {
-			pkg := parseFixture(t, "schemaissues", "testdata/schemaissues/types.go")
-			m := typemap.NewMapper(map[string]typemap.TypeMeta{"schemaissues.InlineBase": {IsAlias: true}})
-			var procs []codegen.ProcEntry
-			for _, name := range []string{"NonStructBase", "Tag", "InlineDerived"} {
-				input := m.Tree(pkg.Scope().Lookup(name).Type())
-				procs = append(procs, codegen.ProcEntry{Path: name, ProcType: "query", Input: input, Output: typemap.Prim{Name: "string"}})
-			}
-			for i := range procs {
-				procs[i].Input = m.Resolve(procs[i].Input)
-			}
-			writeStaticContract(t, dir, mini, procs, m.Defs(), codegen.ZodOptions{})
-		} else {
-			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
-			t.Cleanup(func() { _ = r.Close() })
-			trpcgo.MustQuery(r, "time", func(context.Context, schemaissues.NonStructBase) (string, error) { return "", nil })
-			trpcgo.MustQuery(r, "tag", func(context.Context, schemaissues.Tag) (string, error) { return "", nil })
-			trpcgo.MustQuery(r, "inline", func(context.Context, schemaissues.InlineDerived) (string, error) { return "", nil })
-			writeTestSources(t, dir, map[string]string{"trpc.ts": generateTS(t, r), "schemas.ts": generateZod(t, r)})
-		}
-		writeTestSources(t, dir, map[string]string{"check.ts": `
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
+		t.Cleanup(func() { _ = r.Close() })
+		trpcgo.MustQuery(r, "time", func(context.Context, schemaissues.NonStructBase) (string, error) { return "", nil })
+		trpcgo.MustQuery(r, "tag", func(context.Context, schemaissues.Tag) (string, error) { return "", nil })
+		trpcgo.MustQuery(r, "inline", func(context.Context, schemaissues.InlineDerived) (string, error) { return "", nil })
+		checkGeneratedFiles(t, r, `
 import type { NonStructBase, InlineDerived } from './trpc';
 import { NonStructBaseSchema, InlineDerivedSchema, TagSchema } from './schemas';
 const stamp: NonStructBase = NonStructBaseSchema.parse('2026-01-01T00:00:00Z');
@@ -1745,9 +1597,7 @@ TagSchema.parse({name:'ok'});
 if (TagSchema.safeParse({name:''}).success) throw new Error('unrelated validation lost');
 if (InlineDerivedSchema.safeParse({...row, value:''}).success) throw new Error('embedded validation lost');
 void [stamp, value];
-`})
-		assertTypeScriptCompiles(t, dir, "check.ts")
-		runTypeScript(t, dir, "check.ts")
+`)
 	})
 }
 
@@ -1775,8 +1625,8 @@ func registerMalformedScope[T any](r *trpcgo.Router) {
 	trpcgo.MustQuery(r, "scope", func(context.Context, T) (bool, error) { return true, nil })
 }
 
-// The invalid directive must survive both mappers until grammar validation. In
-// particular, a malformed dive must not disappear at the first split.
+// The invalid directive must survive until grammar validation. In particular, a
+// malformed dive must not disappear at the first split.
 func TestZodMalformedDirectiveContract(t *testing.T) {
 	for _, tc := range []struct {
 		tag, message string
@@ -1788,10 +1638,7 @@ func TestZodMalformedDirectiveContract(t *testing.T) {
 		{"omitempty|required", "omitempty cannot be used in an OR group", registerMalformedScope[malformedOmitAlternative]},
 		{"omitempty=,required", "omitempty does not accept a parameter", registerMalformedScope[malformedOmitEmptyParam]},
 	} {
-		t.Run(tc.tag, func(t *testing.T) {
-			source := fmt.Sprintf("type Input struct { Value []string `json:\"value\" validate:%q` }", tc.tag)
-			assertZodScopeError(t, source, tc.register, ".value: "+tc.message)
-		})
+		t.Run(tc.tag, func(t *testing.T) { assertZodScopeError(t, tc.register, ".value: "+tc.message) })
 	}
 }
 
@@ -1807,45 +1654,25 @@ type diveTreeKeysInput struct {
 
 func TestZodDivePastDescribedElementsContract(t *testing.T) {
 	t.Run("bytes", func(t *testing.T) {
-		assertZodScopeError(t, "type Input struct { Value []byte `json:\"value\" validate:\"dive,dive\"` }",
-			registerMalformedScope[diveBytesInput], ".value[]: dive requires an array, slice or map, got number")
+		assertZodScopeError(t, registerMalformedScope[diveBytesInput], ".value[]: dive requires an array, slice or map, got number")
 	})
 	t.Run("recursive map keys", func(t *testing.T) {
-		assertZodScopeError(t, "type Tree map[string]Tree; type Input struct { Value Tree `json:\"value\" validate:\"dive,dive,keys,dive,endkeys\"` }",
-			registerMalformedScope[diveTreeKeysInput], ".value[]{key}: dive requires an array, slice or map, got string")
+		assertZodScopeError(t, registerMalformedScope[diveTreeKeysInput], ".value[]{key}: dive requires an array, slice or map, got string")
 	})
 }
 
-// Both generators reject a malformed scope at its field path before writing
-// any part of the module.
-func assertZodScopeError(t *testing.T, source string, register func(*trpcgo.Router), want string) {
+// assertZodScopeError checks that generation rejects a malformed scope at its
+// path below the input type.
+func assertZodScopeError(t *testing.T, register func(*trpcgo.Router), want string) {
 	t.Helper()
-	fset := token.NewFileSet()
-	syntax, err := parser.ParseFile(fset, "input.go", "package contract; "+source, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pkg := typeCheck(t, "contract", fset, []*ast.File{syntax})
 	forEachStyle(t, func(t *testing.T, mini bool) {
-		router := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
-		t.Cleanup(func() { _ = router.Close() })
-		register(router)
-		path := filepath.Join(t.TempDir(), "schemas.ts")
-		if err := router.GenerateZod(path); err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("reflection diagnostic=%v; want %q", err, want)
-		}
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("rejected scope wrote a schema module: %v", err)
-		}
-		mapper := typemap.NewMapper(nil)
-		input := mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("Input").Type()))
-		var out bytes.Buffer
-		err := codegen.WriteZodSchemas(&out, []codegen.ProcEntry{{Input: input}}, mapper.Defs(), zodStyle(mini), codegen.ZodOptions{})
-		if err == nil || !strings.Contains(err.Error(), "Input"+want) {
-			t.Fatalf("static diagnostic=%v; want %q", err, "Input"+want)
-		}
-		if out.Len() != 0 {
-			t.Fatalf("invalid scope wrote a partial schema: %s", &out)
+		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
+		t.Cleanup(func() { _ = r.Close() })
+		register(r)
+		scope, _ := r.BuildProcedureMap().Lookup("scope")
+		want := scope.InputType().Name() + want
+		if _, _, err := renderRouter(t.Name(), r); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("diagnostic=%v; want %q", err, want)
 		}
 	})
 }
@@ -1867,9 +1694,7 @@ func TestZodModuleRejectsOlderZodAtCompileTime(t *testing.T) {
 		})
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
-		if err := r.GenerateZod(filepath.Join(dir, "schemas.ts")); err != nil {
-			t.Fatal(err)
-		}
+		writeTestSources(t, dir, map[string]string{"schemas.ts": generateZod(t, r)})
 		assertTypeScriptCompiles(t, dir, "schemas.ts")
 		minimum := codegen.ZodMinimumVersion
 		writeTestSources(t, dir, map[string]string{

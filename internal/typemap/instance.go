@@ -6,11 +6,11 @@ import (
 	"strings"
 )
 
-// instanceID uses the spelling the Go compiler records in reflect.Type.Name.
+// InstanceID uses the spelling the Go compiler records in reflect.Type.Name.
 // It must distinguish Go arguments even when they generate the same TypeScript
 // type (int8 and int16), and ignore aliases even inside composite arguments.
 // Reflection exposes the instantiated name but no list of type arguments.
-func instanceID(t *types.Named) string {
+func InstanceID(t *types.Named) string {
 	id := TypeID(t.Obj())
 	if t.TypeArgs().Len() == 0 {
 		return id
@@ -23,7 +23,7 @@ func instanceID(t *types.Named) string {
 }
 
 // aliasInstanceID identifies an instantiation of a generic alias by its Go
-// type arguments as written. Unlike instanceID it leaves an alias among them
+// type arguments as written. Unlike InstanceID it leaves an alias among them
 // by its name: an alias of a struct that holds its argument twice would
 // double the identity at every level of nesting.
 func aliasInstanceID(t *types.Alias) string {
@@ -33,7 +33,7 @@ func aliasInstanceID(t *types.Alias) string {
 func argumentID(t types.Type) string {
 	switch t := types.Unalias(t).(type) {
 	case *types.Named:
-		return instanceID(t)
+		return InstanceID(t)
 	case *types.Basic:
 		return types.Typ[t.Kind()].String()
 	case *types.Pointer:

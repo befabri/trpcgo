@@ -15,11 +15,9 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/befabri/trpcgo"
-	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/tstest"
 	"github.com/befabri/trpcgo/internal/typemap"
@@ -94,81 +92,65 @@ const results = cases.map(test => {
 });
 ` + strings.Join(c.assertions, "\n") + "\nconsole.log(JSON.stringify(results));\n"
 
-	staticPkg := validationContractTypes(t)
-	for _, mini := range []bool{false, true} {
-		for _, static := range []bool{false, true} {
-			t.Run(zodStyleName(mini)+"/"+mapperName(static), func(t *testing.T) {
-				dir := t.TempDir()
-				symlinkNodeModules(t, dir)
-				copyTypeScriptAssertions(t, dir)
-				writeTestSources(t, dir, c.files)
-				output := filepath.Join(dir, "schemas.ts")
-				if static {
-					writeStaticValidationContract(t, staticPkg, c.cases, mini, output, c.config)
-				} else {
-					r := trpcgo.NewRouter(trpcgo.WithZodMini(mini), trpcgo.WithZodValidation(c.config))
-					t.Cleanup(func() { _ = r.Close() })
-					validationcontract.RegisterCases(r, c.cases)
-					if err := r.GenerateZod(output); err != nil {
-						t.Fatal(err)
-					}
-				}
-				if source, err := os.ReadFile(output); err != nil {
-					t.Fatal(err)
-				} else {
-					for _, helper := range c.absent {
-						if bytes.Contains(source, []byte(helper)) {
-							t.Fatalf("generated module unexpectedly declares %s", helper)
-						}
-					}
-				}
-				writeTestSources(t, dir, map[string]string{"validate.ts": script})
-				// Separate subtests, so a compile failure does not hide a runtime
-				// mismatch in the same module.
-				t.Run("compile", func(t *testing.T) {
-					assertTypeScriptCompiles(t, dir, "schemas.ts", "validate.ts")
-				})
-				t.Run("construction", func(t *testing.T) {
-					assertValidationBuildsNoSchemas(t, dir, mini, encoded)
-				})
-				t.Run("runtime", func(t *testing.T) {
-					data := runTypeScript(t, dir, "validate.ts")
-					type result struct {
-						Success   bool            `json:"success"`
-						Data      json.RawMessage `json:"data"`
-						Exception *string         `json:"exception"`
-					}
-					var results []result
-					if err := json.Unmarshal(data, &results); err != nil {
-						t.Fatalf("invalid contract results: %v\n%s", err, data)
-					}
-					if len(results) != len(c.cases) {
-						t.Fatalf("executed %d cases, want %d", len(results), len(c.cases))
-					}
-					for i, tc := range c.cases {
-						t.Run(tc.Name, func(t *testing.T) {
-							// JSON.parse discards what Go decodes from raw text alone,
-							// such as a repeated key. TestValidationContractMatchesGo in
-							// examples/start-trpc/server checks those cases against Go.
-							if tc.Raw {
-								t.Skip("raw JSON text is checked against Go only")
-							}
-							object := results[i]
-							if object.Exception != nil {
-								t.Fatalf("%s %s: safeParse threw: %s", tc.Type, tc.JSON, *object.Exception)
-							}
-							if object.Success != tc.Valid {
-								t.Fatalf("%s %s: Zod accepted=%v, Go contract=%v", tc.Type, tc.JSON, object.Success, tc.Valid)
-							}
-							if tc.Valid {
-								assertGoValue(t, tc, object.Data)
-							}
-						})
-					}
-				})
-			})
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		dir := t.TempDir()
+		symlinkNodeModules(t, dir)
+		copyTypeScriptAssertions(t, dir)
+		writeTestSources(t, dir, c.files)
+		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini), trpcgo.WithZodValidation(c.config))
+		t.Cleanup(func() { _ = r.Close() })
+		validationcontract.RegisterCases(r, c.cases)
+		schemas := generateZod(t, r)
+		for _, helper := range c.absent {
+			if strings.Contains(schemas, helper) {
+				t.Fatalf("generated module unexpectedly declares %s", helper)
+			}
 		}
-	}
+		writeTestSources(t, dir, map[string]string{"schemas.ts": schemas, "validate.ts": script})
+		// Separate subtests, so a compile failure does not hide a runtime
+		// mismatch in the same module.
+		t.Run("compile", func(t *testing.T) {
+			assertTypeScriptCompiles(t, dir, "schemas.ts", "validate.ts")
+		})
+		t.Run("construction", func(t *testing.T) {
+			assertValidationBuildsNoSchemas(t, dir, mini, encoded)
+		})
+		t.Run("runtime", func(t *testing.T) {
+			data := runTypeScript(t, dir, "validate.ts")
+			type result struct {
+				Success   bool            `json:"success"`
+				Data      json.RawMessage `json:"data"`
+				Exception *string         `json:"exception"`
+			}
+			var results []result
+			if err := json.Unmarshal(data, &results); err != nil {
+				t.Fatalf("invalid contract results: %v\n%s", err, data)
+			}
+			if len(results) != len(c.cases) {
+				t.Fatalf("executed %d cases, want %d", len(results), len(c.cases))
+			}
+			for i, tc := range c.cases {
+				t.Run(tc.Name, func(t *testing.T) {
+					// JSON.parse discards what Go decodes from raw text alone,
+					// such as a repeated key. TestValidationContractMatchesGo in
+					// examples/start-trpc/server checks those cases against Go.
+					if tc.Raw {
+						t.Skip("raw JSON text is checked against Go only")
+					}
+					object := results[i]
+					if object.Exception != nil {
+						t.Fatalf("%s %s: safeParse threw: %s", tc.Type, tc.JSON, *object.Exception)
+					}
+					if object.Success != tc.Valid {
+						t.Fatalf("%s %s: Zod accepted=%v, Go contract=%v", tc.Type, tc.JSON, object.Success, tc.Valid)
+					}
+					if tc.Valid {
+						assertGoValue(t, tc, object.Data)
+					}
+				})
+			}
+		})
+	})
 }
 
 // assertGoValue checks that Go decodes a parsed output to the value it decodes
@@ -305,69 +287,6 @@ if (calls.size > 0) throw new Error('validation built schemas: ' + JSON.stringif
 	runTypeScript(t, dir, "construction.ts")
 }
 
-// staticFixture holds a fixture package's types with the declaration metadata
-// the analyzer collects; without it the static mapper expands an alias the
-// CLI keeps as a reference.
-type staticFixture struct {
-	types map[string]types.Type
-	metas map[string]typemap.TypeMeta
-}
-
-var validationContractFixture = sync.OnceValues(func() (staticFixture, error) {
-	result, err := analysis.Analyze([]string{"."}, filepath.Join("testdata", "validationcontract"), analysis.Options{ExportedTypes: true})
-	if err != nil {
-		return staticFixture{}, err
-	}
-	fixture := staticFixture{types: make(map[string]types.Type), metas: result.TypeMetas}
-	for _, exported := range result.ExportedTypes {
-		fixture.types[exported.Name] = exported.Type
-	}
-	return fixture, nil
-})
-
-// validationContractTypes loads the contract fixture once for every test.
-func validationContractTypes(t *testing.T) staticFixture {
-	t.Helper()
-	fixture, err := validationContractFixture()
-	if err != nil {
-		t.Fatalf("analyzing contract types: %v", err)
-	}
-	return fixture
-}
-
-func writeStaticValidationContract(t *testing.T, pkg staticFixture, cases []validationcontract.Case, mini bool, path string, config zodconfig.Config) {
-	t.Helper()
-	m := typemap.NewMapper(pkg.metas)
-	program, err := typemap.CompileValidation(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.SetValidation(program)
-	seen := map[string]bool{}
-	var procs []codegen.ProcEntry
-	for _, tc := range cases {
-		if seen[tc.Type] {
-			continue
-		}
-		seen[tc.Type] = true
-		typ := pkg.types[tc.Type]
-		if typ == nil {
-			t.Fatalf("missing static fixture type %q", tc.Type)
-		}
-		procs = append(procs, codegen.ProcEntry{Path: tc.Type, ProcType: "query", Input: m.Tree(typ), Output: typemap.Prim{Name: "string"}})
-	}
-	for i := range procs {
-		procs[i].Input = m.Resolve(procs[i].Input)
-	}
-	var out bytes.Buffer
-	if err := codegen.WriteZodSchemas(&out, procs, m.Defs(), zodStyle(mini), codegen.ZodOptions{Validation: program}); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, out.Bytes(), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // parseFixture type-checks testdata sources without loading the module, so a
 // fixture package's router registration file never reaches the static mapper.
 func parseFixture(t *testing.T, importPath string, paths ...string) *types.Package {
@@ -398,57 +317,29 @@ func typeGraphPackage(t *testing.T) *types.Package {
 	return parseFixture(t, "github.com/befabri/trpcgo/testdata/typegraph", "testdata/typegraph/types.go")
 }
 
-// runTypeGraphContract generates the named typegraph fixtures with both
-// mappers and both Zod styles, then compiles and executes script against them.
+// runTypeGraphContract generates the named typegraph fixtures in both Zod
+// styles, then compiles and executes script against them.
 func runTypeGraphContract(t *testing.T, names []string, script string) {
 	t.Helper()
-	forEachGeneration(t, func(t *testing.T, mini, static bool) {
-		generateTypeGraphContract(t, mini, static, names, script)
-	})
-}
-
-func generateTypeGraphContract(t *testing.T, mini, static bool, names []string, script string) {
-	t.Helper()
-	dir := t.TempDir()
-	symlinkNodeModules(t, dir)
-	if static {
-		pkg := typeGraphPackage(t)
-		mapper := typemap.NewMapper(nil)
-		var procs []codegen.ProcEntry
-		for _, name := range names {
-			typ := pkg.Scope().Lookup(name).Type()
-			procs = append(procs, codegen.ProcEntry{Path: name, ProcType: "query", Input: mapper.Tree(typ), Output: typemap.Prim{Name: "string"}})
-		}
-		for i := range procs {
-			procs[i].Input = mapper.Resolve(procs[i].Input)
-		}
-		writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{})
-	} else {
+	forEachStyle(t, func(t *testing.T, mini bool) {
 		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
 		t.Cleanup(func() { _ = r.Close() })
 		typegraph.Register(r, names...)
-		if err := r.GenerateZod(filepath.Join(dir, "schemas.ts")); err != nil {
-			t.Fatal(err)
-		}
-		if err := r.GenerateTS(filepath.Join(dir, "trpc.ts")); err != nil {
-			t.Fatal(err)
-		}
-		copyTypeScriptAssertions(t, dir)
-	}
-	writeTestSources(t, dir, map[string]string{"validate.ts": script})
-	assertTypeScriptCompiles(t, dir, "trpc.ts", "schemas.ts", "validate.ts")
-	runTypeScript(t, dir, "validate.ts")
+		checkGeneratedFiles(t, r, script)
+	})
 }
 
-// forEachGeneration runs fn for both Zod styles and both mappers. Subtests are
-// named style/mapper, so -run 'mini/static' selects one combination.
-func forEachGeneration(t *testing.T, fn func(t *testing.T, mini, static bool)) {
+// checkGeneratedFiles compiles and runs script beside the types and schemas
+// generated for r, which it imports from ./trpc and ./schemas, and returns what
+// it prints.
+func checkGeneratedFiles(t *testing.T, r *trpcgo.Router, script string) []byte {
 	t.Helper()
-	for _, mini := range []bool{false, true} {
-		for _, static := range []bool{false, true} {
-			t.Run(zodStyleName(mini)+"/"+mapperName(static), func(t *testing.T) { fn(t, mini, static) })
-		}
-	}
+	dir := t.TempDir()
+	symlinkNodeModules(t, dir)
+	copyTypeScriptAssertions(t, dir)
+	writeTestSources(t, dir, map[string]string{"trpc.ts": generateTS(t, r), "schemas.ts": generateZod(t, r), "validate.ts": script})
+	assertTypeScriptCompiles(t, dir, "trpc.ts", "schemas.ts", "validate.ts")
+	return runTypeScript(t, dir, "validate.ts")
 }
 
 func forEachStyle(t *testing.T, fn func(t *testing.T, mini bool)) {
@@ -470,13 +361,6 @@ func zodStyle(mini bool) typemap.ZodStyle {
 		return typemap.ZodMini
 	}
 	return typemap.ZodStandard
-}
-
-func mapperName(static bool) string {
-	if static {
-		return "static"
-	}
-	return "reflection"
 }
 
 // typeScriptCompiler returns the compiler TRPCGO_TSC names, such as a build
@@ -536,17 +420,9 @@ func runTypeScript(t *testing.T, dir, file string) []byte {
 // Zod's object type accepts but its parser rejects.
 func checkGeneratedZod(t *testing.T, r *trpcgo.Router, script string) {
 	t.Helper()
-	checkGeneratedZodFile(t, r.GenerateZod, script)
-}
-
-func checkGeneratedZodFile(t *testing.T, generate func(string) error, script string) {
-	t.Helper()
 	dir := t.TempDir()
 	symlinkNodeModules(t, dir)
-	if err := generate(filepath.Join(dir, "schemas.ts")); err != nil {
-		t.Fatal(err)
-	}
-	writeTestSources(t, dir, map[string]string{"validate.ts": script})
+	writeTestSources(t, dir, map[string]string{"schemas.ts": generateZod(t, r), "validate.ts": script})
 	assertTypeScriptCompiles(t, dir, "schemas.ts", "validate.ts")
 	runTypeScript(t, dir, "validate.ts")
 }
@@ -555,10 +431,7 @@ func checkGeneratedRouterContract(t *testing.T, r *trpcgo.Router, script string)
 	t.Helper()
 	dir := t.TempDir()
 	symlinkNodeModules(t, dir)
-	if err := r.GenerateTS(filepath.Join(dir, "trpc.ts")); err != nil {
-		t.Fatal(err)
-	}
-	writeTestSources(t, dir, map[string]string{"client.ts": script})
+	writeTestSources(t, dir, map[string]string{"trpc.ts": generateTS(t, r), "client.ts": script})
 	assertTypeScriptCompiles(t, dir, "client.ts")
 }
 
@@ -595,28 +468,20 @@ func writeStaticContract(t *testing.T, dir string, mini bool, procs []codegen.Pr
 
 func generateTS(t *testing.T, r *trpcgo.Router) string {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "trpc.ts")
-	if err := r.GenerateTS(out); err != nil {
-		t.Fatalf("GenerateTS: %v", err)
-	}
-	data, err := os.ReadFile(out)
+	typesTS, _, err := renderRouter(t.Name(), r)
 	if err != nil {
-		t.Fatalf("reading output: %v", err)
+		t.Fatal(err)
 	}
-	return string(data)
+	return typesTS
 }
 
 func generateZod(t *testing.T, r *trpcgo.Router) string {
 	t.Helper()
-	out := filepath.Join(t.TempDir(), "zod.ts")
-	if err := r.GenerateZod(out); err != nil {
-		t.Fatalf("GenerateZod: %v", err)
-	}
-	data, err := os.ReadFile(out)
+	_, zodTS, err := renderRouter(t.Name(), r)
 	if err != nil {
-		t.Fatalf("reading output: %v", err)
+		t.Fatal(err)
 	}
-	return string(data)
+	return zodTS
 }
 
 func countPattern(s, pattern string) int {

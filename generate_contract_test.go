@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"go/types"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/befabri/trpcgo"
-	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/typemap"
 	"github.com/befabri/trpcgo/testdata/typegraph"
@@ -164,25 +162,14 @@ for (const values of [{'128':1}, {'-129':1}, {'1':128}, {'1':'bad'}, {'1':1.5}])
 }
 `
 
-// Named constants come from static analysis only, so this contract has no
-// reflection leg. Accepted values must decode to the same Go value as the input.
+// Accepted values must decode to the same Go value as the input.
 func TestZodDecodedNamedEnumContract(t *testing.T) {
 	t.Parallel()
-	pkg := typeGraphPackage(t)
 	forEachStyle(t, func(t *testing.T, mini bool) {
-		mapper := typemap.NewMapper(map[string]typemap.TypeMeta{
-			pkg.Path() + ".Replacement":  {ConstValues: []string{`"�"`, `"ok"`}},
-			pkg.Path() + ".FloatChoice":  {ConstValues: []string{"1", "2"}},
-			pkg.Path() + ".NarrowChoice": {ConstValues: []string{"0.1", "1.0000001192092896"}},
-		})
-		input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("DecodedEnumInput").Type())))
-		procs := []codegen.ProcEntry{{Path: "input", ProcType: "query", Input: typemap.Ref{ID: input}, Output: typemap.Prim{Name: "string"}}}
-		dir := t.TempDir()
-		symlinkNodeModules(t, dir)
-		writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{})
-		writeTestSources(t, dir, map[string]string{"validate.ts": decodedEnumScript})
-		assertTypeScriptCompiles(t, dir, "schemas.ts", "trpc.ts", "validate.ts")
-		out := runTypeScript(t, dir, "validate.ts")
+		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
+		t.Cleanup(func() { _ = r.Close() })
+		typegraph.Register(r, "DecodedEnumInput")
+		out := checkGeneratedFiles(t, r, decodedEnumScript)
 		var results []struct {
 			Input  json.RawMessage `json:"input"`
 			Output json.RawMessage `json:"output"`
@@ -207,24 +194,10 @@ func TestZodDecodedNamedEnumContract(t *testing.T) {
 
 // A oneof narrows a field of a named scalar type exactly as it narrows an
 // unnamed scalar, whether constants make the type a union or not. The named
-// type itself stays open. Static analysis alone knows the constants.
+// type itself stays open.
 func TestZodOneofNarrowsNamedScalars(t *testing.T) {
 	t.Parallel()
-	pkg := typeGraphPackage(t)
-	forEachStyle(t, func(t *testing.T, mini bool) {
-		mapper := typemap.NewMapper(map[string]typemap.TypeMeta{
-			pkg.Path() + ".OneofRole":  {ConstValues: []string{`"admin"`, `"editor"`}},
-			pkg.Path() + ".OneofLevel": {ConstValues: []string{"1", "2"}},
-		})
-		input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("OneofNamedInput").Type())))
-		procs := []codegen.ProcEntry{{Path: "input", ProcType: "query", Input: typemap.Ref{ID: input}, Output: typemap.Prim{Name: "string"}}}
-		dir := t.TempDir()
-		symlinkNodeModules(t, dir)
-		writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{})
-		writeTestSources(t, dir, map[string]string{"validate.ts": oneofNamedScript})
-		assertTypeScriptCompiles(t, dir, "schemas.ts", "trpc.ts", "validate.ts")
-		runTypeScript(t, dir, "validate.ts")
-	})
+	runTypeGraphContract(t, []string{"OneofNamedInput"}, oneofNamedScript)
 }
 
 const oneofNamedScript = `import type { core } from 'zod';
@@ -371,68 +344,34 @@ assertArray(allocatedOuter.values[0]?.name === undefined && allocatedOuter.value
 
 func TestZodFixedArrayClientContract(t *testing.T) {
 	t.Parallel()
-	pkg := validationContractTypes(t)
-	forEachGeneration(t, func(t *testing.T, mini, static bool) {
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
+		t.Cleanup(func() { _ = r.Close() })
+		validationcontract.RegisterCases(r, validationcontract.FixedArrayCases)
+		trpcgo.MustQuery(r, "pointerEcho", func(_ context.Context, input validationcontract.FixedArrayNilPointers) (validationcontract.FixedArrayNilPointers, error) {
+			return input, nil
+		})
+		trpcgo.MustQuery(r, "structEcho", func(_ context.Context, input validationcontract.FixedArrayNilStructs) (validationcontract.FixedArrayNilStructs, error) {
+			return input, nil
+		})
+		trpcgo.MustQuery(r, "recursiveEcho", func(_ context.Context, input validationcontract.FixedArrayNilRecursive) (validationcontract.FixedArrayNilRecursive, error) {
+			return input, nil
+		})
+		trpcgo.MustVoidQuery(r, "genericPointerList", func(context.Context) ([]validationcontract.ArrayClientBox[*int], error) { return nil, nil })
+		trpcgo.MustVoidQuery(r, "treeNodes", func(context.Context) (nodes [2]validationcontract.FixedArrayTreeNode, err error) { return nodes, nil })
+		trpcgo.MustQuery(r, "generic", func(_ context.Context, input validationcontract.ArrayClientGenericInput) (validationcontract.ArrayClientGenericInput, error) {
+			return input, nil
+		})
+		trpcgo.MustQuery(r, "genericPointer", func(_ context.Context, input validationcontract.ArrayClientBox[*int]) (validationcontract.ArrayClientBox[*int], error) {
+			return input, nil
+		})
+		trpcgo.MustQuery(r, "override", func(_ context.Context, input validationcontract.ArrayClientOverride) (validationcontract.ArrayClientOverride, error) {
+			return input, nil
+		})
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
 		copyTypeScriptAssertions(t, dir)
-		if static {
-			seen := map[string]bool{}
-			var sourceProcs []analysis.Procedure
-			for _, tc := range validationcontract.FixedArrayCases {
-				if seen[tc.Type] {
-					continue
-				}
-				seen[tc.Type] = true
-				typ := pkg.types[tc.Type]
-				sourceProcs = append(sourceProcs, analysis.Procedure{Path: tc.Type, Type: "query", InputType: typ, OutputType: typ})
-			}
-			generic := pkg.types["ArrayClientGenericInput"]
-			genericBase := pkg.types["ArrayClientBox"].(*types.Named)
-			pointerBox, err := types.Instantiate(nil, genericBase, []types.Type{types.NewPointer(types.Typ[types.Int])}, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for path, typ := range map[string]types.Type{"generic": generic, "genericPointer": pointerBox, "override": pkg.types["ArrayClientOverride"], "pointerEcho": pkg.types["FixedArrayNilPointers"], "structEcho": pkg.types["FixedArrayNilStructs"], "recursiveEcho": pkg.types["FixedArrayNilRecursive"]} {
-				sourceProcs = append(sourceProcs, analysis.Procedure{Path: path, Type: "query", InputType: typ, OutputType: typ})
-			}
-			list := types.NewSlice(pointerBox)
-			sourceProcs = append(sourceProcs, analysis.Procedure{Path: "genericPointerList", Type: "query", OutputType: list})
-			sourceProcs = append(sourceProcs, analysis.Procedure{Path: "treeNodes", Type: "query", OutputType: types.NewArray(pkg.types["FixedArrayTreeNode"], 2)})
-			gen := codegen.Prepare(&analysis.Result{Procedures: sourceProcs}, pkg.metas, nil)
-			writeStaticContract(t, dir, mini, gen.Procs, gen.Defs, codegen.ZodOptions{})
-		} else {
-			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
-			t.Cleanup(func() { _ = r.Close() })
-			validationcontract.RegisterCases(r, validationcontract.FixedArrayCases)
-			trpcgo.MustQuery(r, "pointerEcho", func(_ context.Context, input validationcontract.FixedArrayNilPointers) (validationcontract.FixedArrayNilPointers, error) {
-				return input, nil
-			})
-			trpcgo.MustQuery(r, "structEcho", func(_ context.Context, input validationcontract.FixedArrayNilStructs) (validationcontract.FixedArrayNilStructs, error) {
-				return input, nil
-			})
-			trpcgo.MustQuery(r, "recursiveEcho", func(_ context.Context, input validationcontract.FixedArrayNilRecursive) (validationcontract.FixedArrayNilRecursive, error) {
-				return input, nil
-			})
-			trpcgo.MustVoidQuery(r, "genericPointerList", func(context.Context) ([]validationcontract.ArrayClientBox[*int], error) { return nil, nil })
-			trpcgo.MustVoidQuery(r, "treeNodes", func(context.Context) (nodes [2]validationcontract.FixedArrayTreeNode, err error) { return nodes, nil })
-			trpcgo.MustQuery(r, "generic", func(_ context.Context, input validationcontract.ArrayClientGenericInput) (validationcontract.ArrayClientGenericInput, error) {
-				return input, nil
-			})
-			trpcgo.MustQuery(r, "genericPointer", func(_ context.Context, input validationcontract.ArrayClientBox[*int]) (validationcontract.ArrayClientBox[*int], error) {
-				return input, nil
-			})
-			trpcgo.MustQuery(r, "override", func(_ context.Context, input validationcontract.ArrayClientOverride) (validationcontract.ArrayClientOverride, error) {
-				return input, nil
-			})
-			if err := r.GenerateZod(filepath.Join(dir, "schemas.ts")); err != nil {
-				t.Fatal(err)
-			}
-			if err := r.GenerateTS(filepath.Join(dir, "trpc.ts")); err != nil {
-				t.Fatal(err)
-			}
-		}
-		writeTestSources(t, dir, map[string]string{"client.ts": fixedArrayClientAssertions + fixedArrayOutputAssertions})
+		writeTestSources(t, dir, map[string]string{"trpc.ts": generateTS(t, r), "schemas.ts": generateZod(t, r), "client.ts": fixedArrayClientAssertions + fixedArrayOutputAssertions})
 		assertTypeScriptCompiles(t, dir, "trpc.ts", "schemas.ts", "client.ts")
 	})
 }
@@ -503,7 +442,7 @@ void nullable; void nilElement;
 
 // Previously these inputs crashed before the writer could emit z.lazy. The
 // contract now verifies successful TS compilation, inferred recursive types,
-// and validation of nested values with both mappers and Zod variants.
+// and validation of nested values with both Zod variants.
 func TestZodRecursiveContainerContract(t *testing.T) {
 	t.Parallel()
 	script := `
@@ -527,10 +466,10 @@ void [map,slice,wrongMap,wrongSlice];
 	runTypeGraphContract(t, []string{"RecursiveInput", "RecursiveMap", "RecursiveSlice"}, script)
 }
 
-// Cycles through anonymous structs used to overflow the stack in both
-// mappers. Types stay recursive, and validation follows Go at every depth:
-// the root menu enters its elements and dive re-enters nested menus, while a
-// struct field without dive never enters its collection.
+// Cycles through anonymous structs used to overflow the stack. Types stay
+// recursive, and validation follows Go at every depth: the root menu enters
+// its elements and dive re-enters nested menus, while a struct field without
+// dive never enters its collection.
 func TestZodAnonymousRecursionContract(t *testing.T) {
 	script := `
 import { AnonymousMenuSchema, AnonymousRecursionInputSchema } from './schemas';
@@ -579,8 +518,7 @@ void [text,number,wrong];
 	runTypeGraphContract(t, []string{"GenericInput"}, script)
 }
 
-// The static mapper binds free uses of a type parameter to its argument.
-// Reflection does not retain the parameter name in a tstype tag.
+// A free use of a type parameter in a tstype tag is bound to its argument.
 func TestZodOmittedOverrideNamesTypeParameter(t *testing.T) {
 	t.Parallel()
 	script := `
@@ -601,16 +539,14 @@ if (parsed.regions.items !== input.regions.items) throw new Error('unvalidated f
 if (PageInputSchema.safeParse({ regions: { total: 'one' } }).success) throw new Error('validated field accepted a string');
 void [assigned, items, first, pick, byKey, element, declared];
 `
-	forEachStyle(t, func(t *testing.T, mini bool) {
-		generateTypeGraphContract(t, mini, true, []string{"PageInput"}, script)
-	})
+	runTypeGraphContract(t, []string{"PageInput"}, script)
 }
 
 // A tag is bound in the scope of the declaration that wrote it, whichever
 // reference is mapped first. Go keeps one instance for the identical struct
 // literals of ScopedItems, ScopedCounts and ScopedPlain, so their one schema
 // leaves the name unknown. The argument a tag takes is written as a field of
-// its type is. Reflection does not retain the parameter name in a tstype tag.
+// its type is.
 func TestZodTagArgumentsFollowTheirDeclaration(t *testing.T) {
 	t.Parallel()
 	script := `
@@ -646,9 +582,7 @@ const assigned: Pick<ScopedInput, 'scope' | 'pointer' | 'bytes' | 'padded' | 'te
 if (parsed.items.held.value.tagged !== input.items.held.value.tagged) throw new Error('unvalidated field was not preserved');
 void [items, counts, plain, promoted, other, shared, pointer, parsedPointer, bytes, padded, text, parsedBytes, parsedPadded, assigned];
 `
-	forEachStyle(t, func(t *testing.T, mini bool) {
-		generateTypeGraphContract(t, mini, true, []string{"ScopedInput"}, script)
-	})
+	runTypeGraphContract(t, []string{"ScopedInput"}, script)
 }
 
 // A generic type can pass on a struct whose tag names its own parameter: to
@@ -677,9 +611,7 @@ if (parsed.loop.next?.value.tagged !== input.loop.next?.value.tagged) throw new 
 if (NestedTagInputSchema.safeParse({ ...input, loop: { value: { name: 1 } } }).success) throw new Error('validated field accepted a number');
 void [loop, boxed, twice];
 `
-	forEachStyle(t, func(t *testing.T, mini bool) {
-		generateTypeGraphContract(t, mini, true, []string{"NestedTagInput"}, script)
-	})
+	runTypeGraphContract(t, []string{"NestedTagInput"}, script)
 }
 
 func TestZodAnonymousMetadataContract(t *testing.T) {
@@ -710,20 +642,7 @@ void [name,secret];
 
 func TestZodEnumReferencesAndSparseKeysContract(t *testing.T) {
 	t.Parallel()
-	forEachStyle(t, func(t *testing.T, mini bool) {
-		pkg := typeGraphPackage(t)
-		mapper := typemap.NewMapper(map[string]typemap.TypeMeta{
-			pkg.Path() + ".State":    {ConstValues: []string{`"ready"`, `"done"`}},
-			pkg.Path() + ".Level":    {ConstValues: []string{"1", "2"}},
-			pkg.Path() + ".Fraction": {ConstValues: []string{"0.1", "0.5"}},
-			pkg.Path() + ".Ratio":    {ConstValues: []string{"0.125", "1"}},
-		})
-		input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("EnumInput").Type())))
-		procs := []codegen.ProcEntry{{Path: "enum", ProcType: "query", Input: typemap.Ref{ID: input}, Output: typemap.Prim{Name: "string"}}}
-		dir := t.TempDir()
-		symlinkNodeModules(t, dir)
-		writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{})
-		script := `
+	script := `
 import { EnumInputSchema } from './schemas';
 import type { EnumInput } from './trpc';
 const input: EnumInput = {state:'ready',sparse:{ready:1},numeric:{1:'ok'}};
@@ -745,28 +664,14 @@ for (const value of [
 ]) { if(EnumInputSchema.safeParse(value).success) throw new Error('underlying scalar constraint lost: '+JSON.stringify(value)); }
 void open;
 `
-		writeTestSources(t, dir, map[string]string{"validate.ts": script})
-		assertTypeScriptCompiles(t, dir, "trpc.ts", "schemas.ts", "validate.ts")
-		runTypeScript(t, dir, "validate.ts")
-	})
+	runTypeGraphContract(t, []string{"EnumInput"}, script)
 }
 
 // A named constant type's raw JSON check follows its Go kind: a boolean
 // constant type accepts JSON booleans, and an int8 one keeps its bounds.
 func TestZodNamedConstantWireKinds(t *testing.T) {
 	t.Parallel()
-	forEachStyle(t, func(t *testing.T, mini bool) {
-		pkg := typeGraphPackage(t)
-		mapper := typemap.NewMapper(map[string]typemap.TypeMeta{
-			pkg.Path() + ".Flag":  {ConstValues: []string{"true", "false"}},
-			pkg.Path() + ".Level": {ConstValues: []string{"1", "2"}},
-		})
-		input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("FlagInput").Type())))
-		procs := []codegen.ProcEntry{{Path: "flag", ProcType: "query", Input: typemap.Ref{ID: input}, Output: typemap.Prim{Name: "string"}}}
-		dir := t.TempDir()
-		symlinkNodeModules(t, dir)
-		writeStaticContract(t, dir, mini, procs, mapper.Defs(), codegen.ZodOptions{})
-		script := `
+	script := `
 import { FlagInputSchema, FlagSchema } from './schemas';
 for (const raw of ['{"flag":true,"level":1}', '{"flag":false,"level":-128}']) {
  if (!FlagInputSchema.safeParse(JSON.parse(raw)).success) throw new Error('named boolean rejected: ' + raw);
@@ -776,10 +681,7 @@ for (const raw of ['{"flag":1,"level":1}', '{"flag":"true","level":1}', '{"flag"
  if (raw === 'null' ? FlagSchema.safeParse(1).success : FlagInputSchema.safeParse(JSON.parse(raw)).success) throw new Error('wrong wire kind accepted: ' + raw);
 }
 `
-		writeTestSources(t, dir, map[string]string{"validate.ts": script})
-		assertTypeScriptCompiles(t, dir, "trpc.ts", "schemas.ts", "validate.ts")
-		runTypeScript(t, dir, "validate.ts")
-	})
+	runTypeGraphContract(t, []string{"FlagInput"}, script)
 }
 
 func TestZodGenericProcedureInputIdentity(t *testing.T) {
@@ -967,31 +869,13 @@ void [narrowValue,wideValue,childValue,mapValue,wrong];
 	runTypeGraphContract(t, []string{"GenericInlineRecursiveInput"}, script)
 }
 
-func TestZodValidationDiagnosticsAgreeAcrossMappers(t *testing.T) {
+func TestZodValidationDiagnostics(t *testing.T) {
 	t.Parallel()
 	forEachStyle(t, func(t *testing.T, mini bool) {
-		pkg := typeGraphPackage(t)
-		mapper := typemap.NewMapper(nil)
-		input := typemap.Print(mapper.Resolve(mapper.Tree(pkg.Scope().Lookup("DiagnosticInput").Type())))
-		var static bytes.Buffer
-		if err := codegen.WriteZodSchemas(&static, []codegen.ProcEntry{{Input: typemap.Ref{ID: input}}}, mapper.Defs(), zodStyle(mini), codegen.ZodOptions{}); err != nil {
-			t.Fatal(err)
-		}
 		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
 		t.Cleanup(func() { _ = r.Close() })
 		trpcgo.MustQuery(r, "diagnostic", func(context.Context, typegraph.DiagnosticInput) (string, error) { return "", nil })
-		path := filepath.Join(t.TempDir(), "schemas.ts")
-		if err := r.GenerateZod(path); err != nil {
-			t.Fatal(err)
-		}
-		reflection, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(reflection) != static.String() {
-			t.Fatalf("mapper diagnostics differ\nreflection:\n%s\nstatic:\n%s", reflection, static.String())
-		}
-		output := static.String()
+		output := generateZod(t, r)
 		if strings.Count(output, "invalid zod params: email") != 1 {
 			t.Fatalf("email on int must have one invalid-kind diagnostic; valid map keys and nested values must not be flagged:\n%s", output)
 		}
@@ -1010,7 +894,7 @@ func TestZodValidationDiagnosticsAgreeAcrossMappers(t *testing.T) {
 			}
 		}
 		// The typed map scopes still validate their keys and values.
-		checkGeneratedZodFile(t, r.GenerateZod, `
+		checkGeneratedZod(t, r, `
 import { DiagnosticInputSchema as schema } from './schemas';
 const valid = { invalid: 1, validMap: { 'a@b.co': 1 }, nestedMaps: [{ 'a@b.co': 1 }] };
 schema.parse(valid);

@@ -471,95 +471,63 @@ func TestGenericSchemaNamesMatchReflection(t *testing.T) {
 func TestGeneratedClientContracts(t *testing.T) {
 	t.Parallel()
 	fixture := filepath.Join("testdata", "typecontracts")
-	for _, static := range []bool{false, true} {
-		t.Run(mapperName(static), func(t *testing.T) {
-			dir := t.TempDir()
-			symlinkNodeModules(t, dir)
-			for _, name := range []string{"assertions.ts", "client.ts", "schemas.contract.ts"} {
-				data, err := os.ReadFile(filepath.Join(fixture, name))
-				if err != nil {
-					t.Fatal(err)
-				}
-				writeTestSources(t, dir, map[string]string{name: string(data)})
-			}
-			if static {
-				result, err := analysis.Analyze([]string{"."}, fixture, analysis.Options{})
-				if err != nil {
-					t.Fatal(err)
-				}
-				gen := codegen.Prepare(result, result.TypeMetas, nil)
-				var router, standard, mini bytes.Buffer
-				if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
-					t.Fatal(err)
-				}
-				if err := codegen.WriteZodSchemas(&standard, gen.Procs, gen.Defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
-					t.Fatal(err)
-				}
-				if err := codegen.WriteZodSchemas(&mini, gen.Procs, gen.Defs, typemap.ZodMini, codegen.ZodOptions{}); err != nil {
-					t.Fatal(err)
-				}
-				writeTestSources(t, dir, map[string]string{"trpc.ts": router.String(), "schemas.ts": standard.String(), "schemas-mini.ts": mini.String()})
-			} else {
-				for _, mini := range []bool{false, true} {
-					r := typecontracts.NewRouter(trpcgo.WithZodMini(mini))
-					t.Cleanup(func() { _ = r.Close() })
-					name := "schemas.ts"
-					if mini {
-						name = "schemas-mini.ts"
-					} else if err := r.GenerateTS(filepath.Join(dir, "trpc.ts")); err != nil {
-						t.Fatal(err)
-					}
-					if err := r.GenerateZod(filepath.Join(dir, name)); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			// The value Go sends, for the contracts to hold the generic
-			// instances to, and to parse with both schema modules.
-			sent, err := json.Marshal(typecontracts.WireValue())
-			if err != nil {
-				t.Fatal(err)
-			}
-			writeTestSources(t, dir, map[string]string{
-				"wire.ts": "export const goWire = " + string(sent) + ";\n",
-				"wire.run.ts": `import { WireSchema } from './schemas';
+	dir := t.TempDir()
+	symlinkNodeModules(t, dir)
+	for _, name := range []string{"assertions.ts", "client.ts", "schemas.contract.ts"} {
+		data, err := os.ReadFile(filepath.Join(fixture, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestSources(t, dir, map[string]string{name: string(data)})
+	}
+	result, err := analysis.Analyze([]string{"."}, fixture, analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	var router, standard, mini bytes.Buffer
+	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	if err := codegen.WriteZodSchemas(&standard, gen.Procs, gen.Defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := codegen.WriteZodSchemas(&mini, gen.Procs, gen.Defs, typemap.ZodMini, codegen.ZodOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	writeTestSources(t, dir, map[string]string{"trpc.ts": router.String(), "schemas.ts": standard.String(), "schemas-mini.ts": mini.String()})
+	// The value Go sends, for the contracts to hold the generic
+	// instances to, and to parse with both schema modules.
+	sent, err := json.Marshal(typecontracts.WireValue())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestSources(t, dir, map[string]string{
+		"wire.ts": "export const goWire = " + string(sent) + ";\n",
+		"wire.run.ts": `import { WireSchema } from './schemas';
 import { WireSchema as WireMini } from './schemas-mini';
 import { goWire } from './wire';
 for (const schema of [WireSchema, WireMini]) {
   if (JSON.stringify(schema.parse(goWire)) !== JSON.stringify(goWire)) throw new Error('the schema changed what Go sent');
 }
 `,
-			})
-			// Procedures and fields write arrays of anonymous structs
-			// inline, even when an alias names the element.
-			router, err := os.ReadFile(filepath.Join(dir, "trpc.ts"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, want := range []string{
-				"modes: { mode: 'a' | 'b' }[];", "modes: $Query<void, { mode: 'a' | 'b' }[]>;",
-				"rows: { tags: string[] | null }[];", "rows: $Query<void, { tags: string[] | null }[]>;",
-			} {
-				if !strings.Contains(string(router), want) {
-					t.Errorf("trpc.ts lacks %s", want)
-				}
-			}
-			if static {
-				// An instance keeps its generic name where TypeScript
-				// instantiates the declaration to Go's type.
-				for _, want := range []string{
-					"numbers: Payload<number>;", "plain: PayloadAlias<number>;", "text: Quoted<string>;", "value: Holder<Item>;",
-					"alias: { data: string; check: number[] };",
-				} {
-					if !strings.Contains(string(router), want) {
-						t.Errorf("trpc.ts lacks %s", want)
-					}
-				}
-			}
-			assertTypeScriptCompiles(t, dir, "client.ts", "schemas.contract.ts", "wire.run.ts")
-			runTypeScript(t, dir, "wire.run.ts")
-		})
+	})
+	// Procedures and fields write arrays of anonymous structs
+	// inline, even when an alias names the element.
+	for _, want := range []string{
+		"modes: { mode: 'a' | 'b' }[];", "modes: $Query<void, { mode: 'a' | 'b' }[]>;",
+		"rows: { tags: string[] | null }[];", "rows: $Query<void, { tags: string[] | null }[]>;",
+		// An instance keeps its generic name where TypeScript
+		// instantiates the declaration to Go's type.
+		"numbers: Payload<number>;", "plain: PayloadAlias<number>;", "text: Quoted<string>;", "value: Holder<Item>;",
+		"alias: { data: string; check: number[] };",
+	} {
+		if !strings.Contains(router.String(), want) {
+			t.Errorf("trpc.ts lacks %s", want)
+		}
 	}
+	assertTypeScriptCompiles(t, dir, "client.ts", "schemas.contract.ts", "wire.run.ts")
+	runTypeScript(t, dir, "wire.run.ts")
 }
 
 // A fixed array may need the body of an alias, with its Go zero values,
@@ -739,33 +707,12 @@ func TestGeneratedSizeFollowsTheTypes(t *testing.T) {
 
 func TestGenerateDisambiguatesSamePackageNames(t *testing.T) {
 	t.Parallel()
-	forEachGeneration(t, func(t *testing.T, mini, static bool) {
-		dir := t.TempDir()
-		symlinkNodeModules(t, dir)
-		copyTypeScriptAssertions(t, dir)
-		if static {
-			var procedures []analysis.Procedure
-			for _, prefix := range []string{"a", "b"} {
-				pkg := parseFixture(t, "github.com/befabri/trpcgo/testdata/namecollision/"+prefix+"/models", "testdata/namecollision/"+prefix+"/models/user.go")
-				procedures = append(procedures, analysis.Procedure{Path: prefix + ".get", Type: "query", InputType: pkg.Scope().Lookup("User").Type(), OutputType: types.Typ[types.String]})
-			}
-			gen := codegen.Prepare(&analysis.Result{Procedures: procedures}, nil, nil)
-			writeStaticContract(t, dir, mini, gen.Procs, gen.Defs, codegen.ZodOptions{})
-		} else {
-			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
-			t.Cleanup(func() { _ = r.Close() })
-			trpcgo.MustQuery(r, "a.get", func(context.Context, amodels.User) (string, error) { return "", nil })
-			trpcgo.MustQuery(r, "b.get", func(context.Context, bmodels.User) (string, error) { return "", nil })
-			if err := r.GenerateTS(filepath.Join(dir, "trpc.ts")); err != nil {
-				t.Fatal(err)
-			}
-			if err := r.GenerateZod(filepath.Join(dir, "schemas.ts")); err != nil {
-				t.Fatal(err)
-			}
-		}
-		writeTestSources(t, dir, map[string]string{"validate.ts": nameCollisionAssertions})
-		assertTypeScriptCompiles(t, dir, "trpc.ts", "schemas.ts", "validate.ts")
-		runTypeScript(t, dir, "validate.ts")
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
+		t.Cleanup(func() { _ = r.Close() })
+		trpcgo.MustQuery(r, "a.get", func(context.Context, amodels.User) (string, error) { return "", nil })
+		trpcgo.MustQuery(r, "b.get", func(context.Context, bmodels.User) (string, error) { return "", nil })
+		checkGeneratedFiles(t, r, nameCollisionAssertions)
 	})
 }
 
@@ -880,9 +827,8 @@ func TestGenerateSelfReferencingPointer(t *testing.T) {
 			return
 		}
 		trpcgo.MustVoidQuery(r, "out", func(context.Context) (SelfPointerOutput, error) { return SelfPointerOutput{}, nil })
-		dir := t.TempDir()
-		err = r.GenerateTS(filepath.Join(dir, "trpc.ts"))
-		if types, _ := os.ReadFile(filepath.Join(dir, "trpc.ts")); err == nil && !strings.Contains(string(types), "value?: unknown;") {
+		types, _, err := renderRouter(t.Name(), r)
+		if err == nil && !strings.Contains(types, "value?: unknown;") {
 			err = fmt.Errorf("generated types do not hold the field as unknown:\n%s", types)
 		}
 		done <- err

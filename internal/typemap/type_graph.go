@@ -315,7 +315,7 @@ func refersTo(t types.Type, match func(types.Type) bool, written bool, seen map[
 }
 
 func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string) {
-	id := instanceID(t)
+	id := InstanceID(t)
 	if _, exists := m.specializations[id]; exists {
 		return
 	}
@@ -504,7 +504,7 @@ func (m *Mapper) instanceTree(t *types.Named) Type {
 		ref.Zod = Ref{ID: originID}
 	case !ContainsTypeParameter(t):
 		m.resolveSpecialization(t, ref, name)
-		id := instanceID(t)
+		id := InstanceID(t)
 		ref.Zod = Ref{ID: id}
 	}
 	return ref

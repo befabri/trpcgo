@@ -1,5 +1,5 @@
 // Package typecontracts defines the Go API exercised by the compiler tests.
-// Both static analysis and runtime reflection must preserve its client contract.
+// The generated client must preserve its contract.
 package typecontracts
 
 import (

@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -795,7 +793,7 @@ func TestRawCallOutputValidatorErrorSanitized(t *testing.T) {
 	}
 }
 
-func TestOutputValidatorCodegenReflectionKeepsHandlerType(t *testing.T) {
+func TestOutputValidatorKeepsHandlerType(t *testing.T) {
 	r := trpcgo.NewRouter()
 	trpcgo.MustVoidQuery(r, "user", func(ctx context.Context) (User, error) {
 		return User{ID: "1", Name: "Alice"}, nil
@@ -806,15 +804,7 @@ func TestOutputValidatorCodegenReflectionKeepsHandlerType(t *testing.T) {
 		return nil
 	}))
 
-	outputPath := filepath.Join(t.TempDir(), "trpc.ts")
-	if err := r.GenerateTS(outputPath); err != nil {
-		t.Fatalf("GenerateTS failed: %v", err)
-	}
-	data, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ts := string(data)
+	ts := generateTS(t, r)
 
 	if !strings.Contains(ts, "$Query<void, User>") {
 		t.Fatalf("expected validator-only output to keep User type, got:\n%s", ts)
@@ -1317,9 +1307,9 @@ func TestRawCallOutputParserErrorSanitized(t *testing.T) {
 	}
 }
 
-func TestOutputParserCodegenReflection(t *testing.T) {
-	// When OutputParser[O, P] is used, GenerateTS must emit P as the output type,
-	// not the handler's O. This verifies the reflection codegen path.
+func TestOutputParserDecidesOutputType(t *testing.T) {
+	// With OutputParser[O, P] the procedure's output type is P, not the
+	// handler's O.
 	type PublicUser struct {
 		ID string `json:"id"`
 	}
@@ -1331,15 +1321,7 @@ func TestOutputParserCodegenReflection(t *testing.T) {
 		return PublicUser{ID: u.ID}, nil
 	}))
 
-	outputPath := filepath.Join(t.TempDir(), "trpc.ts")
-	if err := r.GenerateTS(outputPath); err != nil {
-		t.Fatalf("GenerateTS failed: %v", err)
-	}
-	data, err := os.ReadFile(outputPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ts := string(data)
+	ts := generateTS(t, r)
 
 	// Output type must be PublicUser (P), not User (O).
 	if !strings.Contains(ts, "$Query<void, PublicUser>") {
@@ -1351,7 +1333,7 @@ func TestOutputParserCodegenReflection(t *testing.T) {
 	}
 }
 
-func TestOutputParserPrecedenceReflection(t *testing.T) {
+func TestOutputParserPrecedence(t *testing.T) {
 	t.Run("later untyped parser degrades output to unknown", func(t *testing.T) {
 		r := trpcgo.NewRouter()
 		trpcgo.MustVoidQuery(r, "strip", func(ctx context.Context) (User, error) {
@@ -1369,15 +1351,7 @@ func TestOutputParserPrecedenceReflection(t *testing.T) {
 			}),
 		)
 
-		outputPath := filepath.Join(t.TempDir(), "trpc.ts")
-		if err := r.GenerateTS(outputPath); err != nil {
-			t.Fatalf("GenerateTS failed: %v", err)
-		}
-		data, err := os.ReadFile(outputPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ts := string(data)
+		ts := generateTS(t, r)
 
 		if !strings.Contains(ts, "$Query<void, unknown>") {
 			t.Fatalf("expected later untyped parser to force unknown output, got:\n%s", ts)
@@ -1401,15 +1375,7 @@ func TestOutputParserPrecedenceReflection(t *testing.T) {
 			}),
 		)
 
-		outputPath := filepath.Join(t.TempDir(), "trpc.ts")
-		if err := r.GenerateTS(outputPath); err != nil {
-			t.Fatalf("GenerateTS failed: %v", err)
-		}
-		data, err := os.ReadFile(outputPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ts := string(data)
+		ts := generateTS(t, r)
 
 		if !strings.Contains(ts, "$Query<void, PublicUser>") {
 			t.Fatalf("expected later typed parser to win, got:\n%s", ts)
@@ -1431,15 +1397,7 @@ func TestOutputParserPrecedenceReflection(t *testing.T) {
 			trpcgo.WithOutputParser(nil),
 		)
 
-		outputPath := filepath.Join(t.TempDir(), "trpc.ts")
-		if err := r.GenerateTS(outputPath); err != nil {
-			t.Fatalf("GenerateTS failed: %v", err)
-		}
-		data, err := os.ReadFile(outputPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ts := string(data)
+		ts := generateTS(t, r)
 
 		if !strings.Contains(ts, "$Query<void, User>") {
 			t.Fatalf("expected later nil untyped parser to clear parser and restore handler output type, got:\n%s", ts)
