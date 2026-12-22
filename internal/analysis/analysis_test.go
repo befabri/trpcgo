@@ -840,10 +840,52 @@ func generic[T any](r *trpcgo.Router) {
 	}
 	trpcgo.MustVoidQuery(r, "generic.hidden", func(context.Context) (Hidden, error) { return Hidden{}, nil })
 	trpcgo.MustVoidQuery(r, "generic.dash", func(context.Context) (struct{ Dash T ` + "`json:\"-,\"`" + ` }, error) { panic("") }) // want: the types of "generic.dash" depend on a type parameter
+
+	// Nothing generated names T where another field hides the one that holds
+	// it, a tag replaces or drops its type, or a method writes the value.
+	type Body struct{ ID T }
+	type Shadowed struct {
+		Body
+		ID string
+	}
+	trpcgo.MustVoidQuery(r, "generic.shadowed", func(context.Context) (Page[Shadowed], error) { panic("") })
+	trpcgo.MustVoidQuery(r, "generic.promoted", func(context.Context) (struct{ Body }, error) { panic("") }) // want: the types of "generic.promoted" depend on a type parameter
+	type Tagged struct {
+		ID     T ` + "`tstype:\"string\"`" + `
+		Secret T ` + "`tstype:\"-\"`" + `
+	}
+	trpcgo.MustVoidQuery(r, "generic.tagged", func(context.Context) (*Tagged, error) { panic("") })
+	type Coded struct {
+		Text     Text[T]
+		Document map[string]*Document[T]
+	}
+	trpcgo.MustVoidQuery(r, "generic.methods", func(context.Context) ([]Coded, error) { panic("") })
+
+	// A type that a tag replaces is declared, as the tag may name it.
+	type Behind struct {
+		Value Body ` + "`tstype:\"unknown\"`" + `
+	}
+	trpcgo.MustVoidQuery(r, "generic.behind", func(context.Context) (Behind, error) { panic("") }) // want: the types of "generic.behind" depend on a type parameter
+
+	// The schema of an input checks what the tag replaces.
+	trpcgo.MustQuery(r, "generic.tagged.input", func(context.Context, Tagged) (string, error) { panic("") }) // want: the types of "generic.tagged.input" depend on a type parameter
+	type Unchecked struct {
+		ID T ` + "`tstype:\"string\" zod_omit:\"true\"`" + `
+	}
+	trpcgo.MustQuery(r, "generic.unchecked", func(context.Context, Unchecked) (string, error) { panic("") })
+
 	// The Go type of an event does not hold T, and its client type names it.
 	trpcgo.MustVoidQuery(r, "generic.event", func(context.Context) (Event[T], error) { return Event[T]{}, nil }) // want: the types of "generic.event" depend on a type parameter
 	trpcgo.MustVoidQuery(r, "generic.events", func(context.Context) ([]Login[T], error) { return nil, nil }) // want: the types of "generic.events" depend on a type parameter
 }
+
+type Text[T any] struct{ value T }
+
+func (Text[T]) MarshalText() ([]byte, error) { return nil, nil }
+
+type Document[T any] struct{ Value T }
+
+func (Document[T]) MarshalJSON() ([]byte, error) { return nil, nil }
 
 type Event[P any] = struct {
 	Payload any ` + "`tstype:\"P\"`" + `

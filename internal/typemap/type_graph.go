@@ -225,15 +225,83 @@ func (m *Mapper) element(t types.Type) Type {
 	return expandedFrom(m.bindTypeArguments(elem(t), origin, named.Origin().TypeParams(), named.TypeArgs(), genericBody(named)), origin)
 }
 
-// ContainsTypeParameter reports whether t refers to a type parameter, as an
-// instantiation inside a generic declaration's body may.
+// ContainsTypeParameter reports whether t is written with a type parameter, as
+// an instantiation inside a generic declaration's body may be.
 func ContainsTypeParameter(t types.Type) bool { return holdsTypeParameter(t, nil) }
 
-// WritesTypeParameter reports whether the client type for t names a type
-// parameter of the function that uses t. It does so for an argument of an
-// alias that only a tstype tag names, and not for a field JSON never reads.
-func WritesTypeParameter(t types.Type) bool {
+// mentionsTypeParameter reports whether anything that t refers to is a type
+// parameter, whether or not the generated files show it.
+func mentionsTypeParameter(t types.Type) bool {
 	return refersTo(t, func(t types.Type) bool { _, ok := t.(*types.TypeParam); return ok }, true, make(map[types.Type]bool))
+}
+
+// WritesTypeParameter reports whether the client type for t, one that is declared
+// beside it, or the schema that an input has besides, names a type parameter of
+// the function that uses t. None shows one in a field that JSON never reads or
+// that another hides, or in a type that a method writes, and a client type none
+// behind a tag.
+func WritesTypeParameter(t types.Type, input bool, metas map[string]TypeMeta) bool {
+	if t == nil || !mentionsTypeParameter(t) {
+		return false
+	}
+	m := NewMapper(metas)
+	tree := m.Tree(t)
+	if m.namesParameter(tree, nil, false, make(map[string]bool)) || input && m.namesParameter(tree, nil, true, make(map[string]bool)) {
+		return true
+	}
+	// A type behind a tag is declared too, as the tag may name it.
+	return slices.ContainsFunc(m.Defs(), func(d TypeDef) bool { return m.namesParameter(Ref{ID: d.ID}, nil, false, make(map[string]bool)) })
+}
+
+// namesParameter reports whether t names a type parameter other than own, those
+// of the declaration around it: as TypeScript writes it, or as its schema does.
+// seen holds the declarations visited.
+func (m *Mapper) namesParameter(t Type, own []string, schema bool, seen map[string]bool) bool {
+	found := false
+	visit := func(t Type) Type {
+		found = found || t != nil && m.namesParameter(t, own, schema, seen)
+		return t
+	}
+	switch n := t.(type) {
+	case Param:
+		return !slices.Contains(own, n.Name)
+	case Opaque:
+		if schema {
+			visit(n.Actual)
+		}
+		for _, argument := range n.Arguments {
+			visit(argument)
+		}
+	case Object:
+		for _, f := range n.Fields {
+			if !schema || !f.ZodOmit {
+				visit(f.Tree)
+			}
+		}
+		return found
+	case Ref:
+		if schema {
+			visit(n.Zod)
+		}
+		def := m.defs[n.ID]
+		if seen[n.ID] {
+			break
+		}
+		seen[n.ID] = true
+		if schema {
+			def = def.Schema()
+		} else {
+			def = def.Client()
+		}
+		for _, part := range append([]Type{def.Alias, Object{Fields: def.Fields}}, def.Bounds...) {
+			found = found || part != nil && m.namesParameter(part, def.TypeParams, schema, seen)
+		}
+		for _, base := range def.Bases {
+			found = found || m.namesParameter(base.Base, def.TypeParams, schema, seen)
+		}
+	}
+	MapChildren(t, visit)
+	return found
 }
 
 // WritesTagArgument reports whether the client type for t names an argument of
@@ -262,55 +330,49 @@ func holdsTypeParameter(t types.Type, param *types.TypeParam) bool {
 	return refersTo(t, func(t types.Type) bool { p, ok := t.(*types.TypeParam); return ok && (param == nil || p == param) }, false, make(map[types.Type]bool))
 }
 
-// refersTo reports whether match holds for t or a type it refers to. written
-// follows the client type for t in place of the Go type.
-func refersTo(t types.Type, match func(types.Type) bool, written bool, seen map[types.Type]bool) bool {
-	if seen[t] {
-		return false
+// refersTo reports whether match holds for t or a type it is written with. deep
+// also follows what the Go type does not hold, the arguments of an alias, and
+// what a type declared inside a function holds, which may use the parameters of
+// that function.
+func refersTo(t types.Type, match func(types.Type) bool, deep bool, seen map[types.Type]bool) bool {
+	if !deep {
+		t = types.Unalias(t)
 	}
-	if match(t) {
-		return true
-	}
-	if alias, ok := t.(*types.Alias); ok && written {
-		seen[t] = true
-		for arg := range alias.TypeArgs().Types() {
-			if refersTo(arg, match, written, seen) {
-				return true
-			}
-		}
-		return refersTo(alias.Rhs(), match, written, seen)
-	}
-	t = types.Unalias(t)
 	if seen[t] {
 		return false
 	}
 	seen[t] = true
+	if match(t) {
+		return true
+	}
 	switch t := t.(type) {
-	case *types.Named:
+	case *types.Alias:
 		for arg := range t.TypeArgs().Types() {
-			if refersTo(arg, match, written, seen) {
+			if refersTo(arg, match, deep, seen) {
 				return true
 			}
 		}
-		// A type declared inside a function may use the function's parameters.
-		if obj := t.Obj(); obj.Pkg() != nil && obj.Parent() != obj.Pkg().Scope() {
-			return refersTo(t.Underlying(), match, written, seen)
+		return refersTo(t.Rhs(), match, deep, seen)
+	case *types.Named:
+		for arg := range t.TypeArgs().Types() {
+			if refersTo(arg, match, deep, seen) {
+				return true
+			}
+		}
+		if obj := t.Obj(); deep && obj.Pkg() != nil && obj.Parent() != obj.Pkg().Scope() {
+			return refersTo(t.Underlying(), match, deep, seen)
 		}
 	case *types.Pointer:
-		return refersTo(t.Elem(), match, written, seen)
+		return refersTo(t.Elem(), match, deep, seen)
 	case *types.Slice:
-		return refersTo(t.Elem(), match, written, seen)
+		return refersTo(t.Elem(), match, deep, seen)
 	case *types.Array:
-		return refersTo(t.Elem(), match, written, seen)
+		return refersTo(t.Elem(), match, deep, seen)
 	case *types.Map:
-		return refersTo(t.Key(), match, written, seen) || refersTo(t.Elem(), match, written, seen)
+		return refersTo(t.Key(), match, deep, seen) || refersTo(t.Elem(), match, deep, seen)
 	case *types.Struct:
-		for i := 0; i < t.NumFields(); i++ {
-			_, _, skip := ParseJSONTag(t.Tag(i))
-			if written && (skip || !t.Field(i).Exported() && !t.Field(i).Embedded()) {
-				continue
-			}
-			if refersTo(t.Field(i).Type(), match, written, seen) {
+		for field := range t.Fields() {
+			if refersTo(field.Type(), match, deep, seen) {
 				return true
 			}
 		}

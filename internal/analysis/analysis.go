@@ -73,6 +73,7 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 		return nil, err
 	}
 
+	metas := TypeMetas(pkgs)
 	var procedures []Procedure
 	var problems []problem
 	var exported []ExportedType
@@ -83,7 +84,7 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 		}
 		// The Must functions of trpcgo itself register the path they are given.
 		if pkg.PkgPath != trpcgoPkgPath {
-			found, unread := registrations(pkg)
+			found, unread := registrations(pkg, metas)
 			procedures = append(procedures, found...)
 			problems = append(problems, unread...)
 		}
@@ -99,7 +100,7 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	// between runs.
 	slices.SortFunc(exported, func(a, b ExportedType) int { return cmp.Compare(a.ID, b.ID) })
 
-	return &Result{Procedures: procedures, TypeMetas: TypeMetas(pkgs), ExportedTypes: exported, Warnings: unmatchedWarnings(pkgs, patterns, procedures)}, nil
+	return &Result{Procedures: procedures, TypeMetas: metas, ExportedTypes: exported, Warnings: unmatchedWarnings(pkgs, patterns, procedures)}, nil
 }
 
 // sourceError returns the first error of the matched packages and of what they
@@ -384,8 +385,9 @@ func sameClientType(a, b types.Type) bool {
 }
 
 // registrations returns the procedures pkg registers, except those a skip
-// comment leaves out, and what keeps it from reading the others.
-func registrations(pkg *packages.Package) ([]Procedure, []problem) {
+// comment leaves out, and what keeps it from reading the others. metas describes
+// the types.
+func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta) ([]Procedure, []problem) {
 	var procedures []Procedure
 	var problems []problem
 	report := func(pos token.Pos, format string, args ...any) {
@@ -418,7 +420,7 @@ func registrations(pkg *packages.Package) ([]Procedure, []problem) {
 			}
 			proc := readProcedure(call, path, pkg.TypesInfo, varDefs)
 			proc.Pos = pkg.Fset.Position(call.Pos())
-			if typemap.WritesTypeParameter(proc.InputType) || typemap.WritesTypeParameter(proc.OutputType) {
+			if typemap.WritesTypeParameter(proc.InputType, true, metas) || typemap.WritesTypeParameter(proc.OutputType, false, metas) {
 				report(call.Pos(), "the types of %q depend on a type parameter", proc.Path)
 				continue
 			}
@@ -460,7 +462,7 @@ func unmatchedWarnings(matched []*packages.Package, patterns []string, generated
 		obstacle := ""
 		if len(pkg.Errors) > 0 {
 			obstacle = pkg.Errors[0].Error()
-		} else if _, unread := registrations(pkg); len(unread) > 0 {
+		} else if _, unread := registrations(pkg, TypeMetas([]*packages.Package{pkg})); len(unread) > 0 {
 			obstacle = fmt.Sprintf("%s: %s", unread[0].pos, unread[0].message)
 		}
 		switch warning := pkg.PkgPath + " registers procedures that the generated client lacks"; {

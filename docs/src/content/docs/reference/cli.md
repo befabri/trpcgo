@@ -76,7 +76,7 @@ Procedure paths must be constant strings: a literal, a named constant of any pac
 - The path is not constant, such as a variable, a loop value or the parameter of a helper function.
 - The path is not valid UTF-8.
 - The registration function is used as a value instead of being called.
-- The input or output type depends on a type parameter of the enclosing function.
+- The generated type of the input or output names a type parameter of the enclosing function.
 - Another registration has the same path and a different kind, input or output. Two that agree, such as those of two routers, are one procedure.
 - The path is below another procedure, as `user.get` is below `user`. The router serves both, and a tRPC client cannot reach the lower one.
 
