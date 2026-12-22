@@ -333,9 +333,11 @@ func zodArrayDeclaredShape(field typemap.Field, scope typemap.ValidationScope, c
 	if scope.Element != nil {
 		childScope = *scope.Element
 	}
+	// The schema of a struct behind structonly or nostructlevel has no rules.
+	structOnly := wireOnly || zodStructOnlyScope(scope.Rules)
 	switch n := schemaContainer(field, scope).(type) {
 	case typemap.Object:
-		shape = shapeFields(n.Fields, context, wireOnly, variants)
+		shape = shapeFields(n.Fields, context, structOnly, variants)
 	case typemap.Array:
 		elem := typemap.Field{Tree: n.Elem}
 		n.Elem = zodElementShape(elem, childScope, context || field.Go().ArrayLen != nil, wireOnly || scope.Element == nil, variants)
@@ -346,7 +348,7 @@ func zodArrayDeclaredShape(field typemap.Field, scope typemap.ValidationScope, c
 		shape = n
 	case typemap.Ref:
 		name := n.DisplayName()
-		plain := wireOnly || variants.collections[name] && scope.Element == nil && !scope.Root
+		plain := structOnly || variants.collections[name] && scope.Element == nil && !scope.Root
 		switch {
 		case context && variants.contexts[name] && plain:
 			name = zodArrayWirePrefix + name

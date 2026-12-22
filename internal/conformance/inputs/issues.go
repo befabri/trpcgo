@@ -36,7 +36,7 @@ func init() {
 		judge.Of[MissingStructInput](`{}`, `{"address":{"street":"a"}}`),
 		judge.Of[PairOfListsInput](`[]`, `[null,null]`, `[["a"],null]`, `[["a"]]`),
 		judge.Of[PairOfRulesInput](`[]`, `[null,null]`, `[[{"id":1}],null]`, `[[{"id":0}]]`), judge.Of[PairsInput](`[[]]`, `[[null,null]]`),
-		judge.Of[StructOnlyRingInput](),
+		judge.Of[StructOnlyRingInput](), judge.Of[StructOnlyPairInput](),
 		judge.Of[BytesBehindTagInput](),
 		judge.Of[SharedAliasInput](),
 		judge.Of[PointerBaseInput](`{"n":1}`, `{"id":1,"m":"a","n":1}`),
@@ -254,6 +254,14 @@ type PairOfRulesInput [2]*Bases
 type Bases []Base
 
 type PairsInput []PairOfRulesInput
+
+// StructOnlyPairInput is recursive, so its schema needs a type.
+type StructOnlyPairInput struct {
+	ByName map[string]StructOnlyPairInput `json:"byName" validate:"dive"`
+	Pair   [2]struct {
+		Flag *bool `json:"flag" validate:"required"`
+	} `json:"pair" validate:"dive,structonly"`
+}
 
 // StructOnlyRingInput: structonly names a schema without the rules.
 type StructOnlyRingInput struct {
