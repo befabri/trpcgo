@@ -103,84 +103,6 @@ func TestPatternRootsOfImportPaths(t *testing.T) {
 	}
 }
 
-func TestResolvePackageDirs(t *testing.T) {
-	root := t.TempDir()
-
-	write := func(rel, content string) {
-		t.Helper()
-		p := filepath.Join(root, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	write("go.mod", "module example.com/watchtest\n\ngo 1.24\n")
-	write("cmd/api/main.go", "package main\nfunc main() {}\n")
-	write("internal/svc/svc.go", "package svc\n")
-	write("frontend/src/app.ts", "export {}\n")
-
-	dirs, err := ResolvePackageDirs([]string{"./cmd/api", "./internal/..."}, root)
-	if err != nil {
-		t.Fatalf("ResolvePackageDirs: %v", err)
-	}
-
-	wantA := filepath.Join(root, "cmd", "api")
-	wantB := filepath.Join(root, "internal", "svc")
-	if !slices.Contains(dirs, wantA) {
-		t.Fatalf("dirs missing %q: %v", wantA, dirs)
-	}
-	if !slices.Contains(dirs, wantB) {
-		t.Fatalf("dirs missing %q: %v", wantB, dirs)
-	}
-}
-
-func TestWatchDirsAndAncestors(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "pkg", "a", "b"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(root, "tools", "gen"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = watcher.Close() }()
-
-	dirs := []string{
-		filepath.Join(root, "pkg", "a", "b"),
-		filepath.Join(root, "tools", "gen"),
-		filepath.Join(root, "..", "outside"), // should be ignored
-	}
-	if err := WatchDirsAndAncestors(watcher, root, dirs); err != nil {
-		t.Fatalf("WatchDirsAndAncestors: %v", err)
-	}
-
-	got := map[string]bool{}
-	for _, p := range watcher.WatchList() {
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got[rel] = true
-	}
-
-	for _, want := range []string{".", "pkg", filepath.Join("pkg", "a"), filepath.Join("pkg", "a", "b"), "tools", filepath.Join("tools", "gen")} {
-		if !got[want] {
-			t.Errorf("expected %q to be watched", want)
-		}
-	}
-
-	if got[filepath.Join("..", "outside")] {
-		t.Errorf("outside root path should not be watched")
-	}
-}
-
 func TestWatchScopedRecursiveMissingRoot(t *testing.T) {
 	// Regression: a missing pattern root must not cause WatchScopedRecursive
 	// to error out and degrade the whole watcher to a full-repo watch.
@@ -263,7 +185,6 @@ func TestWatchGoInScope(t *testing.T) {
 		}
 	}
 
-	// Write a .go file so WatchGoRecursive actually adds the dir.
 	if err := os.WriteFile(filepath.Join(pkgDir, "a.go"), []byte("package a"), 0o644); err != nil {
 		t.Fatal(err)
 	}

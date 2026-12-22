@@ -1,93 +1,15 @@
 package fsutil
 
 import (
-	"fmt"
 	"go/build"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 
 	"github.com/fsnotify/fsnotify"
-	"golang.org/x/tools/go/packages"
 )
-
-// ResolvePackageDirs resolves Go package patterns to unique directories.
-// Patterns follow go/packages syntax (e.g. ".", "./cmd/api", "./internal/...").
-func ResolvePackageDirs(patterns []string, dir string) ([]string, error) {
-	if len(patterns) == 0 {
-		return nil, nil
-	}
-
-	cfg := &packages.Config{
-		Mode: packages.NeedFiles | packages.NeedCompiledGoFiles,
-		Dir:  dir,
-	}
-
-	pkgs, err := packages.Load(cfg, patterns...)
-	if err != nil {
-		return nil, fmt.Errorf("loading packages: %w", err)
-	}
-
-	// Package errors are ignored on purpose: NeedFiles still lists GoFiles for
-	// broken packages, and the caller falls back when nothing comes back.
-	set := map[string]bool{}
-	for _, pkg := range pkgs {
-		for _, f := range pkg.GoFiles {
-			set[filepath.Dir(f)] = true
-		}
-		for _, f := range pkg.CompiledGoFiles {
-			set[filepath.Dir(f)] = true
-		}
-	}
-
-	out := make([]string, 0, len(set))
-	for d := range set {
-		out = append(out, filepath.Clean(d))
-	}
-	slices.Sort(out)
-	return out, nil
-}
-
-// WatchDirsAndAncestors adds watches for each directory in dirs and all of
-// their ancestors up to root (inclusive). Directories outside root are ignored.
-func WatchDirsAndAncestors(watcher WatchAdder, root string, dirs []string) error {
-	root = filepath.Clean(root)
-	watchSet := map[string]struct{}{root: struct{}{}}
-
-	for _, d := range dirs {
-		if d == "" {
-			continue
-		}
-		d = filepath.Clean(d)
-		if !filepath.IsAbs(d) {
-			d = filepath.Join(root, d)
-			d = filepath.Clean(d)
-		}
-		if !isWithinRoot(root, d) {
-			continue
-		}
-
-		addAncestors(watchSet, d, root)
-	}
-
-	paths := slices.Sorted(maps.Keys(watchSet))
-	for _, p := range paths {
-		if err := watcher.Add(p); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// WatchAdder is the subset of fsnotify.Watcher that WatchDirsAndAncestors
-// needs.
-type WatchAdder interface {
-	Add(name string) error
-}
 
 // PatternRoots converts Go package patterns to the filesystem directories
 // they root into. Recursive patterns ending in /... or standalone ... are
