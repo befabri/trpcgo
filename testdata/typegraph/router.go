@@ -2,9 +2,7 @@ package typegraph
 
 import (
 	"context"
-	"maps"
 	"reflect"
-	"slices"
 
 	"github.com/befabri/trpcgo"
 )
@@ -43,9 +41,6 @@ func init() {
 	define[EnumInput]()
 	define[FlagInput]()
 }
-
-// Names returns the name of every fixture Register knows.
-func Names() []string { return slices.Sorted(maps.Keys(registrations)) }
 
 // Register registers a procedure for each of the named fixtures. An unknown
 // name panics rather than letting a test silently skip a fixture.
