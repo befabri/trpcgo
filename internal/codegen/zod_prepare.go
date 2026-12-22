@@ -321,6 +321,7 @@ func (d *zodDives) declaresDive(element typemap.Type, scope typemap.ValidationSc
 func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict bool) error {
 	var checkField func(typemap.Field, typemap.ValidationScope, string) error
 	checkDefinition := func(def typemap.TypeDef, path string) error {
+		fields := make(map[string]typemap.Field, len(def.Fields))
 		for _, field := range def.Fields {
 			if field.Name == "__proto__" {
 				// Zod neither checks nor outputs this key, so the schema
@@ -336,6 +337,12 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 			}
 			if err := checkField(field, scope, path+"."+field.Name); err != nil {
 				return err
+			}
+			fields[field.Name] = field
+		}
+		for _, ref := range def.Refinements {
+			if rule, ok := zodComparedByMethod(ref, fields); ok && strict {
+				return fmt.Errorf("zod validation %s.%s: rule %q compares a value that only a method of its Go type reads", path, ref.Field, typemap.ValidateRuleText(rule))
 			}
 		}
 		if def.Kind == typemap.TypeDefInterface {
@@ -576,18 +583,16 @@ func hoistZodCustomPredicates(order []string, defs map[string]typemap.TypeDef, s
 		element(value.Tree)
 	}
 	definition = func(value *typemap.TypeDef) {
-		omitted := make(map[string]bool)
+		fields := make(map[string]typemap.Field, len(value.Fields))
 		for i := range value.Fields {
-			if value.Fields[i].ZodOmit {
-				omitted[value.Fields[i].Name] = true
-			}
 			field(&value.Fields[i])
+			fields[value.Fields[i].Name] = value.Fields[i]
 		}
 		if value.Kind == typemap.TypeDefAlias {
 			element(value.Alias)
 		}
 		for i := range value.Refinements {
-			if !zodRefinementOmitted(value.Refinements[i], omitted) {
+			if !zodRefinementOmitted(value.Refinements[i], fields) {
 				refinement(&value.Refinements[i])
 			}
 		}

@@ -528,10 +528,9 @@ func (e zodSchemaEmitter) zeroValid(field typemap.Field) string {
 
 func (e zodSchemaEmitter) zeroStructValid(def typemap.TypeDef) string {
 	var clauses []string
-	omitted := make(map[string]bool)
 	fields := make(map[string]typemap.Field, len(def.Fields))
 	for _, field := range def.Fields {
-		fields[field.Name], omitted[field.Name] = field, field.ZodOmit
+		fields[field.Name] = field
 		if len(field.WhenAnyPresent) > 0 {
 			continue // The embedded pointer is nil.
 		}
@@ -544,7 +543,7 @@ func (e zodSchemaEmitter) zeroStructValid(def typemap.TypeDef) string {
 		}
 	}
 	for _, ref := range def.Refinements {
-		if !zodRefinementOmitted(ref, omitted) && len(ref.WhenAnyPresent) == 0 {
+		if !zodRefinementOmitted(ref, fields) && len(ref.WhenAnyPresent) == 0 {
 			clauses = append(clauses, "((data: any) => "+zodRefinementPredicate(ref, fields, e.checks)+")("+zodZeroObject(def)+")")
 		}
 	}

@@ -372,18 +372,18 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 	if decodeStruct {
 		ew.print("$goDecodeStruct(")
 	}
-	omitted := map[string]bool{}
 	fields := make(map[string]typemap.Field, len(def.Fields))
 	for _, f := range def.Fields {
 		fields[f.Name] = f
-		if f.ZodOmit {
-			omitted[f.Name] = true
-		}
 	}
 
 	var activeRefs []typemap.Refinement
+	serverOnly := make(map[string][]typemap.ValidateRule)
 	for _, ref := range def.Refinements {
-		if !e.skipValidation && !zodRefinementOmitted(ref, omitted) {
+		if rule, ok := zodComparedByMethod(ref, fields); ok {
+			serverOnly[ref.Field] = append(serverOnly[ref.Field], rule)
+		}
+		if !e.skipValidation && !zodRefinementOmitted(ref, fields) {
 			activeRefs = append(activeRefs, ref)
 		}
 	}
@@ -430,7 +430,7 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 		if f.Comment != "" && style != typemap.ZodMini {
 			zodType += ".describe(" + typemap.ZodStringLiteral(f.Comment) + ")"
 		}
-		comment := validationComment(f.UnsupportedZod, f.InvalidZod)
+		comment := validationComment(f.UnsupportedZod, slices.Concat(f.InvalidZod, serverOnly[f.Name]))
 		ew.printf("  %s: %s,%s\n", typemap.QuotePropName(f.Name), zodType, comment)
 	}
 
@@ -506,21 +506,49 @@ func (e zodSchemaEmitter) structRuleChecks(name string) string {
 	return checks.String()
 }
 
-func zodRefinementOmitted(ref typemap.Refinement, omitted map[string]bool) bool {
+// zodRefinementOmitted reports whether the schema leaves ref to the server.
+func zodRefinementOmitted(ref typemap.Refinement, fields map[string]typemap.Field) bool {
 	// A server-only alternative may satisfy the whole OR rule, so checking the
 	// other branches would reject valid input.
 	if ref.ScalarRule != nil && ref.ScalarRule.Custom != nil && ref.ScalarRule.Custom.ServerOnly {
 		return true
 	}
-	if omitted[ref.Field] || (!ref.MissingTarget && ref.OtherHidden == nil && ref.ScalarRule == nil && omitted[ref.OtherField]) {
+	if slices.ContainsFunc(zodOperands(ref, fields), func(f typemap.Field) bool { return f.ZodOmit || typemap.ByMethod(f.Go().GoKind) }) {
 		return true
 	}
-	for _, branch := range ref.Alternatives {
-		if zodRefinementOmitted(branch, omitted) {
-			return true
+	return slices.ContainsFunc(ref.Alternatives, func(branch typemap.Refinement) bool { return zodRefinementOmitted(branch, fields) })
+}
+
+// zodOperands returns the fields whose values ref reads.
+func zodOperands(ref typemap.Refinement, fields map[string]typemap.Field) []typemap.Field {
+	operands := []typemap.Field{fields[ref.Field]}
+	switch {
+	case ref.OtherHidden != nil:
+		operands = append(operands, *ref.OtherHidden)
+	case !ref.MissingTarget && ref.ScalarRule == nil:
+		operands = append(operands, fields[ref.OtherField])
+	}
+	return operands
+}
+
+// zodComparedByMethod returns the rule of ref if it compares a field with one
+// whose value only a method reads. The rules of a field that is read by a method
+// itself are in its InvalidZod.
+func zodComparedByMethod(ref typemap.Refinement, fields map[string]typemap.Field) (typemap.ValidateRule, bool) {
+	field := fields[ref.Field]
+	if field.ZodOmit || typemap.ByMethod(field.Go().GoKind) || ref.RuleIndex == 0 || ref.RuleIndex > len(field.Validate) {
+		return typemap.ValidateRule{}, false
+	}
+	branches := ref.Alternatives
+	if len(branches) == 0 {
+		branches = []typemap.Refinement{ref}
+	}
+	for _, branch := range branches {
+		if slices.ContainsFunc(zodOperands(branch, fields), func(f typemap.Field) bool { return typemap.ByMethod(f.Go().GoKind) }) {
+			return field.Validate[ref.RuleIndex-1], true
 		}
 	}
-	return false
+	return typemap.ValidateRule{}, false
 }
 
 func zodDataAccess(prop string) string {

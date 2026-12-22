@@ -29,7 +29,8 @@ func init() {
 		judge.Of[TokenInput](), judge.Of[TokenPointersInput](),
 		judge.Of[MixedInput](`{"list":["a"],"one":"a"}`), judge.Of[MixedFirstInput](`{"list":["a"],"one":"a"}`),
 		judge.OneWay[UUIDPointerInput](), judge.OneWay[AppendedInput](), judge.OneWay[EmbedsTwoTextsInput](),
-
+		judge.Of[SameUUIDInput](`{"a":"f47ac10b-58cc-4372-a567-0e02b2c3d479","b":"00000000-0000-0000-0000-000000000000"}`),
+		judge.Of[LaterSeverityInput](`{"from":"s3","to":"s0"}`, `{"from":"s0","to":"s3"}`),
 		judge.Of[UniquePillsInput](), judge.Of[UniqueShadesInput](), judge.Of[UniqueBoxesInput](),
 	)
 }
@@ -265,6 +266,18 @@ type EmbedsTwoTextsInput struct {
 type EmbedsTimeAddr struct {
 	time.Time
 	netip.Addr
+}
+
+// SameUUIDInput: validator compares the lengths of arrays.
+type SameUUIDInput struct {
+	A uuid.UUID `json:"a"`
+	B uuid.UUID `json:"b" validate:"eqfield=A"`
+}
+
+// LaterSeverityInput: validator compares numbers, and the JSON has text.
+type LaterSeverityInput struct {
+	From Severity `json:"from"`
+	To   Severity `json:"to" validate:"gtefield=From"`
 }
 
 type UniquePillsInput struct {
