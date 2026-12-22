@@ -3,9 +3,9 @@ package typemap
 import (
 	"encoding/json"
 	"fmt"
+	"go/types"
 	"math"
 	"math/rand/v2"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -130,22 +130,17 @@ if (failures.length) throw new Error(JSON.stringify(failures));
 // A quoted json.Number keeps the text validator compares, so unique can select
 // it; a wire number cannot tell 1 from 1.0 once JavaScript has parsed it.
 func TestUniqueSelectsQuotedJSONNumberOnly(t *testing.T) {
-	type quoted struct {
-		Amount json.Number `json:"amount,string"`
-	}
-	type plain struct {
-		Amount json.Number `json:"amount"`
-	}
+	number := types.NewNamed(types.NewTypeName(0, types.NewPackage("encoding/json", "json"), "Number", nil), types.Typ[types.String], nil)
 	for _, tc := range []struct {
-		name    string
-		element reflect.Type
-		ok      bool
+		name, tag string
+		ok        bool
 	}{
-		{"quoted", reflect.TypeFor[quoted](), true},
-		{"wire number", reflect.TypeFor[plain](), false},
+		{"quoted", `json:"amount,string"`, true},
+		{"wire number", `json:"amount"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			field := Field{Tree: Array{Elem: Object{Go: &GoInfo{GoKind: "struct", Equality: DescribeReflectEquality(tc.element)}}, Go: &GoInfo{GoKind: "slice"}}}
+			element := types.NewStruct([]*types.Var{types.NewField(0, nil, "Amount", number, false)}, []string{tc.tag})
+			field := Field{Tree: Array{Elem: Object{Go: &GoInfo{GoKind: "struct", Equality: DescribeTypesEquality(element)}}, Go: &GoInfo{GoKind: "slice"}}}
 			_, selected, err := zodUniqueType(field, "Amount")
 			if (err == nil) != tc.ok {
 				t.Fatalf("unique=Amount error = %v, want ok=%v", err, tc.ok)

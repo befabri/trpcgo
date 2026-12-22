@@ -4,9 +4,7 @@ import (
 	"go/importer"
 	"go/token"
 	"go/types"
-	"reflect"
 	"testing"
-	"time"
 )
 
 func TestBasicTypes(t *testing.T) {
@@ -99,6 +97,7 @@ func TestGoKindCoversKnownAndCompositeKinds(t *testing.T) {
 	namedInt := types.NewNamed(types.NewTypeName(0, pkg, "Age", nil), types.Typ[types.Int], nil)
 	timeType := types.NewNamed(types.NewTypeName(0, timePkg, "Time", nil), types.NewStruct(nil, nil), nil)
 	rawMessage := types.NewNamed(types.NewTypeName(0, jsonPkg, "RawMessage", nil), types.NewSlice(types.Typ[types.Byte]), nil)
+	number := types.NewNamed(types.NewTypeName(0, jsonPkg, "Number", nil), types.Typ[types.String], nil)
 	iface := types.NewInterfaceType(nil, nil)
 	iface.Complete()
 
@@ -106,23 +105,33 @@ func TestGoKindCoversKnownAndCompositeKinds(t *testing.T) {
 		name string
 		typ  types.Type
 		want string
+		ts   string
 	}{
-		{"pointer named int", types.NewPointer(namedInt), "int"},
-		{"time", timeType, "time.Time"},
-		{"raw message", rawMessage, "json.RawMessage"},
-		{"byte slice", types.NewSlice(types.Typ[types.Byte]), "[]byte"},
-		{"string slice", types.NewSlice(types.Typ[types.String]), "slice"},
-		{"array", types.NewArray(types.Typ[types.Int32], 2), "array"},
-		{"map", types.NewMap(types.Typ[types.String], types.Typ[types.Bool]), "map"},
-		{"struct", types.NewStruct(nil, nil), "struct"},
-		{"interface", iface, "interface"},
-		{"complex", types.Typ[types.Complex64], "unknown"},
+		{"string", types.Typ[types.String], "string", "string"},
+		{"bool pointer", types.NewPointer(types.Typ[types.Bool]), "bool", "boolean"},
+		{"int8", types.Typ[types.Int8], "int8", "number"},
+		{"uint32", types.Typ[types.Uint32], "uint32", "number"},
+		{"float64", types.Typ[types.Float64], "float64", "number"},
+		{"pointer named int", types.NewPointer(namedInt), "int", "number"},
+		{"time", timeType, "time.Time", "string"},
+		{"raw message", rawMessage, "json.RawMessage", "unknown"},
+		{"json number", number, "json.Number", "number"},
+		{"byte slice", types.NewSlice(types.Typ[types.Byte]), "[]byte", "string"},
+		{"string slice", types.NewSlice(types.Typ[types.String]), "slice", "string[]"},
+		{"array", types.NewArray(types.Typ[types.Int32], 2), "array", "number[]"},
+		{"map", types.NewMap(types.Typ[types.String], types.Typ[types.Bool]), "map", "Record<string, boolean>"},
+		{"struct", types.NewStruct(nil, nil), "struct", "Record<string, never>"},
+		{"interface", iface, "interface", "unknown"},
+		{"complex", types.Typ[types.Complex64], "unknown", "unknown"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := goKind(tt.typ); got != tt.want {
 				t.Errorf("goKind(%v) = %q, want %q", tt.typ, got, tt.want)
+			}
+			if got := Print(NewMapper(nil).Tree(tt.typ)); got != tt.ts {
+				t.Errorf("the type of %v is %q, want %q", tt.typ, got, tt.ts)
 			}
 		})
 	}
@@ -254,12 +263,6 @@ func TestValidatorKindPreservesTimeConversion(t *testing.T) {
 	for _, typ := range []types.Type{timeType, named, types.NewPointer(named), types.NewPointer(types.NewPointer(named))} {
 		m := NewMapper(nil)
 		if kind := Info(m.Tree(typ)).ValidatorKind; kind != "time.Time" {
-			t.Errorf("validator kind of %s = %q, want time.Time", typ, kind)
-		}
-	}
-	type clock time.Time
-	for _, typ := range []reflect.Type{reflect.TypeFor[time.Time](), reflect.TypeFor[clock](), reflect.TypeFor[*clock](), reflect.TypeFor[**clock]()} {
-		if kind := ReflectValidatorKind(typ); kind != "time.Time" {
 			t.Errorf("validator kind of %s = %q, want time.Time", typ, kind)
 		}
 	}

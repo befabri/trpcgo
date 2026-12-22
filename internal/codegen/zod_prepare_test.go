@@ -2,6 +2,9 @@ package codegen
 
 import (
 	"bytes"
+	"go/importer"
+	"go/token"
+	"go/types"
 	"reflect"
 	"slices"
 	"strconv"
@@ -282,5 +285,147 @@ func TestCustomPredicateHoistingClonesMetadata(t *testing.T) {
 	}
 	if !strings.Contains(first.String(), "const $goCustomPredicate0: () => (...args: any[]) => unknown = () => (check.safe)") {
 		t.Fatalf("predicate did not retain module scope:\n%s", first.String())
+	}
+}
+
+// taggedInput returns the declarations of a struct type Input whose one field
+// has the type and the validate tag given.
+func taggedInput(t types.Type, tag string, program *typemap.ValidationProgram) []typemap.TypeDef {
+	mapper := typemap.NewMapper(nil)
+	mapper.SetValidation(program)
+	value := types.NewField(token.NoPos, nil, "Value", t, false)
+	name := types.NewTypeName(token.NoPos, types.NewPackage("fixture", "fixture"), "Input", nil)
+	mapper.Tree(types.NewNamed(name, types.NewStruct([]*types.Var{value}, []string{"json:\"value\" validate:" + strconv.Quote(tag)}), nil))
+	return mapper.Defs()
+}
+
+// importedType returns a type of the standard library.
+func importedType(t *testing.T, pkg, name string) types.Type {
+	t.Helper()
+	imported, err := importer.Default().Import(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return imported.Scope().Lookup(name).Type()
+}
+
+func TestZodRejectsValidatorKindPanics(t *testing.T) {
+	collections := []string{"oneof=1", "lowercase", "uppercase", "url"}
+	for _, tc := range []struct {
+		kind  string
+		typ   types.Type
+		rules []string
+	}{
+		{"float32", types.Typ[types.Float32], []string{"oneof=1 2"}},
+		{"float64", types.Typ[types.Float64], []string{"oneof=1 2"}},
+		{"bool", types.Typ[types.Bool], []string{"oneof=1", "min=1", "max=1", "len=1", "gt=1", "gte=1", "lt=1", "lte=1", "lowercase", "uppercase", "url"}},
+		{"struct", types.NewStruct(nil, nil), []string{"oneof=1", "min=1", "max=1", "len=1", "gt=1", "gte=1", "lt=1", "lte=1", "eq=1", "ne=1", "lowercase", "uppercase", "url"}},
+		{"time.Time", importedType(t, "time", "Time"), []string{"oneof=1", "len=1", "eq=1", "ne=1", "lowercase", "uppercase", "url"}},
+		{"slice", types.NewSlice(types.Typ[types.Int]), collections},
+		{"array", types.NewArray(types.Typ[types.Int], 1), collections},
+		{"map", types.NewMap(types.Typ[types.String], types.Typ[types.Int]), collections},
+		{"[]byte", types.NewSlice(types.Typ[types.Byte]), collections},
+	} {
+		for _, rule := range tc.rules {
+			t.Run(tc.kind+"/"+rule, func(t *testing.T) {
+				for _, scope := range []string{"field", "pointer", "dive", "nested dive", "OR", "omission", "alias"} {
+					t.Run(scope, func(t *testing.T) {
+						typ, tag, path := tc.typ, rule, "Input.value"
+						config := zodconfig.Config{}
+						switch scope {
+						case "pointer":
+							typ = types.NewPointer(types.NewPointer(typ))
+						case "dive":
+							typ = types.NewSlice(types.NewPointer(typ))
+							tag, path = "dive,"+rule, path+"[]"
+						case "nested dive":
+							typ = types.NewMap(types.Typ[types.String], types.NewSlice(typ))
+							tag, path = "dive,dive,"+rule, path+"[][]"
+						case "OR":
+							tag = "required|" + rule
+						case "omission":
+							tag = "omitempty," + rule
+						case "alias":
+							config.Aliases = map[string]string{"choice": rule}
+							tag = "choice"
+						}
+						kind := tc.kind
+						if kind == "[]byte" {
+							kind = "slice"
+						}
+						name, _, _ := strings.Cut(rule, "=")
+						assertValidatorPanic(t, typ, tag, path+": rule "+strconv.Quote(name)+" panics in validator on Go kind "+kind, config)
+					})
+				}
+			})
+		}
+	}
+	// Key rules must use the key kind rather than the map or value kind.
+	assertValidatorPanic(t, types.NewMap(types.Typ[types.Int], types.Typ[types.String]),
+		"dive,keys,lowercase,endkeys", `Input.value{key}: rule "lowercase" panics in validator on Go kind int`, zodconfig.Config{})
+}
+
+// assertValidatorPanic checks that no schema is written for a field whose rule
+// would panic on the server.
+func assertValidatorPanic(t *testing.T, typ types.Type, tag, want string, config zodconfig.Config) {
+	t.Helper()
+	for _, strict := range []bool{false, true} {
+		config.Strict = strict
+		program, err := typemap.CompileValidation(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defs := taggedInput(typ, tag, program)
+		for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
+			var out bytes.Buffer
+			err := WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}}}, defs, style, ZodOptions{Validation: program})
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("strict=%v style=%v: error=%v, want %q", strict, style, err, want)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("generation error wrote partial output: %s", out.String())
+			}
+		}
+	}
+}
+
+// Safe Go rules without a Zod translation must retain the default-mode comment
+// and strict-mode error. In particular time comparisons must not be mistaken
+// for ordinary struct panics, nor json.Number for a numeric oneof.
+func TestZodKeepsSafeUntranslatedKinds(t *testing.T) {
+	timeType := importedType(t, "time", "Time")
+	namedTime := types.NewNamed(types.NewTypeName(token.NoPos, types.NewPackage("fixture", "fixture"), "Clock", nil), timeType.Underlying(), nil)
+	for _, tc := range []struct {
+		typ types.Type
+		tag string
+	}{
+		{types.NewSlice(types.Typ[types.Int]), "eq=1"},
+		{types.NewMap(types.Typ[types.String], types.Typ[types.Int]), "ne=1"},
+		{timeType, "gt"},
+		{timeType, "min=1"},
+		{namedTime, "max=1"},
+		{types.Typ[types.Int], "email"},
+	} {
+		for _, strict := range []bool{false, true} {
+			program, err := typemap.CompileValidation(zodconfig.Config{Strict: strict})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			err = WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}}}, taggedInput(tc.typ, tc.tag, program), typemap.ZodStandard, ZodOptions{Validation: program})
+			if strict {
+				if err == nil || !strings.Contains(err.Error(), "cannot validate Go kind") || out.Len() != 0 {
+					t.Errorf("strict %s on %s: error=%v, output length=%d", tc.tag, tc.typ, err, out.Len())
+				}
+			} else if err != nil || !strings.Contains(out.String(), "invalid zod params:") {
+				t.Errorf("default %s on %s: error=%v; missing unsupported translation comment", tc.tag, tc.typ, err)
+			}
+		}
+	}
+	for _, typ := range []types.Type{types.Typ[types.Int], types.Typ[types.String], importedType(t, "encoding/json", "Number")} {
+		var out bytes.Buffer
+		if err := WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}}}, taggedInput(typ, "oneof=1 2", nil), typemap.ZodStandard, ZodOptions{}); err != nil {
+			t.Errorf("valid oneof on %s: %v", typ, err)
+		}
 	}
 }

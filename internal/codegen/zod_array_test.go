@@ -3,10 +3,10 @@ package codegen
 import (
 	"bytes"
 	"fmt"
-	"reflect"
+	"go/token"
+	"go/types"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/befabri/trpcgo/internal/typemap"
 )
@@ -44,23 +44,22 @@ for(const value of [['0',0],[0.1,0],[2,0]]) {
 }
 
 func TestArrayZeroValidationDiagnostics(t *testing.T) {
-	type omitted struct {
-		Hidden string `json:"hidden" zod_omit:"true"`
-	}
+	timeType := importedType(t, "time", "Time")
+	omitted := types.NewStruct([]*types.Var{types.NewField(token.NoPos, nil, "Hidden", types.Typ[types.String], false)}, []string{`json:"hidden" zod_omit:"true"`})
 	for _, tc := range []struct {
-		typ  reflect.Type
+		elem types.Type
 		want string
 	}{
-		{reflect.TypeFor[[1]omitted](), "schema omission"},
-		{reflect.TypeFor[[1]time.Time](), ""},
-		{reflect.TypeFor[[1]*time.Time](), ""},
-		{reflect.TypeFor[[1]map[string]int](), ""},
+		{omitted, "schema omission"},
+		{timeType, ""},
+		{types.NewPointer(timeType), ""},
+		{types.NewMap(types.Typ[types.String], types.Typ[types.Int]), ""},
 	} {
 		length := int64(1)
-		f := typemap.Field{Tree: typemap.Array{Go: &typemap.GoInfo{GoKind: "array", ArrayLen: &length, Equality: typemap.DescribeReflectEquality(tc.typ)}}, Validate: []typemap.ValidateRule{{Tag: "required"}}}
+		f := typemap.Field{Tree: typemap.Array{Go: &typemap.GoInfo{GoKind: "array", ArrayLen: &length, Equality: typemap.DescribeTypesEquality(types.NewArray(tc.elem, length))}}, Validate: []typemap.ValidateRule{{Tag: "required"}}}
 		err := validateZodArrayRules(f)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-			t.Errorf("%s: %v; want %q", tc.typ, err, tc.want)
+			t.Errorf("[1]%s: %v; want %q", tc.elem, err, tc.want)
 		}
 	}
 }

@@ -85,6 +85,20 @@ func TestConcreteGenericMetadataPreservesKindsAndDeclarations(t *testing.T) {
 	}
 }
 
+// All three integer types print as number. A dive must still reach the exact
+// Go key and element kinds, array length, and pointer metadata.
+func TestNestedGoMetadataKeepsKinds(t *testing.T) {
+	for _, basic := range []*types.Basic{types.Typ[types.Int8], types.Typ[types.Int16]} {
+		typ := types.NewMap(types.Typ[types.Int32], types.NewArray(types.NewSlice(types.NewPointer(basic)), 2))
+		m := Info(NewMapper(nil).Tree(typ))
+		a := Info(m.Element)
+		leaf := Info(Info(a.Element).Element)
+		if Info(m.Key).GoKind != "int32" || a.ArrayLen == nil || *a.ArrayLen != 2 || !leaf.IsPointer || leaf.GoKind != basic.Name() {
+			t.Errorf("lost metadata for %s: key %+v array %+v element %+v", typ, Info(m.Key), a, leaf)
+		}
+	}
+}
+
 // Only a tag declared inside the generic uses its parameter. A struct
 // supplied as that parameter may use the same name for a generated type.
 func TestSpecializationBindsOnlyItsOwnTags(t *testing.T) {
