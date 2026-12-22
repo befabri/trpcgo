@@ -3,6 +3,7 @@ package analysis_test
 import (
 	"fmt"
 	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -632,11 +633,14 @@ func TestAnalyzeMustVariants(t *testing.T) {
 	}
 }
 
+// The tests of registrations are not parallel. A load holds the source of
+// trpcgo and of all it imports, and the parallel tests hold several already.
+
 // The compiler accepts more than a literal path and a plain function, and so
-// does the analysis. Each procedure here is one the running router serves.
+// does the analysis. Each procedure here is one the running router serves. The
+// Must functions of trpcgo hand their path on, which is no registration.
 func TestAnalyzeConstantPaths(t *testing.T) {
-	t.Parallel()
-	result, err := analysis.Analyze([]string{"."}, testdataDir("constantpaths"), analysis.Options{})
+	result, err := analysis.Analyze([]string{".", "github.com/befabri/trpcgo"}, testdataDir("constantpaths"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -733,7 +737,6 @@ func Register(r *trpcgo.Router, name string) {
 
 // A line of the sources with a want comment has to be reported, and no other.
 func TestAnalyzeReportsEveryRegistrationItCannotGenerate(t *testing.T) {
-	t.Parallel()
 	files := map[string]string{
 		"api.go": apiHeader + `
 func paths(r *trpcgo.Router, name string) error {
@@ -795,51 +798,58 @@ func TestAPI(t *testing.T) {
 	trpcgo.MustQuery(trpcgo.NewRouter(), path, get)
 }
 `,
+		"comments.go": `package api
+
+import "github.com/befabri/trpcgo"
+
+func wrap(string) {}
+
+// A comment that skips nothing leaves a procedure in the client that its author
+// took out.
+//
+//trpcgo:skip // want: //trpcgo:skip is not on a registration
+func comments(r *trpcgo.Router) {
+	wrap("a") //trpcgo:skip // want: //trpcgo:skip is not on a registration
+	trpcgo.MustQuery(r, "comments.next", get)
+	for { //trpcgo:skip // want: //trpcgo:skip is not on a registration
+		trpcgo.MustQuery(r, "comments.loop", get)
+	}
+}
+`,
 		"other/other.go": otherPackage,
 	}
 	dir := writeModule(t, files)
-	for _, tt := range []struct {
-		pattern string
-		files   []string
-	}{
-		{".", []string{"api.go", "second.go"}},
-		{"./...", []string{"api.go", "other/other.go", "second.go"}},
-	} {
-		t.Run(tt.pattern, func(t *testing.T) {
-			t.Parallel()
-			var want []string
-			for _, name := range tt.files {
-				for i, line := range strings.Split(files[name], "\n") {
-					if _, message, ok := strings.Cut(line, "// want: "); ok {
-						want = append(want, fmt.Sprintf("%s:%d: %s", name, i+1, message))
-					}
-				}
+	var want []string
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		for i, line := range strings.Split(files[name], "\n") {
+			if _, message, ok := strings.Cut(line, "// want: "); ok {
+				want = append(want, fmt.Sprintf("%s:%d: %s", name, i+1, message))
 			}
-			_, err := analysis.Analyze([]string{tt.pattern}, dir, analysis.Options{})
-			if err == nil {
-				t.Fatal("no error")
-			}
-			var got []string
-			position := regexp.MustCompile(`(?m)^\s*(\S+\.go):(\d+):\d+: (.*)$`)
-			for _, match := range position.FindAllStringSubmatch(err.Error(), -1) {
-				name, err := filepath.Rel(dir, match[1])
-				if err != nil {
-					t.Fatal(err)
-				}
-				got = append(got, fmt.Sprintf("%s:%s: %s", filepath.ToSlash(name), match[2], match[3]))
-			}
-			if !slices.Equal(got, want) {
-				t.Errorf("reported\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-			}
-			if !strings.Contains(err.Error(), "//trpcgo:skip") {
-				t.Errorf("the error does not say how to leave a procedure out:\n%v", err)
-			}
-		})
+		}
+	}
+	_, err := analysis.Analyze([]string{"./..."}, dir, analysis.Options{})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	var got []string
+	position := regexp.MustCompile(`(?m)^\s*(\S+\.go):(\d+):\d+: (.*)$`)
+	for _, match := range position.FindAllStringSubmatch(err.Error(), -1) {
+		name, err := filepath.Rel(dir, match[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%s:%s: %s", filepath.ToSlash(name), match[2], match[3]))
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("reported\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(err.Error(), "//trpcgo:skip on the call") {
+		t.Errorf("the error does not say how to leave a procedure out:\n%v", err)
 	}
 }
 
+// The package other is not among the patterns, so nothing there is reported.
 func TestAnalyzeSkipsMarkedRegistrations(t *testing.T) {
-	t.Parallel()
 	dir := writeModule(t, map[string]string{
 		"api.go": apiHeader + `
 func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) (T, error)) error {
@@ -895,57 +905,6 @@ func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) 
 	}
 	if want := []string{"kept.above", "kept.trailing", "kept.closure", "kept.joined"}; !slices.Equal(got, want) {
 		t.Errorf("procedures = %v, want %v", got, want)
-	}
-}
-
-// A comment that skips nothing leaves a procedure in the client that its author
-// took out, or was meant for the wrapper of a registration.
-func TestAnalyzeReportsMisplacedSkip(t *testing.T) {
-	t.Parallel()
-	dir := writeModule(t, map[string]string{
-		"api.go": `package api
-
-import (
-	"context"
-
-	"github.com/befabri/trpcgo"
-)
-
-func get(context.Context) (string, error) { return "", nil }
-
-func wrap(string) {}
-
-//trpcgo:skip
-func Register(r *trpcgo.Router) {
-	wrap("a") //trpcgo:skip
-	trpcgo.MustVoidQuery(r, "user.get", get)
-	for { //trpcgo:skip
-		trpcgo.MustVoidQuery(r, "user.list", get)
-	}
-}
-`,
-	})
-	_, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
-	if err == nil {
-		t.Fatal("no error")
-	}
-	for _, line := range []string{"api.go:13:1: ", "api.go:15:12: ", "api.go:17:8: "} {
-		if want := line + "//trpcgo:skip is not on a registration"; !strings.Contains(err.Error(), want) {
-			t.Errorf("error does not contain %q:\n%v", want, err)
-		}
-	}
-}
-
-// The Must functions of trpcgo hand their path on, which is no registration of
-// the module that loads it.
-func TestAnalyzeTrpcgoItself(t *testing.T) {
-	t.Parallel()
-	result, err := analysis.Analyze([]string{"."}, filepath.Join("..", ".."), analysis.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Procedures) > 0 {
-		t.Errorf("procedures = %v, want none", result.Procedures)
 	}
 }
 
