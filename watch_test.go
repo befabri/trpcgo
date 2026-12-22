@@ -442,8 +442,8 @@ func TestRegenerateFromSourcePreservesFilesOnAnalysisError(t *testing.T) {
 	if got, err := os.ReadFile(zodOut); err != nil || string(got) != "existing zod" {
 		t.Fatalf("zod output = %q, %v; want preserved", got, err)
 	}
-	if !strings.Contains(logs.String(), "source has errors, keeping previous generated files") {
-		t.Fatalf("preserved files were not logged, logs:\n%s", logs.String())
+	if !strings.Contains(logs.String(), "source has errors, keeping previous generated files: loading packages: ") {
+		t.Fatalf("preserved files and the reason were not logged, logs:\n%s", logs.String())
 	}
 }
 
