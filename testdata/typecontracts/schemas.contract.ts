@@ -59,15 +59,15 @@ void forwardedAudit;
 // undefined, while the constants of a key type or a rule choosing the keys
 // make the map sparse. All three recurse, which makes the schemas state their
 // own types.
-type TeamMembers = Assert<Equal<Team['members'], { [key: string]: Team }>>;
+type TeamMembers = Assert<Equal<Team['members'], { [key: string]: Team | null }>>;
 const leaf = { name: 'leaf', members: {}, shades: {}, roles: {} } satisfies input<typeof TeamSchema>;
 const team = { name: 'root', members: { ada: leaf }, shades: { light: leaf }, roles: { lead: leaf } } satisfies input<typeof TeamMini>;
 // @ts-expect-error a rule on the keys names every key the map may hold
 const unknownRole = { ...leaf, roles: { owner: leaf } } satisfies input<typeof TeamSchema>;
 const forwardedTeam: Team = TeamSchema.parse(team);
 const forwardedTeamMini: Team = TeamMini.parse(team);
-const member: Team = TeamSchema.parse(team).members['ada'];
-const memberMini: Team = TeamMini.parse(team).members['ada'];
+const member: Team | null = TeamSchema.parse(team).members['ada'];
+const memberMini: Team | null = TeamMini.parse(team).members['ada'];
 void forwardedTeam;
 void forwardedTeamMini;
 void member;

@@ -6,7 +6,6 @@ package judge
 type Gap string
 
 const (
-	NilElements    Gap = "nil pointers in lists and maps"
 	OmittedStructs Gap = "a missing or omitted struct whose zero value breaks its rules"
 	ShadowedRules  Gap = "rules on a field that another one hides"
 	PointerBases   Gap = "a base reached through an embedded pointer"
@@ -17,7 +16,7 @@ const (
 // Open are the gaps that are not fixed yet, with their numbers in the list of
 // known issues.
 var Open = map[Gap]int{
-	NilElements: 22, OmittedStructs: 40, PointerBases: 37,
+	OmittedStructs: 40, PointerBases: 37,
 	ShadowedRules: 38, ComparedZero: 39,
 	AliasElements: 42,
 }

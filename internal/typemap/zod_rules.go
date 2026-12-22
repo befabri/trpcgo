@@ -209,7 +209,7 @@ func OmissionZodTag(tag string) bool {
 // so only the zero instant spelled with the Z designator is omitted.
 func zodOmittedValue(f Field, tag string) (skip, zero string) {
 	info := f.Go()
-	if info.GoKind == "interface" {
+	if info.GoKind == "interface" || info.IsPointer && acceptsAnyJSON(info.GoKind) {
 		return "value == null", ""
 	}
 	switch tag {

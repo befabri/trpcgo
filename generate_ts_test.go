@@ -819,8 +819,8 @@ func TestGenerateTSSliceVariants(t *testing.T) {
 		r := trpcgo.NewRouter()
 		trpcgo.VoidQuery(r, "get", func(_ context.Context) ([]*string, error) { return nil, nil })
 		ts := generateTS(t, r)
-		if !strings.Contains(ts, "$Query<void, string[]>") {
-			t.Errorf("[]*string should produce string[]:\n%s", ts)
+		if !strings.Contains(ts, "$Query<void, (string | null)[]>") {
+			t.Errorf("[]*string should produce (string | null)[]:\n%s", ts)
 		}
 	})
 }

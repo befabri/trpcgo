@@ -108,9 +108,7 @@ func fill(v reflect.Value, r *rand.Rand, depth int) {
 		for range length(r, depth) {
 			value := reflect.New(t.Elem()).Elem()
 			fill(value, r, depth+1)
-			if element(value) {
-				v.Set(reflect.Append(v, value))
-			}
+			v.Set(reflect.Append(v, value))
 		}
 	case reflect.Array:
 		for i := range v.Len() {
@@ -125,9 +123,7 @@ func fill(v reflect.Value, r *rand.Rand, depth int) {
 				fill(key, r, depth+1)
 			}
 			fill(value, r, depth+1)
-			if element(value) {
-				v.SetMapIndex(key, value)
-			}
+			v.SetMapIndex(key, value)
 		}
 	case reflect.Struct:
 		for i := range t.NumField() {
@@ -175,16 +171,6 @@ func empty(v reflect.Value) bool {
 		return v.Len() == 0
 	}
 	return v.IsZero()
-}
-
-// element reports whether a list or a map can hold v.
-func element(v reflect.Value) bool {
-	for ; v.Kind() == reflect.Pointer; v = v.Elem() {
-		if v.IsNil() {
-			return !leftOut(NilElements)
-		}
-	}
-	return true
 }
 
 func length(r *rand.Rand, depth int) int {

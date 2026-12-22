@@ -322,7 +322,10 @@ type zodSchemaEmitter struct {
 	// the Go zero of a named slice, map or pointer is nil, and each reference
 	// admits that null with the rules of its own field, so the declaration
 	// must not admit it first.
-	declares           bool
+	declares bool
+	// element is set for an element of a slice or a value of a map, where a
+	// nil pointer is null.
+	element            bool
 	arrayContexts      map[string]bool
 	unvalidated        bool            // Emitting the rule-free variant of a type validator never enters.
 	unvalidatedTypes   map[string]bool // Types that get a rule-free variant; see zodUnvalidatedTypes.
@@ -649,6 +652,10 @@ func (e zodSchemaEmitter) fieldToZod(f typemap.Field) string {
 
 func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.ValidationScope) string {
 	nullable := e.arrayContextNullable
+	if e.element && !e.arrayContext {
+		nullable = elementNullable
+	}
+	e.element = false
 	if e.declares {
 		nullable = func(schema string, _ typemap.Field) string { return schema }
 		e.declares = false
@@ -715,6 +722,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			// Element rules run only after dive; without it validator never
 			// enters element structs either.
 			childEmitter := e
+			childEmitter.element = true
 			childEmitter.arrayContext = e.arrayContext || info.ArrayLen != nil
 			childEmitter.skipValidation = e.skipValidation || scope.Element == nil
 			childEmitter.unvalidated = e.unvalidated || childEmitter.skipValidation && !childEmitter.arrayContext
@@ -739,6 +747,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 				childScope = *scope.Element
 			}
 			childEmitter := e
+			childEmitter.element = true
 			childEmitter.skipValidation = e.skipValidation || scope.Element == nil
 			childEmitter.unvalidated = e.unvalidated || childEmitter.skipValidation && !e.arrayContext
 			valueZod := childEmitter.scopedFieldToZod(child, childScope)

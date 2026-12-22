@@ -1596,15 +1596,15 @@ type Input struct {
 import { InputSchema } from './schemas';
 import type { H, Input, P, PM, PR, PW, Tree } from './trpc';
 export const checks: [
-  Equal<P, P[]>,
-  Equal<PM, { [key: string]: PM }>,
+  Equal<P, (P | null)[]>,
+  Equal<PM, { [key: string]: PM | null }>,
   Equal<PW, { v?: PW; n: number }>,
-  Equal<Tree<number>, Tree<number>[]>,
-  Equal<PR['r'], PR[]>,
+  Equal<Tree<number>, (Tree<number> | null)[]>,
+  Equal<PR['r'], (PR | null)[]>,
   Equal<PR['x'], PR | undefined>,
-  Equal<H<string>['r'], H<string>[]>,
+  Equal<H<string>['r'], (H<string> | null)[]>,
 ] = [true, true, true, true, true, true, true];
-const input: Input = { p: [[], [[]]], map: { a: { b: {} } }, wrap: { n: 1, v: { n: 2 } }, tree: [[]], kept: { r: [{ r: [] }] }, enum: { on: { off: {} } } };
+const input: Input = { p: [[], [[], null]], map: { a: { b: {}, c: null } }, wrap: { n: 1, v: { n: 2 } }, tree: [[]], kept: { r: [{ r: [] }] }, enum: { on: { off: {} } } };
 const parsed: Input = InputSchema.parse(input);
 void parsed;
 for (const invalid of [{ p: [[1]] }, { map: { a: { b: 1 } } }, { wrap: { n: 1, v: { n: 'x' } } }, { tree: [['x']] }, { kept: { r: [{ r: 1 }] } }]) {

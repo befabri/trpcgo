@@ -179,10 +179,10 @@ func (p *goArrayPlan) definition(def typemap.TypeDef, context bool) typemap.Type
 	}
 	def.Fields = slices.Clone(def.Fields)
 	for i, f := range def.Fields {
-		def.Fields[i].Tree, _ = p.fieldType(f.Tree, context)
+		def.Fields[i].Tree, _ = p.member(f, context)
 	}
 	if def.Alias != nil {
-		def.Alias, _ = p.shape(def.Alias, context)
+		def.Alias, _ = p.shape(def.Alias, typemap.ValidationScope{}, context)
 	}
 	def.Bases = slices.Clone(def.Bases)
 	for i, base := range def.Bases {
@@ -317,8 +317,8 @@ func (p *goArrayPlan) expansion(reference typemap.Ref, context bool) (typemap.Ty
 			arguments[name] = n.Args[i]
 		}
 		// The alias is declared once, outside any array.
-		generic, _ := p.shape(origin.Alias, false)
-		concrete, _ := p.shape(n.Zod, context)
+		generic, _ := p.shape(origin.Alias, typemap.ValidationScope{}, false)
+		concrete, _ := p.shape(n.Zod, typemap.ValidationScope{}, context)
 		return typemap.Print(instantiate(generic, arguments)) == typemap.Print(concrete)
 	}
 	// A recursive defined pointer below the alias is written out once and
@@ -328,25 +328,26 @@ func (p *goArrayPlan) expansion(reference typemap.Ref, context bool) (typemap.Ty
 		return reference, false
 	}
 	if p.round != nil {
-		concrete, _ := p.shape(n.Zod, context)
+		concrete, _ := p.shape(n.Zod, typemap.ValidationScope{}, context)
 		return concrete, true
 	}
 	concrete, planned := p.expanded[instance]
 	if !planned {
-		concrete, _ = p.shape(n.Zod, context)
+		concrete, _ = p.shape(n.Zod, typemap.ValidationScope{}, context)
 		p.expanded[instance] = concrete
 	}
 	return concrete, true
 }
 
-// shape returns t as context writes it, and whether that differs from t. It
-// leaves the null of t itself to fieldType.
-func (p *goArrayPlan) shape(t typemap.Type, context bool) (typemap.Type, bool) {
+// shape returns t as context writes it, and whether that differs from t. scope
+// holds the rules of the field that t stands in, some of which reject the nil
+// elements of a list. shape leaves the null of t itself to fieldType.
+func (p *goArrayPlan) shape(t typemap.Type, scope typemap.ValidationScope, context bool) (typemap.Type, bool) {
 	switch n := t.(type) {
 	case typemap.Object:
 		changed := false
 		for i, f := range n.Fields {
-			if child, ok := p.fieldType(f.Tree, context); ok {
+			if child, ok := p.member(f, context); ok {
 				if !changed {
 					n.Fields = slices.Clone(n.Fields)
 					changed = true
@@ -356,11 +357,11 @@ func (p *goArrayPlan) shape(t typemap.Type, context bool) (typemap.Type, bool) {
 		}
 		return n, changed
 	case typemap.Array:
-		elem, changed := p.fieldType(n.Elem, context || typemap.Info(n).ArrayLen != nil)
+		elem, changed := p.element(n.Elem, scope, context || typemap.Info(n).ArrayLen != nil)
 		n.Elem = elem
 		return n, changed
 	case typemap.Record:
-		value, changed := p.fieldType(n.Value, context)
+		value, changed := p.element(n.Value, scope, context)
 		n.Value = value
 		return n, changed
 	case typemap.Ref:
@@ -370,7 +371,7 @@ func (p *goArrayPlan) shape(t typemap.Type, context bool) (typemap.Type, bool) {
 		// Inline an anonymous struct only if an array changes its fields.
 		if context {
 			if inline := typemap.Info(n).Inline; inline != nil {
-				if body, changed := p.shape(typemap.Object{Fields: inline.Fields}, true); changed {
+				if body, changed := p.shape(typemap.Object{Fields: inline.Fields}, scope, true); changed {
 					return body, true
 				}
 				break
@@ -389,6 +390,35 @@ func (p *goArrayPlan) shape(t typemap.Type, context bool) (typemap.Type, bool) {
 // writes them. The null of a nil Go zero is added here, once, even through a
 // chain of aliases.
 func (p *goArrayPlan) fieldType(t typemap.Type, context bool) (typemap.Type, bool) {
+	return p.scopedType(t, typemap.ValidationScope{}, context)
+}
+
+// member is fieldType for the type of a struct field.
+func (p *goArrayPlan) member(f typemap.Field, context bool) (typemap.Type, bool) {
+	scope, _ := typemap.FieldValidationScope(f)
+	return p.scopedType(f.Tree, scope, context)
+}
+
+// element returns the type of an element of a slice or a value of a map,
+// under the scope of the collection. A nil pointer is null there, as Go
+// cannot leave it out.
+func (p *goArrayPlan) element(t typemap.Type, scope typemap.ValidationScope, context bool) (typemap.Type, bool) {
+	var rules typemap.ValidationScope
+	if scope.Element != nil {
+		rules = *scope.Element
+	}
+	result, changed := p.scopedType(t, rules, context)
+	if !context && zodElementNil(typemap.Field{Tree: t, Validate: rules.Rules}) && typemap.Print(result) != "unknown" {
+		return orNull(result), true
+	}
+	return result, changed
+}
+
+func orNull(t typemap.Type) typemap.Type {
+	return typemap.Union{Members: []typemap.Type{t, typemap.Prim{Name: "null"}}}
+}
+
+func (p *goArrayPlan) scopedType(t typemap.Type, scope typemap.ValidationScope, context bool) (typemap.Type, bool) {
 	if tag, override := t.(typemap.Opaque); override {
 		changed := false
 		for name, argument := range tag.Arguments {
@@ -403,10 +433,10 @@ func (p *goArrayPlan) fieldType(t typemap.Type, context bool) (typemap.Type, boo
 		}
 		return tag, changed
 	}
-	result, changed := p.shape(t, context)
+	result, changed := p.shape(t, scope, context)
 	if context && goArrayNilEligible(typemap.Info(t)) {
 		if prim, ok := result.(typemap.Prim); !ok || prim.Name != "unknown" {
-			return typemap.Union{Members: []typemap.Type{result, typemap.Prim{Name: "null"}}}, true
+			return orNull(result), true
 		}
 	}
 	return result, changed

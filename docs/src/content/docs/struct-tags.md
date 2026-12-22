@@ -39,6 +39,8 @@ Pointer fields are optional even without `omitempty`. For named structs, `valida
 
 Optional fields allow omission; they do not automatically include `null`. A nil pointer without `omitempty` can still encode as JSON `null`. Use `omitempty` when nil means “leave this field out,” or explicitly model a nullable TypeScript field when `null` is part of your API.
 
+A list or a map cannot leave a nil pointer out, so its elements include `null`: `[]*User` generates `(User | null)[]`, and `map[string]*User` generates `Record<string, User | null>`. Rules that reject nil, such as `validate:"dive,required"`, keep the element type without it. Use `[]User` when no element is ever nil.
+
 ## TypeScript Overrides
 
 Use `tstype` when Go's default type mapping needs help, such as for a type with its own `MarshalJSON`, which is `unknown` otherwise.

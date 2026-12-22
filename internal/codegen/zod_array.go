@@ -249,6 +249,19 @@ func goArrayNilEligible(info typemap.GoInfo) bool {
 	return info.IsPointer || info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte" || info.GoKind == "unknown" || info.GoKind == "json.RawMessage"
 }
 
+// zodElementNil reports whether an element of a slice or a value of a map can
+// be null: its Go type is a pointer, and no rule of its own rejects nil.
+func zodElementNil(field typemap.Field) bool {
+	return field.Go().IsPointer && typemap.ZodMissingValuePredicate(field) != "false"
+}
+
+func elementNullable(schema string, field typemap.Field) string {
+	if !zodElementNil(field) {
+		return schema
+	}
+	return "z.nullable(" + schema + ")"
+}
+
 func (e zodSchemaEmitter) arrayContextNullable(schema string, field typemap.Field) string {
 	if !e.arrayContext {
 		return schema
@@ -287,7 +300,20 @@ func shapeFields(fields []typemap.Field, context, wireOnly bool, variants zodVar
 func zodArrayScopedShape(field typemap.Field, scope typemap.ValidationScope, context, wireOnly bool, variants zodVariants) typemap.Type {
 	shape, nullable := zodArrayDeclaredShape(field, scope, context, wireOnly, variants)
 	if nullable {
-		return typemap.Union{Members: []typemap.Type{shape, typemap.Prim{Name: "null"}}}
+		return orNull(shape)
+	}
+	return shape
+}
+
+// zodElementShape is zodArrayScopedShape for an element of a slice or a value
+// of a map.
+func zodElementShape(field typemap.Field, scope typemap.ValidationScope, context, wireOnly bool, variants zodVariants) typemap.Type {
+	shape, nullable := zodArrayDeclaredShape(field, scope, context, wireOnly, variants)
+	if !wireOnly {
+		field.Validate = scope.Rules
+	}
+	if nullable || zodElementNil(field) {
+		return orNull(shape)
 	}
 	return shape
 }
@@ -312,11 +338,11 @@ func zodArrayDeclaredShape(field typemap.Field, scope typemap.ValidationScope, c
 		shape = shapeFields(n.Fields, context, wireOnly, variants)
 	case typemap.Array:
 		elem := typemap.Field{Tree: n.Elem}
-		n.Elem = zodArrayScopedShape(elem, childScope, context || field.Go().ArrayLen != nil, wireOnly || scope.Element == nil, variants)
+		n.Elem = zodElementShape(elem, childScope, context || field.Go().ArrayLen != nil, wireOnly || scope.Element == nil, variants)
 		shape = n
 	case typemap.Record:
 		n.Key = zodArrayScopedShape(typemap.Field{Tree: n.Key}, typemap.ValidationScope{}, false, wireOnly, variants)
-		n.Value = zodArrayScopedShape(typemap.Field{Tree: n.Value}, childScope, context, wireOnly || scope.Element == nil, variants)
+		n.Value = zodElementShape(typemap.Field{Tree: n.Value}, childScope, context, wireOnly || scope.Element == nil, variants)
 		shape = n
 	case typemap.Ref:
 		name := n.DisplayName()
