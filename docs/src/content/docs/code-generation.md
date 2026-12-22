@@ -31,7 +31,7 @@ If no package pattern is provided, trpcgo analyzes `.`.
 | --- | --- |
 | `-o`, `-output` | TypeScript output file. Defaults to stdout. |
 | `-dir` | Working directory for package resolution. Defaults to `.`. |
-| `-w`, `-watch` | Watch Go files and regenerate on write/create events. |
+| `-w`, `-watch` | Follow the source and regenerate when it changes. |
 | `-zod` | Zod schema output file. |
 | `-zod-mini` | Emit `zod/mini` functional syntax. |
 | `-zod-config` | JSON file with [custom validation rules](/zod-schemas/#custom-validation-rules). |
@@ -66,13 +66,15 @@ router := trpcgo.NewRouter(
 defer router.Close()
 ```
 
-With `WithDev(true)` and `WithTypeOutput` set, constructing `trpc.NewHandler` starts the watcher. It generates once from source, then regenerates on `.go` file create/write events. If source analysis fails, for example because the Go code is temporarily broken, the reason is logged and the previous generated files are preserved. `router.Close()` stops the watcher.
+With `WithDev(true)` and `WithTypeOutput` set, constructing `trpc.NewHandler` starts the watcher. It generates once from source, then regenerates when a `.go` file changes. If source analysis fails, for example because the Go code is temporarily broken, the reason is logged and the previous generated files are preserved. `router.Close()` stops the watcher.
 
-The watcher writes what the CLI writes. By default, it analyzes `.`. If registrations live in other packages, include them with `WithWatchPackages`. This also limits which directories are watched:
+The watcher writes what the CLI writes. By default, it analyzes `.`. If registrations live in other packages, name them with `WithWatchPackages`, which takes the same patterns as the CLI:
 
 ```go
 trpcgo.WithWatchPackages("./cmd/api", "./internal/...")
 ```
+
+The watcher follows the packages that the patterns match, the packages those import from your modules, and new directories below a `/...` pattern.
 
 Use the CLI for generated files committed or built in CI. Use dev watch for a fast local feedback loop.
 

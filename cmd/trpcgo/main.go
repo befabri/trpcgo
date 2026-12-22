@@ -5,21 +5,20 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"os"
-	"path/filepath"
-	"time"
+	"strings"
 
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/fsutil"
 	"github.com/befabri/trpcgo/internal/typemap"
 	"github.com/befabri/trpcgo/zodconfig"
-	"github.com/fsnotify/fsnotify"
 )
 
 type generateOptions struct {
@@ -114,100 +113,42 @@ func runGenerate(args []string, stdout, stderr io.Writer) error {
 		stderr:                stderr,
 	}
 
+	if !*watch {
+		return generate(opts)
+	}
+	return watchGenerate(context.Background(), opts)
+}
+
+// watchGenerate generates once, which has to succeed, and then after every
+// change until ctx is done.
+func watchGenerate(ctx context.Context, opts generateOptions) error {
+	var files []string
+	if opts.zodConfig != "" {
+		files = append(files, opts.zodConfig)
+	}
+	source, err := fsutil.WatchSource(opts.dir, opts.patterns, func(format string, args ...any) {
+		log.Printf("Watcher: "+format, args...)
+	}, files...)
+	if err != nil {
+		return fmt.Errorf("watching the source: %w", err)
+	}
+	defer func() { _ = source.Close() }()
+	defer context.AfterFunc(ctx, func() { _ = source.Close() })()
+
+	source.Next()
 	if err := generate(opts); err != nil {
 		return err
 	}
-
-	if !*watch {
-		return nil
-	}
-	return watchGenerate(opts, *dir)
-}
-
-func watchGenerate(opts generateOptions, dir string) error {
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
-		return fmt.Errorf("resolving directory: %w", err)
-	}
-
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		return fmt.Errorf("creating watcher: %w", err)
-	}
-	defer func() { _ = watcher.Close() }()
-
-	if err := fsutil.WatchRecursive(watcher, absDir); err != nil {
-		return fmt.Errorf("watching %s: %w", absDir, err)
-	}
-
-	if opts.zodConfig != "" {
-		configPath, err := filepath.Abs(opts.zodConfig)
-		if err != nil {
-			return fmt.Errorf("resolving Zod configuration path: %w", err)
-		}
-		if err := watcher.Add(filepath.Dir(configPath)); err != nil {
-			return fmt.Errorf("watching Zod configuration: %w", err)
+	log.Printf("Watching the source of %s...", strings.Join(opts.patterns, ", "))
+	for source.Next() {
+		log.Println("Change detected, regenerating...")
+		if err := generate(opts); err != nil {
+			log.Printf("Error: %v", err)
+		} else {
+			log.Println("Done.")
 		}
 	}
-
-	log.Printf("Watching directories under %s...", absDir)
-	watchGenerateLoop(opts, watcher, nil, time.After, generate)
 	return nil
-}
-
-func watchGenerateLoop(opts generateOptions, watcher *fsnotify.Watcher, done <-chan struct{}, after func(time.Duration) <-chan time.Time, generateFn func(generateOptions) error) {
-	if after == nil {
-		after = time.After
-	}
-	if generateFn == nil {
-		generateFn = generate
-	}
-
-	var debounce <-chan time.Time
-	for {
-		select {
-		case <-done:
-			return
-
-		case event, ok := <-watcher.Events:
-			if !ok {
-				return
-			}
-			fsutil.HandleDirEventWith(watcher, event, fsutil.WatchRecursive)
-
-			if !fsutil.IsGoWriteOrCreate(event) && !zodConfigChanged(event, opts.zodConfig) {
-				continue
-			}
-			debounce = after(fsutil.DebounceInterval)
-
-		case <-debounce:
-			debounce = nil
-			log.Println("Change detected, regenerating...")
-			if err := generateFn(opts); err != nil {
-				log.Printf("Error: %v", err)
-			} else {
-				log.Println("Done.")
-			}
-
-		case err, ok := <-watcher.Errors:
-			if !ok {
-				return
-			}
-			log.Printf("Watcher error: %v", err)
-		}
-	}
-}
-
-func zodConfigChanged(event fsnotify.Event, path string) bool {
-	if path == "" || event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
-		return false
-	}
-	want, err := filepath.Abs(path)
-	if err != nil {
-		return false
-	}
-	got, err := filepath.Abs(event.Name)
-	return err == nil && filepath.Clean(got) == filepath.Clean(want)
 }
 
 func generate(opts generateOptions) error {

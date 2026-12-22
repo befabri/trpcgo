@@ -301,12 +301,13 @@ func WithEnumsOutput(path string) Option {
 	}
 }
 
-// WithWatchPackages restricts the dev watcher and its generated files to the
-// given Go package patterns (go/packages syntax, e.g. "./cmd/api", "./internal/...").
+// WithWatchPackages sets the Go package patterns (go list syntax, e.g.
+// "./cmd/api", "./internal/...") that the dev watcher generates from. It
+// follows the packages they match, what those import from modules that can be
+// edited, and new directories below a /... pattern.
 //
-// When unset, the watcher auto-detects Go directories under the working
-// directory. This option is only used by the dev watcher path
-// (WithDev + WithTypeOutput).
+// When unset, the watcher reads the package in the working directory. This
+// option is only used by the dev watcher path (WithDev + WithTypeOutput).
 func WithWatchPackages(patterns ...string) Option {
 	return func(o *routerOptions) {
 		out := make([]string, 0, len(patterns))

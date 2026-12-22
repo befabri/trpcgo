@@ -3,30 +3,325 @@ package trpcgo
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/befabri/trpcgo/internal/tstest"
 	"github.com/befabri/trpcgo/internal/typemap"
 	"github.com/befabri/trpcgo/zodconfig"
-	"github.com/fsnotify/fsnotify"
 )
 
-func captureLog(t *testing.T) *bytes.Buffer {
+// logBuffer collects what a test and the watcher it started log.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *logBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+func captureLog(t *testing.T) *logBuffer {
 	t.Helper()
-	var buf bytes.Buffer
+	buf := new(logBuffer)
 	old := log.Writer()
-	log.SetOutput(&buf)
+	log.SetOutput(buf)
 	t.Cleanup(func() { log.SetOutput(old) })
-	return &buf
+	return buf
+}
+
+// regenerateFromSource is the first pass of a watcher with opts.
+func regenerateFromSource(opts watchOpts) {
+	(&devWatcher{watchOpts: opts}).regenerate()
+}
+
+// waitUntil waits for what the watcher does in its own time.
+func waitUntil(t *testing.T, logs *logBuffer, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Minute); !done(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: not after a minute, logs:\n%s", what, logs)
+		}
+	}
+}
+
+// goroutineIn reports whether a goroutine runs a function or a package of one
+// of the names.
+func goroutineIn(names ...string) bool {
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	return slices.ContainsFunc(names, func(name string) bool { return bytes.Contains(stacks, []byte(name)) })
+}
+
+// watcherRuns reports whether a goroutine of a watcher is left.
+func watcherRuns() bool { return goroutineIn("fsnotify", "devWatcher") }
+
+// registration is the source of a package that registers one query.
+func registration(pkg, path string) string {
+	return `package ` + pkg + `
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+type Role string
+
+const Admin Role = "admin"
+
+type Input struct {
+	Role Role
+}
+
+func Register(r *trpcgo.Router) {
+	trpcgo.MustQuery(r, "` + path + `", func(context.Context, Input) (string, error) { return "", nil })
+}
+`
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// generatedFile returns the content of path, which is empty where there is
+// no file.
+func generatedFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// startDevWatcher starts the watcher of a router in dir, as trpc.NewHandler
+// does, and ends it with the test.
+func startDevWatcher(t *testing.T, logs *logBuffer, dir string, opts ...Option) *Router {
+	t.Helper()
+	t.Chdir(dir)
+	r := NewRouter(append([]Option{WithDev(true)}, opts...)...)
+	t.Cleanup(func() {
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+		waitUntil(t, logs, "end of the watcher", func() bool { return !watcherRuns() })
+	})
+	r.StartDevWatcher()
+	return r
+}
+
+// The package in the working directory is what a watcher without patterns
+// reads, so it is where one that lost its patterns writes a wrong client from.
+func TestWatcherKeepsToItsPatterns(t *testing.T) {
+	logs := captureLog(t)
+	dir := writeWatchAnalysisModule(t, "package watched\n")
+	writeFile(t, filepath.Join(dir, "cmd", "main.go"), registration("main", "unrelated"))
+	private := filepath.Join(dir, "api", "private")
+	if err := errors.Join(os.Mkdir(filepath.Dir(private), 0o755), os.Mkdir(private, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadDir(private); err == nil {
+		t.Skip("this user reads every directory")
+	}
+	for _, pattern := range []string{"example.com/watched/api", "../api"} {
+		t.Run(pattern, func(t *testing.T) {
+			writeFile(t, filepath.Join(dir, "api", "api.go"), registration("api", "first"))
+			output := filepath.Join(t.TempDir(), "router.ts")
+			startDevWatcher(t, logs, filepath.Join(dir, "cmd"), WithTypeOutput(output), WithWatchPackages(pattern))
+			waitUntil(t, logs, "first pass", func() bool { return generatedFile(t, output) != "" })
+			if client := generatedFile(t, output); !strings.Contains(client, "first: $Query") {
+				t.Fatalf("the client is that of another router:\n%s", client)
+			}
+			writeFile(t, filepath.Join(dir, "api", "api.go"), registration("api", "second"))
+			waitUntil(t, logs, "edit", func() bool { return strings.Contains(generatedFile(t, output), "second: $Query") })
+		})
+	}
+}
+
+func TestWatcherFollowsItsPatterns(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, file string
+		later         bool // whether the file is there only after the start
+	}{
+		{pattern: "", file: "router.go"},
+		{pattern: "work", file: "api/api.go"},
+		{pattern: "example.com/watched/later/...", file: "later/api.go", later: true},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			logs := captureLog(t)
+			dir := writeWatchAnalysisModule(t, "package watched\n")
+			file := filepath.Join(dir, filepath.FromSlash(tc.file))
+			pkg := "api"
+			if tc.pattern == "" {
+				pkg = "watched"
+			}
+			if !tc.later {
+				writeFile(t, file, registration(pkg, "initial"))
+			}
+			output := filepath.Join(t.TempDir(), "router.ts")
+			startDevWatcher(t, logs, dir, WithTypeOutput(output), WithWatchPackages(tc.pattern))
+			waitUntil(t, logs, "first pass", func() bool {
+				if tc.later {
+					return strings.Contains(logs.String(), "matches no package")
+				}
+				return strings.Contains(generatedFile(t, output), "initial: $Query")
+			})
+			for _, path := range []string{"first", "second"} {
+				writeFile(t, file, registration(pkg, path))
+				waitUntil(t, logs, "client of "+path, func() bool { return strings.Contains(generatedFile(t, output), path+": $Query") })
+			}
+		})
+	}
+}
+
+// A handler may be made after its router is closed.
+func TestClosedRouterStartsNoWatcher(t *testing.T) {
+	r := NewRouter(WithDev(true), WithTypeOutput(filepath.Join(t.TempDir(), "router.ts")))
+	if err := errors.Join(r.Close(), r.Close()); err != nil {
+		t.Fatal(err)
+	}
+	r.StartDevWatcher()
+	if r.watcher != nil || watcherRuns() {
+		t.Error("a closed router started a watcher")
+	}
+}
+
+func TestRouterWithoutTypeOutputStartsNoWatcher(t *testing.T) {
+	r := NewRouter(WithDev(true), WithZodOutput(filepath.Join(t.TempDir(), "zod.ts")))
+	r.StartDevWatcher()
+	if r.watcher != nil {
+		t.Error("there is nothing to write")
+	}
+}
+
+// Closing one router leaves the watcher of another alone.
+func TestWatchersOfTwoRouters(t *testing.T) {
+	logs := captureLog(t)
+	dir := writeWatchAnalysisModule(t, "package watched\n")
+	out := t.TempDir()
+	outputs, routers := make(map[string]string), make(map[string]*Router)
+	for _, name := range []string{"admin", "public"} {
+		writeFile(t, filepath.Join(dir, name, name+".go"), registration(name, name))
+		outputs[name] = filepath.Join(out, name+".ts")
+		routers[name] = startDevWatcher(t, logs, dir, WithTypeOutput(outputs[name]), WithWatchPackages("./"+name))
+	}
+	client := func(name, path string) {
+		t.Helper()
+		waitUntil(t, logs, "client "+name+" of "+path, func() bool { return strings.Contains(generatedFile(t, outputs[name]), path+": $Query") })
+	}
+	client("admin", "admin")
+	client("public", "public")
+	if err := routers["admin"].Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"admin", "public"} {
+		writeFile(t, filepath.Join(dir, name, name+".go"), registration(name, "edited"))
+	}
+	client("public", "edited")
+	if strings.Contains(generatedFile(t, outputs["admin"]), "edited") {
+		t.Error("the closed watcher wrote")
+	}
+}
+
+// A checkout changes many files at once.
+func TestWatcherAfterManyEdits(t *testing.T) {
+	logs := captureLog(t)
+	dir := writeWatchAnalysisModule(t, registration("watched", "get"))
+	output := filepath.Join(t.TempDir(), "router.ts")
+	startDevWatcher(t, logs, dir, WithTypeOutput(output), WithWatchPackages("./..."))
+	waitUntil(t, logs, "first pass", func() bool { return strings.Contains(generatedFile(t, output), "get: $Query") })
+	for i := range 200 {
+		name := fmt.Sprintf("p%d", i)
+		writeFile(t, filepath.Join(dir, name, name+".go"), registration(name, name))
+	}
+	waitUntil(t, logs, "client of every package", func() bool { return strings.Count(generatedFile(t, output), ": $Query<") == 201 })
+}
+
+// Rewriting a file with what it holds would trigger Vite HMR.
+func TestWatcherLeavesFilesThatDoNotChange(t *testing.T) {
+	logs := captureLog(t)
+	source := registration("watched", "get")
+	dir, out := writeWatchAnalysisModule(t, source), t.TempDir()
+	opts := watchOpts{dir: dir, patterns: []string{"."}, output: filepath.Join(out, "router.ts"), zodOutput: filepath.Join(out, "zod.ts")}
+	regenerateFromSource(opts)
+	before, err := os.Stat(opts.zodOutput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs.Reset()
+	writeFile(t, filepath.Join(dir, "router.go"), strings.NewReplacer("(string, error)", "(int, error)", `return "", nil`, "return 0, nil").Replace(source))
+	regenerateFromSource(opts)
+	after, err := os.Stat(opts.zodOutput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Error("the schemas were replaced by the same ones")
+	}
+	if want := "trpcgo: types regenerated → " + opts.output + "\n"; !strings.HasSuffix(logs.String(), want) || strings.Contains(logs.String(), "zod schemas") {
+		t.Errorf("logs = %q, want %q alone", logs, want)
+	}
+}
+
+func TestWatchOpts(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	config := zodconfig.Config{TagName: "binding", Aliases: map[string]string{"name": "required"}}
+	opts := NewRouter(
+		WithTypeOutput(filepath.Join("gen", "router.ts")),
+		WithZodOutput(filepath.Join("gen", "schemas.ts")),
+		WithEnumsOutput(filepath.Join("gen", "enums.ts")),
+		WithZodMini(true),
+		WithExportTypes(true),
+		WithStrictInput(false),
+		WithZodValidation(config),
+	).watchOpts(dir, []string{"./api"})
+	config.Aliases["name"] = "max=1"
+	want := watchOpts{
+		dir:                   dir,
+		patterns:              []string{"./api"},
+		output:                filepath.Join(dir, "gen", "router.ts"),
+		zodOutput:             filepath.Join(dir, "gen", "schemas.ts"),
+		enumsOutput:           filepath.Join(dir, "gen", "enums.ts"),
+		zodStyle:              typemap.ZodMini,
+		zodValidation:         zodconfig.Config{TagName: "binding", Aliases: map[string]string{"name": "required"}},
+		zodAllowUnknownFields: true,
+		exportTypes:           true,
+	}
+	if !reflect.DeepEqual(opts, want) {
+		t.Errorf("options = %+v, want %+v", opts, want)
+	}
 }
 
 func watchAnalysisFixtureDir(t *testing.T, name string) string {
@@ -105,234 +400,6 @@ func TestWithWatchPackagesLeavesUnsetWhenOnlyEmpty(t *testing.T) {
 	r := NewRouter(WithWatchPackages("", ""))
 	if r.opts.watchPackages != nil {
 		t.Fatalf("watchPackages = %v, want nil", r.opts.watchPackages)
-	}
-}
-
-func TestNewWatcherConfigRequiresTypeOutput(t *testing.T) {
-	r := NewRouter()
-	if _, err := r.newWatcherConfig(); !errors.Is(err, os.ErrInvalid) {
-		t.Fatalf("newWatcherConfig error = %v, want os.ErrInvalid", err)
-	}
-}
-
-func TestNewWatcherConfigResolvesOutputsAndZodStyle(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-
-	r := NewRouter(
-		WithTypeOutput(filepath.Join("gen", "router.ts")),
-		WithZodOutput(filepath.Join("gen", "schemas.ts")),
-		WithEnumsOutput(filepath.Join("gen", "enums.ts")),
-		WithZodMini(true),
-		WithExportTypes(true),
-	)
-	cfg, err := r.newWatcherConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = cfg.watcher.Close() }()
-
-	if want := filepath.Join(dir, "gen", "enums.ts"); cfg.opts.enumsOutput != want {
-		t.Fatalf("enums output = %q, want %q", cfg.opts.enumsOutput, want)
-	}
-
-	if cfg.opts.dir != dir {
-		t.Fatalf("watch dir = %q, want %q", cfg.opts.dir, dir)
-	}
-	if len(cfg.opts.patterns) != 1 || cfg.opts.patterns[0] != "." {
-		t.Fatalf("patterns = %v, want [.] for full watch", cfg.opts.patterns)
-	}
-	if want := filepath.Join(dir, "gen", "router.ts"); cfg.opts.output != want {
-		t.Fatalf("type output = %q, want %q", cfg.opts.output, want)
-	}
-	if want := filepath.Join(dir, "gen", "schemas.ts"); cfg.opts.zodOutput != want {
-		t.Fatalf("zod output = %q, want %q", cfg.opts.zodOutput, want)
-	}
-	if cfg.opts.zodStyle != typemap.ZodMini {
-		t.Fatalf("zod style = %v, want ZodMini", cfg.opts.zodStyle)
-	}
-	if !cfg.opts.exportTypes {
-		t.Fatal("watcher lost WithExportTypes")
-	}
-	if cfg.handleDirCreate == nil {
-		t.Fatal("handleDirCreate is nil")
-	}
-}
-
-func TestConfigureWatchScopeUsesPackageScopedPatterns(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "internal", "api"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = watcher.Close() }()
-
-	r := NewRouter(WithWatchPackages("./internal/..."))
-	patterns, handleDirCreate, err := r.configureWatchScope(watcher, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(patterns) != 1 || patterns[0] != "./internal/..." {
-		t.Fatalf("patterns = %v, want [./internal/...]", patterns)
-	}
-	if handleDirCreate == nil {
-		t.Fatal("handleDirCreate is nil")
-	}
-}
-
-// A warning about a package gives its import path, so that has to be watched as
-// a directory is. What cannot be watched is logged.
-func TestConfigureWatchScopeFollowsImportPaths(t *testing.T) {
-	logs := captureLog(t)
-	dir := writeWatchAnalysisModule(t, "package watched\n")
-	deep := filepath.Join(dir, "internal", "deep")
-	if err := os.MkdirAll(deep, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = watcher.Close() }()
-
-	r := NewRouter(WithWatchPackages("example.com/watched/internal/...", "example.com/watched/later", "./missing", "github.com/befabri/trpcgo"))
-	if _, _, err := r.configureWatchScope(watcher, dir); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(watcher.WatchList(), deep) {
-		t.Errorf("watching %v, want %s among them", watcher.WatchList(), deep)
-	}
-	for _, want := range []string{
-		"trpcgo: watcher: github.com/befabri/trpcgo is not in the main module, so its edits are not watched\n",
-		"trpcgo: watcher: " + filepath.Join(dir, "later") + " does not exist, so nothing is watched there yet\n",
-		"trpcgo: watcher: " + filepath.Join(dir, "missing") + " does not exist, so nothing is watched there yet\n",
-	} {
-		if strings.Count(logs.String(), want) != 1 {
-			t.Errorf("logs do not have %q once:\n%s", want, logs.String())
-		}
-	}
-}
-
-func TestRunWatcherLoopRegeneratesInitiallyAndAfterGoWrite(t *testing.T) {
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	finished := make(chan struct{})
-	var calls atomic.Int32
-	instantAfter := func(time.Duration) <-chan time.Time {
-		ch := make(chan time.Time, 1)
-		ch <- time.Now()
-		return ch
-	}
-	regenerate := func(watchOpts) {
-		if calls.Add(1) == 2 {
-			close(done)
-		}
-	}
-
-	r := NewRouter()
-	go func() {
-		r.runWatcherLoop(watcherConfig{
-			watcher:         watcher,
-			done:            done,
-			handleDirCreate: func(*fsnotify.Watcher, string) error { return nil },
-		}, instantAfter, regenerate)
-		close(finished)
-	}()
-
-	watcher.Events <- fsnotify.Event{Name: "router.go", Op: fsnotify.Write}
-
-	select {
-	case <-finished:
-	case <-time.After(time.Second):
-		t.Fatal("watcher loop did not stop after second regeneration closed done")
-	}
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("regenerate calls = %d, want initial + debounced write", got)
-	}
-}
-
-func TestRunWatcherLoopUsesDefaultDebounceWhenAfterIsNil(t *testing.T) {
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	finished := make(chan struct{})
-	var calls atomic.Int32
-	regenerate := func(watchOpts) {
-		if calls.Add(1) == 2 {
-			close(done)
-		}
-	}
-
-	r := NewRouter()
-	go func() {
-		r.runWatcherLoop(watcherConfig{
-			watcher:         watcher,
-			done:            done,
-			handleDirCreate: func(*fsnotify.Watcher, string) error { return nil },
-		}, nil, regenerate)
-		close(finished)
-	}()
-
-	watcher.Events <- fsnotify.Event{Name: "router.go", Op: fsnotify.Write}
-
-	select {
-	case <-finished:
-	case <-time.After(2 * time.Second):
-		t.Fatal("watcher loop did not use default debounce when after was nil")
-	}
-	if got := calls.Load(); got != 2 {
-		t.Fatalf("regenerate calls = %d, want initial + debounced write", got)
-	}
-}
-
-func TestWriteIfChangedCreatesAndSkipsUnchangedContent(t *testing.T) {
-	logs := captureLog(t)
-	dir := t.TempDir()
-	path := filepath.Join(dir, "nested", "router.ts")
-	data := []byte("export type Router = {};\n")
-
-	writeIfChanged(path, data, "types")
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != string(data) {
-		t.Fatalf("file content = %q, want %q", got, data)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	writeIfChanged(path, data, "types")
-	info2, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !info.ModTime().Equal(info2.ModTime()) {
-		t.Fatalf("unchanged content should not rewrite file: %v != %v", info.ModTime(), info2.ModTime())
-	}
-
-	updated := []byte("export type Router = { ping: string };\n")
-	writeIfChanged(path, updated, "types")
-	got, err = os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != string(updated) {
-		t.Fatalf("updated file content = %q, want %q", got, updated)
-	}
-	if !strings.Contains(logs.String(), "trpcgo: types regenerated") {
-		t.Fatalf("writeIfChanged did not log successful regeneration, logs:\n%s", logs.String())
 	}
 }
 
@@ -567,30 +634,12 @@ func Register(r *trpcgo.Router) {
 	if err := os.WriteFile(filepath.Join(moduleDir, "admin", "admin.go"), []byte(admin), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Fatal(err)
+	w := &devWatcher{watchOpts: watchOpts{dir: moduleDir, patterns: []string{"."}, output: filepath.Join(t.TempDir(), "router.ts")}}
+	for range 3 {
+		w.regenerate()
 	}
-	const passes = 3
-	done, ran := make(chan struct{}), 0
-	cfg := watcherConfig{
-		watcher:         watcher,
-		done:            done,
-		opts:            watchOpts{dir: moduleDir, patterns: []string{"."}, output: filepath.Join(t.TempDir(), "router.ts")},
-		handleDirCreate: func(*fsnotify.Watcher, string) error { return nil },
-	}
-	now := make(chan time.Time)
-	close(now)
-	NewRouter().runWatcherLoop(cfg, func(time.Duration) <-chan time.Time { return now }, func(opts watchOpts) {
-		regenerateFromSource(opts)
-		if ran++; ran == passes {
-			close(done)
-			return
-		}
-		go func() { watcher.Events <- fsnotify.Event{Name: "router.go", Op: fsnotify.Write} }()
-	})
 	if got := strings.Count(logs.String(), "trpcgo: warning: example.com/watched/admin registers procedures"); got != 1 {
-		t.Errorf("logged the warning %d times in %d passes, want once:\n%s", got, ran, logs.String())
+		t.Errorf("logged the warning %d times, want once:\n%s", got, logs)
 	}
 }
 
@@ -695,22 +744,6 @@ func Setup() *trpcgo.Router {
 	}
 	if !strings.Contains(logs.String(), "removed "+zodOut+" (no typed inputs)") {
 		t.Fatalf("stale zod removal was not logged, logs:\n%s", logs.String())
-	}
-}
-
-func TestWatcherPreservesValidationConfiguration(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	config := zodconfig.Config{TagName: "binding", Aliases: map[string]string{"name": "required"}}
-	r := NewRouter(WithTypeOutput("router.ts"), WithZodOutput("schemas.ts"), WithStrictInput(false), WithZodValidation(config))
-	cfg, err := r.newWatcherConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cfg.watcher.Close()
-	config.Aliases["name"] = "max=1"
-	if !cfg.opts.zodAllowUnknownFields || cfg.opts.zodValidation.TagName != "binding" || cfg.opts.zodValidation.Aliases["name"] != "required" {
-		t.Fatalf("watch options lost or shared configuration: %#v", cfg.opts.zodValidation)
 	}
 }
 

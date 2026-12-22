@@ -31,8 +31,9 @@ type Router struct {
 	opts           routerOptions
 	sseConnections atomic.Int64
 	watcherOnce    sync.Once
-	closeOnce      sync.Once
-	done           chan struct{} // closed by Close() to stop the watcher goroutine
+	watcherMu      sync.Mutex  // guards the fields below
+	watcher        *devWatcher // nil unless started
+	closed         bool
 }
 
 // routerIDs numbers the routers of the process.
@@ -53,7 +54,6 @@ func (r *Router) lockOrder() uint64 {
 func NewRouter(opts ...Option) *Router {
 	r := &Router{
 		procedures: make(map[string]*procedure),
-		done:       make(chan struct{}),
 		opts: routerOptions{
 			allowBatching:  true,
 			strictInput:    true,
@@ -284,13 +284,16 @@ func MergeRouters(routers ...*Router) (*Router, error) {
 	return merged, nil
 }
 
-// Close stops the file watcher goroutine (if running) and releases resources.
-// Safe to call multiple times.
+// Close stops the dev watcher. One that has not started never does. Safe to
+// call multiple times.
 func (r *Router) Close() error {
-	r.closeOnce.Do(func() {
-		close(r.done)
-	})
-	return nil
+	r.watcherMu.Lock()
+	defer r.watcherMu.Unlock()
+	r.closed = true
+	if r.watcher == nil {
+		return nil
+	}
+	return r.watcher.source.Close()
 }
 
 func applyOutputHooks(output any, outputValidator func(any) error, outputParser func(any) (any, error)) (any, error) {

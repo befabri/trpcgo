@@ -9,17 +9,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/fsutil"
 	"github.com/befabri/trpcgo/internal/typemap"
 	"github.com/befabri/trpcgo/zodconfig"
-	"github.com/fsnotify/fsnotify"
 )
 
-// watchOpts holds resolved paths for the watcher goroutine.
+// watchOpts holds the resolved options of the watcher.
 type watchOpts struct {
 	dir                   string
 	patterns              []string
@@ -30,51 +28,45 @@ type watchOpts struct {
 	zodValidation         zodconfig.Config
 	zodAllowUnknownFields bool
 	exportTypes           bool
-	warned                *[]string // the warnings of the last pass, or nil
 }
 
-type watcherConfig struct {
-	watcher         *fsnotify.Watcher
-	opts            watchOpts
-	done            <-chan struct{}
-	handleDirCreate func(*fsnotify.Watcher, string) error
+// devWatcher rewrites the generated files whenever the source they come from
+// changes.
+type devWatcher struct {
+	watchOpts
+	source *fsutil.SourceWatcher
+	warned []string // the warnings of the last pass
 }
 
-// startWatcher regenerates the TypeScript types and Zod schemas from source
-// whenever a .go file under the working directory changes.
+// startWatcher starts the dev watcher, unless the router is closed already.
 func (r *Router) startWatcher() {
-	cfg, err := r.newWatcherConfig()
-	if err != nil {
-		return
-	}
-	r.runWatcher(cfg)
-}
-
-func (r *Router) newWatcherConfig() (watcherConfig, error) {
 	if r.opts.typeOutput == "" {
-		return watcherConfig{}, os.ErrInvalid
+		return
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
 		log.Printf("trpcgo: watcher: failed to get working directory: %v", err)
-		return watcherConfig{}, err
+		return
 	}
-	watcher, err := fsnotify.NewWatcher()
+	patterns := r.opts.watchPackages
+	if len(patterns) == 0 {
+		patterns = []string{"."}
+	}
+	r.watcherMu.Lock()
+	defer r.watcherMu.Unlock()
+	if r.closed {
+		return
+	}
+	source, err := fsutil.WatchSource(cwd, patterns, func(format string, args ...any) {
+		log.Printf("trpcgo: watcher: "+format, args...)
+	})
 	if err != nil {
-		log.Printf("trpcgo: watcher: failed to create: %v", err)
-		return watcherConfig{}, err
+		log.Printf("trpcgo: cannot watch the source: %v", err)
+		return
 	}
-	patterns, handleDirCreate, err := r.configureWatchScope(watcher, cwd)
-	if err != nil {
-		_ = watcher.Close()
-		return watcherConfig{}, err
-	}
-	return watcherConfig{
-		watcher:         watcher,
-		done:            r.done,
-		handleDirCreate: handleDirCreate,
-		opts:            r.watchOpts(cwd, patterns),
-	}, nil
+	log.Printf("trpcgo: watching the source of %s in %s", strings.Join(patterns, ", "), cwd)
+	r.watcher = &devWatcher{watchOpts: r.watchOpts(cwd, patterns), source: source}
+	go r.watcher.run()
 }
 
 // watchOpts returns the options of r for the files generated from the packages
@@ -93,46 +85,6 @@ func (r *Router) watchOpts(dir string, patterns []string) watchOpts {
 	}
 }
 
-func (r *Router) configureWatchScope(watcher *fsnotify.Watcher, cwd string) ([]string, func(*fsnotify.Watcher, string) error, error) {
-	usingPackageScope := false
-	var patternRoots []string
-	if len(r.opts.watchPackages) > 0 {
-		var unrooted []string
-		patternRoots, unrooted = fsutil.PatternRoots(r.opts.watchPackages, cwd)
-		for _, pattern := range unrooted {
-			log.Printf("trpcgo: watcher: %s is not in the main module, so its edits are not watched", pattern)
-		}
-		for _, root := range patternRoots {
-			if _, err := os.Stat(root); os.IsNotExist(err) {
-				log.Printf("trpcgo: watcher: %s does not exist, so nothing is watched there yet", root)
-			}
-		}
-		if err := fsutil.WatchScopedRecursive(watcher, patternRoots, cwd); err != nil {
-			log.Printf("trpcgo: watcher: failed to watch package-scoped dirs, falling back to full watch: %v", err)
-		} else {
-			usingPackageScope = true
-			log.Printf("trpcgo: watching package-scoped directories under %s (patterns: %s)", cwd, strings.Join(r.opts.watchPackages, ", "))
-		}
-	}
-
-	patterns := []string{"."}
-	if !usingPackageScope {
-		if err := fsutil.WatchRecursive(watcher, cwd); err != nil {
-			log.Printf("trpcgo: watcher: failed to watch %s: %v", cwd, err)
-			return nil, nil, err
-		}
-		log.Printf("trpcgo: watching Go directories under %s", cwd)
-	} else {
-		patterns = append([]string(nil), r.opts.watchPackages...)
-	}
-
-	handleDirCreate := fsutil.WatchRecursive
-	if usingPackageScope {
-		handleDirCreate = fsutil.WatchGoInScope(patternRoots)
-	}
-	return patterns, handleDirCreate, nil
-}
-
 func (r *Router) zodStyle() typemap.ZodStyle {
 	if r.opts.zodMini {
 		return typemap.ZodMini
@@ -140,50 +92,9 @@ func (r *Router) zodStyle() typemap.ZodStyle {
 	return typemap.ZodStandard
 }
 
-func (r *Router) runWatcher(cfg watcherConfig) {
-	go func() {
-		r.runWatcherLoop(cfg, time.After, regenerateFromSource)
-	}()
-}
-
-func (r *Router) runWatcherLoop(cfg watcherConfig, after func(time.Duration) <-chan time.Time, regenerate func(watchOpts)) {
-	defer func() { _ = cfg.watcher.Close() }()
-	if after == nil {
-		after = time.After
-	}
-	if regenerate == nil {
-		regenerate = regenerateFromSource
-	}
-
-	cfg.opts.warned = new([]string)
-	regenerate(cfg.opts)
-
-	var debounce <-chan time.Time
-	for {
-		select {
-		case <-cfg.done:
-			return
-
-		case event, ok := <-cfg.watcher.Events:
-			if !ok {
-				return
-			}
-			fsutil.HandleDirEventWith(cfg.watcher, event, cfg.handleDirCreate)
-
-			if !fsutil.IsGoWriteOrCreate(event) {
-				continue
-			}
-			debounce = after(fsutil.DebounceInterval)
-
-		case <-debounce:
-			debounce = nil
-			regenerate(cfg.opts)
-
-		case _, ok := <-cfg.watcher.Errors:
-			if !ok {
-				return
-			}
-		}
+func (w *devWatcher) run() {
+	for w.source.Next() {
+		w.regenerate()
 	}
 }
 
@@ -202,53 +113,50 @@ func absPath(p string) string {
 	return abs
 }
 
-// regenerateFromSource rewrites the generated files from static analysis. Any
-// failure keeps every previous file, so the types and schemas always match.
-func regenerateFromSource(opts watchOpts) {
-	program, err := typemap.CompileValidation(opts.zodValidation)
+// regenerate rewrites the generated files from static analysis. Any failure
+// keeps every previous file, so the types and schemas always match.
+func (w *devWatcher) regenerate() {
+	program, err := typemap.CompileValidation(w.zodValidation)
 	if err != nil {
 		log.Printf("trpcgo: invalid Zod validation configuration, keeping previous generated files: %v", err)
 		return
 	}
-	result, err := analysis.Analyze(opts.patterns, opts.dir, analysis.Options{ExportedTypes: opts.exportTypes})
+	result, err := analysis.Analyze(w.patterns, w.dir, analysis.Options{ExportedTypes: w.exportTypes})
 	if err != nil {
 		log.Printf("trpcgo: cannot generate from source, keeping previous generated files: %v", err)
 		return
 	}
 	for _, warning := range result.Warnings {
-		if opts.warned == nil || !slices.Contains(*opts.warned, warning) {
+		if !slices.Contains(w.warned, warning) {
 			log.Printf("trpcgo: warning: %s", warning)
 		}
 	}
-	if opts.warned != nil {
-		*opts.warned = result.Warnings
-	}
+	w.warned = result.Warnings
 	genResult := codegen.Prepare(result, result.TypeMetas, program)
 	if len(genResult.Procs) == 0 && len(genResult.Defs) == 0 {
 		return
 	}
 
-	files, err := renderFiles(genResult, program, opts)
+	files, err := renderFiles(genResult, program, w.watchOpts)
 	if err != nil {
 		log.Printf("trpcgo: codegen failed, keeping previous generated files: %v", err)
 		return
 	}
-
 	// Write nothing until every render has succeeded.
-	writeIfChanged(opts.output, files.types.Bytes(), "types")
-	if opts.zodOutput != "" {
+	writeIfChanged(w.output, files.types.Bytes(), "types")
+	if w.zodOutput != "" {
 		if files.zod.Len() == 0 {
-			if removed, err := fsutil.RemoveIfExists(opts.zodOutput); err != nil {
-				log.Printf("trpcgo: removing stale %s failed: %v", opts.zodOutput, err)
+			if removed, err := fsutil.RemoveIfExists(w.zodOutput); err != nil {
+				log.Printf("trpcgo: removing stale %s failed: %v", w.zodOutput, err)
 			} else if removed {
-				log.Printf("trpcgo: removed %s (no typed inputs)", opts.zodOutput)
+				log.Printf("trpcgo: removed %s (no typed inputs)", w.zodOutput)
 			}
 		} else {
-			writeIfChanged(opts.zodOutput, files.zod.Bytes(), "zod schemas")
+			writeIfChanged(w.zodOutput, files.zod.Bytes(), "zod schemas")
 		}
 	}
-	if opts.enumsOutput != "" {
-		writeIfChanged(opts.enumsOutput, files.enums.Bytes(), "enum values")
+	if w.enumsOutput != "" {
+		writeIfChanged(w.enumsOutput, files.enums.Bytes(), "enum values")
 	}
 }
 

@@ -17,7 +17,7 @@ These examples assume the CLI is registered as a Go tool. See [Installation](/in
 | --- | --- |
 | `-o`, `-output` | Write generated TypeScript router types to a file. Defaults to stdout. |
 | `-dir` | Working directory for Go package resolution. Defaults to `.`. |
-| `-w`, `-watch` | Watch Go files and regenerate on changes. |
+| `-w`, `-watch` | Follow the source and regenerate when it changes. |
 | `-zod` | Write generated Zod schemas to a file. |
 | `-zod-mini` | Generate schemas using `zod/mini` functional syntax. |
 | `-zod-config` | Read custom validation rules from a JSON file. See [Custom Validation Rules](/zod-schemas/#custom-validation-rules). |
@@ -120,7 +120,7 @@ A warning names each package that the patterns do not match and that registers a
 
 ## Output Paths
 
-Output paths are relative to the directory where you run the command. `-dir` changes package resolution and the watch root; it does not change where output files are written.
+Output paths are relative to the directory where you run the command. `-dir` changes package resolution; it does not change where output files are written.
 
 Create parent directories before generating files:
 
@@ -133,8 +133,8 @@ The CLI replaces each output file after its contents have been generated success
 
 ## Watch Mode
 
-Watch mode runs generation once, then watches Go files under `-dir` recursively. It ignores common heavy directories such as `.git`, `vendor`, `node_modules`, `testdata`, `dist`, `build`, and `coverage`.
+Watch mode runs generation once, then follows the packages that the patterns match, the packages those import from your modules, and new directories below a `/...` pattern. It does not look for new packages in directories named `vendor`, `node_modules`, `testdata`, `dist`, `build`, or `coverage`, or in those whose name starts with `.` or `_`.
 
-Only `.go` file create/write events trigger regeneration. The package patterns still determine which packages are analyzed, even though the watcher scans recursively.
+Only changes to `.go` files and to the `--zod-config` file trigger regeneration.
 
 The initial generation must succeed before watching starts. Later generation errors are logged, and the watcher continues running so it can retry after the next edit.

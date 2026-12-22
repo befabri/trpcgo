@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -13,7 +14,6 @@ import (
 	"time"
 
 	"github.com/befabri/trpcgo/internal/tstest"
-	"github.com/fsnotify/fsnotify"
 )
 
 func testRepoRoot(t *testing.T) string {
@@ -302,61 +302,6 @@ func TestRunGenerateHelpReturnsNil(t *testing.T) {
 	}
 }
 
-func TestWatchGenerateLoopDebouncesGoWrites(t *testing.T) {
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = watcher.Close() }()
-
-	done := make(chan struct{})
-	generated := make(chan struct{}, 1)
-	finished := make(chan struct{})
-	instantAfter := func(time.Duration) <-chan time.Time {
-		ch := make(chan time.Time, 1)
-		ch <- time.Now()
-		return ch
-	}
-	generateFn := func(generateOptions) error {
-		generated <- struct{}{}
-		close(done)
-		return nil
-	}
-
-	go func() {
-		watchGenerateLoop(generateOptions{}, watcher, done, instantAfter, generateFn)
-		close(finished)
-	}()
-
-	watcher.Events <- fsnotify.Event{Name: "router.go", Op: fsnotify.Write}
-
-	select {
-	case <-generated:
-	case <-time.After(time.Second):
-		t.Fatal("generate was not called for .go write event")
-	}
-	select {
-	case <-finished:
-	case <-time.After(time.Second):
-		t.Fatal("watch loop did not stop after done channel closed")
-	}
-}
-
-func TestWatchGenerateLoopStopsWhenDoneCloses(t *testing.T) {
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = watcher.Close() }()
-	done := make(chan struct{})
-	close(done)
-
-	watchGenerateLoop(generateOptions{}, watcher, done, nil, func(generateOptions) error {
-		t.Fatal("generate should not be called after done is closed")
-		return nil
-	})
-}
-
 func TestGenerateLoadsValidationConfigurationOnEveryPass(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -404,32 +349,76 @@ func TestGenerateLoadsValidationConfigurationOnEveryPass(t *testing.T) {
 	}
 }
 
-func TestWatchGenerateLoopRegeneratesForConfigReplacement(t *testing.T) {
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
+func TestWatchGenerate(t *testing.T) {
+	dir, out := t.TempDir(), t.TempDir()
+	write := func(path, content string) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The source is outside -dir, which only says where the patterns start.
+	write(filepath.Join(dir, "go.mod"), "module example.com/watched\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => "+filepath.ToSlash(testRepoRoot(t))+"\n")
+	write(filepath.Join(dir, "cmd", "main.go"), "package main\n")
+	source := func(path string) string {
+		return `package api
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+type Input struct {
+	Name string ` + "`validate:\"name\"`" + `
+}
+
+func Setup(r *trpcgo.Router) {
+	trpcgo.MustQuery(r, "` + path + `", func(context.Context, Input) (string, error) { return "", nil })
+}
+`
+	}
+	api, config := filepath.Join(dir, "api", "api.go"), filepath.Join(dir, "zod.json")
+	write(api, source("first"))
+	write(config, `{"aliases":{"name":"max=11"}}`)
+	opts := generateOptions{
+		patterns: []string{"../api"}, dir: filepath.Join(dir, "cmd"), zodConfig: config,
+		output: filepath.Join(out, "types.ts"), zod: filepath.Join(out, "zod.ts"), stdout: io.Discard, stderr: io.Discard,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() { ended <- watchGenerate(ctx, opts) }()
+	waitFor := func(path, content string) {
+		t.Helper()
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+			data, err := os.ReadFile(path)
+			if err == nil && strings.Contains(string(data), content) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s has no %q after a minute: %v\n%s", path, content, err, data)
+			}
+		}
+	}
+	waitFor(opts.output, "first: $Query")
+	waitFor(opts.zod, "11")
+	write(api, source("second"))
+	waitFor(opts.output, "second: $Query")
+	write(config+".new", `{"aliases":{"name":"max=22"}}`)
+	if err := os.Rename(config+".new", config); err != nil {
 		t.Fatal(err)
 	}
-	defer watcher.Close()
-	path := filepath.Join(t.TempDir(), "validation.json")
-	done := make(chan struct{})
-	finished := make(chan struct{})
-	generated := make(chan struct{}, 1)
-	go func() {
-		defer close(finished)
-		watchGenerateLoop(generateOptions{zodConfig: path}, watcher, done, func(time.Duration) <-chan time.Time {
-			ready := make(chan time.Time, 1)
-			ready <- time.Now()
-			return ready
-		}, func(generateOptions) error { generated <- struct{}{}; return nil })
-	}()
-	watcher.Events <- fsnotify.Event{Name: path, Op: fsnotify.Rename}
-	select {
-	case <-generated:
-	case <-time.After(5 * time.Second):
-		t.Error("config replacement did not trigger regeneration")
+	waitFor(opts.zod, "22")
+	cancel()
+	if err := <-ended; err != nil {
+		t.Errorf("the end of the watcher is an error: %v", err)
 	}
-	close(done)
-	<-finished
+
+	write(api, "package api\n\nbroken\n")
+	if err := watchGenerate(t.Context(), opts); err == nil {
+		t.Error("the watcher starts without a first generation")
+	}
 }
 
 // Unnamed scalar inputs need no schema, so there is no Zod module to write.
