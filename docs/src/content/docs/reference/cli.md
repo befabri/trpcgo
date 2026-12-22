@@ -77,6 +77,7 @@ Procedure paths must be constant strings: a literal, a named constant of any pac
 - The registration function is used as a value instead of being called.
 - The input or output type depends on a type parameter of the enclosing function.
 - Another registration has the same path and a different kind, input or output. Two that agree, such as those of two routers, are one procedure.
+- The path is below another procedure, as `user.get` is below `user`. The router serves both, and a tRPC client cannot reach the lower one.
 
 ```go
 const users = "user."

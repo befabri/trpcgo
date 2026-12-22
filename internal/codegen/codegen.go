@@ -162,21 +162,8 @@ func WriteAppRouter(w io.Writer, procs []ProcEntry, defs []typemap.TypeDef) erro
 		ew.println("")
 	}
 
-	tree := buildProcTree(procs, func(p ProcEntry) procLeaf {
-		return procLeaf{procType: p.ProcType, inputTS: typemap.Print(p.Input), outputTS: typemap.Print(p.Output)}
-	})
-
 	ew.print("type AppRouterRecord = ")
-	writeTreeNodes(ew, tree, 0, func(l procLeaf) string {
-		helper := "$Query"
-		switch l.procType {
-		case "mutation":
-			helper = "$Mutation"
-		case "subscription":
-			helper = "$Subscription"
-		}
-		return fmt.Sprintf("%s<%s, %s>", helper, l.inputTS, l.outputTS)
-	})
+	newProcTree(procs).write(ew, 0)
 	ew.println(";")
 	ew.println("")
 
@@ -427,60 +414,58 @@ func visitType(t typemap.Type, view typeView, visit func(typemap.Type)) {
 	}
 }
 
-type procLeaf struct {
-	procType string
-	inputTS  string
-	outputTS string
+// A procTree holds the procedures below a segment of their paths, or the one
+// that the path of the segment names. It is never both: a tRPC client cannot
+// reach a procedure below another, so the analysis refuses such paths.
+type procTree struct {
+	children map[string]*procTree
+	proc     ProcEntry
 }
 
-type treeNode[L any] struct {
-	children map[string]*treeNode[L]
-	isLeaf   bool
-	leaf     L
-}
-
-// buildProcTree nests procs by the dot-separated segments of their paths.
-func buildProcTree[L any](procs []ProcEntry, leafFn func(ProcEntry) L) *treeNode[L] {
-	root := &treeNode[L]{children: make(map[string]*treeNode[L])}
+// newProcTree nests procs by the dot-separated segments of their paths.
+func newProcTree(procs []ProcEntry) *procTree {
+	root := &procTree{children: make(map[string]*procTree)}
 	for _, p := range procs {
 		node := root
 		for part := range strings.SplitSeq(p.Path, ".") {
 			child, ok := node.children[part]
 			if !ok {
-				child = &treeNode[L]{children: make(map[string]*treeNode[L])}
+				child = &procTree{children: make(map[string]*procTree)}
 				node.children[part] = child
 			}
 			node = child
 		}
-		node.isLeaf = true
-		node.leaf = leafFn(p)
+		node.proc = p
 	}
 	return root
 }
 
-// writeTreeNodes writes node as a TypeScript object type.
-func writeTreeNodes[L any](ew *errWriter, node *treeNode[L], indent int, renderLeaf func(L) string) {
-	keys := slices.Sorted(maps.Keys(node.children))
-
+// write writes the tree as a TypeScript object type.
+func (tree *procTree) write(ew *errWriter, indent int) {
 	prefix := strings.Repeat("  ", indent)
 	ew.println("{")
-	for _, key := range keys {
-		child := node.children[key]
-		qk := typemap.QuotePropName(key)
-		switch {
-		case child.isLeaf && len(child.children) > 0:
-			ew.printf("%s  %s: %s & ", prefix, qk, renderLeaf(child.leaf))
-			writeTreeNodes(ew, child, indent+1, renderLeaf)
-			ew.println(";")
-		case child.isLeaf:
-			ew.printf("%s  %s: %s;\n", prefix, qk, renderLeaf(child.leaf))
-		default:
-			ew.printf("%s  %s: ", prefix, qk)
-			writeTreeNodes(ew, child, indent+1, renderLeaf)
-			ew.println(";")
+	for _, key := range slices.Sorted(maps.Keys(tree.children)) {
+		child := tree.children[key]
+		ew.printf("%s  %s: ", prefix, typemap.QuotePropName(key))
+		if len(child.children) > 0 {
+			child.write(ew, indent+1)
+		} else {
+			ew.print(procedureType(child.proc))
 		}
+		ew.println(";")
 	}
 	ew.printf("%s}", prefix)
+}
+
+func procedureType(p ProcEntry) string {
+	helper := "$Query"
+	switch p.ProcType {
+	case "mutation":
+		helper = "$Mutation"
+	case "subscription":
+		helper = "$Subscription"
+	}
+	return fmt.Sprintf("%s<%s, %s>", helper, typemap.Print(p.Input), typemap.Print(p.Output))
 }
 
 // uniqueDefinitionNames rejects two definitions that would share a generated

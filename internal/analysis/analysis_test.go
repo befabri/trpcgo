@@ -901,6 +901,19 @@ func twice(r *trpcgo.Router, dev bool) {
 	trpcgo.MustQuery(r, "twice.packages", get) // want: "twice.packages" has another kind or other types at other/other.go:9:35: narrow the patterns or skip one of the two
 }
 `,
+		"parents.go": `package api
+
+import "github.com/befabri/trpcgo"
+
+const parent = "parent"
+
+func parents(r *trpcgo.Router) {
+	trpcgo.MustQuery(r, parent+".far.below", get) // want: "parent.far.below" is below the procedure "parent" at parents.go:10:2, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two
+	trpcgo.MustQuery(r, "parental", get)
+	trpcgo.MustQuery(r, parent, get)
+	trpcgo.MustQuery(r, "parent.child", get) // want: "parent.child" is below the procedure "parent" at parents.go:10:2, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two
+}
+`,
 		"comments.go": `package api
 
 import (

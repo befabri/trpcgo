@@ -892,24 +892,33 @@ func TestPropertyQuotingInTreeNodes(t *testing.T) {
 	}
 }
 
-func TestLeafAndNamespaceCollision(t *testing.T) {
+// Paths that share a segment share a namespace, however the procedures between
+// them are ordered.
+func TestProceduresNestByPath(t *testing.T) {
+	void, text := typemap.Prim{Name: "void"}, typemap.Prim{Name: "string"}
 	procs := []codegen.ProcEntry{
-		{Path: "user", ProcType: "mutation", Input: typemap.Prim{Name: "string"}, Output: typemap.Prim{Name: "string"}},
-		{Path: "user.get", ProcType: "query", Input: typemap.Prim{Name: "void"}, Output: typemap.Ref{ID: "User"}},
+		{Path: "user.role.set", ProcType: "mutation", Input: text, Output: text},
+		{Path: "health", ProcType: "query", Input: void, Output: text},
+		{Path: "user.get", ProcType: "query", Input: void, Output: typemap.Ref{ID: "User"}},
+		{Path: "user.role.watch", ProcType: "subscription", Input: void, Output: text},
 	}
-
 	var buf bytes.Buffer
 	if err := codegen.WriteAppRouter(&buf, procs, nil); err != nil {
 		t.Fatal(err)
 	}
-	output := buf.String()
-
-	if !strings.Contains(output, "$Mutation<string, string> & {") {
-		t.Errorf("leaf+namespace should emit intersection type.\nOutput:\n%s", output)
-	}
-
-	if !strings.Contains(output, "$Query<void, User>") {
-		t.Errorf("child procedure should be emitted within namespace.\nOutput:\n%s", output)
+	want := `type AppRouterRecord = {
+  health: $Query<void, string>;
+  user: {
+    get: $Query<void, User>;
+    role: {
+      set: $Mutation<string, string>;
+      watch: $Subscription<void, string>;
+    };
+  };
+};
+`
+	if !strings.Contains(buf.String(), want) {
+		t.Errorf("output lacks\n%s\nin\n%s", want, buf.String())
 	}
 }
 

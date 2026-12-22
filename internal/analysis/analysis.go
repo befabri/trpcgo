@@ -60,7 +60,8 @@ const LoadMode = packages.NeedName | packages.NeedTypes | packages.NeedSyntax |
 // Analyze loads the given Go package patterns and finds all tRPC procedure registrations,
 // along with type metadata (const groups, type aliases, comments). It fails when
 // the patterns match a registration it cannot read and that no //trpcgo:skip
-// comment leaves out, or two of one path that need different clients.
+// comment leaves out, two of one path that need different clients, or one whose
+// path is the parent of another.
 func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	pkgs, err := packages.Load(&packages.Config{Mode: LoadMode, Dir: dir}, patterns...)
 	if err != nil {
@@ -88,7 +89,8 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	}
 
 	procedures, conflicts := onePerPath(procedures)
-	if problems = append(problems, conflicts...); len(problems) > 0 {
+	problems = append(problems, conflicts...)
+	if problems = append(problems, belowProcedures(procedures)...); len(problems) > 0 {
 		return nil, problemsError(problems)
 	}
 
@@ -351,6 +353,26 @@ func onePerPath(procedures []Procedure) ([]Procedure, []problem) {
 		}
 		return taken
 	}), problems
+}
+
+// belowProcedures returns a problem for each path that another is the parent
+// of, such as get for get.item. The router serves both, and a tRPC client takes
+// a name for a procedure or for a router, never for both.
+func belowProcedures(procedures []Procedure) []problem {
+	positions := make(map[string]token.Position, len(procedures))
+	for _, p := range procedures {
+		positions[p.Path] = p.Pos
+	}
+	var problems []problem
+	for _, p := range procedures {
+		for i, char := range p.Path {
+			if parent, taken := positions[p.Path[:i]]; char == '.' && taken {
+				problems = append(problems, problem{p.Pos, fmt.Sprintf("%q is below the procedure %q at %s, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two", p.Path, p.Path[:i], parent)})
+				break
+			}
+		}
+	}
+	return problems
 }
 
 func sameClientType(a, b types.Type) bool {
