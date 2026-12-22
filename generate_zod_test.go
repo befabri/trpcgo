@@ -17,6 +17,7 @@ import (
 
 	"github.com/befabri/trpcgo"
 	"github.com/befabri/trpcgo/internal/codegen"
+	"github.com/befabri/trpcgo/internal/tstest"
 	"github.com/befabri/trpcgo/internal/typemap"
 	"github.com/befabri/trpcgo/testdata/fieldcomposition"
 	"github.com/befabri/trpcgo/testdata/schemaissues"
@@ -800,16 +801,13 @@ for (const [field, values] of Object.entries(invalid)) {
 }
 
 func TestZodRuntimeValidation(t *testing.T) {
-	_, tsx := zodRuntime(t)
 	runValidation := func(t *testing.T, zodCode, script string) {
 		t.Helper()
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
 		writeTestSources(t, dir, map[string]string{"schemas.ts": zodCode, "validate.ts": script})
 		assertTypeScriptCompiles(t, dir, "schemas.ts", "validate.ts")
-		cmd := exec.CommandContext(t.Context(), tsx, "validate.ts")
-		cmd.Dir = dir
-		output, err := cmd.CombinedOutput()
+		output, err := tstest.Script(t.Context(), dir, "validate.ts").CombinedOutput()
 		if err != nil {
 			t.Fatalf("runtime validation failed:\n%s\n\nGenerated schemas:\n%s", string(output), zodCode)
 		}

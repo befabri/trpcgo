@@ -84,7 +84,7 @@ func check(t *testing.T, dir, pkg string, reports []judge.Report, answer func([]
 
 	allowed, more := compile(t, dir, modules, reports, generated)
 	failures = append(failures, more...)
-	accepted, more := parseAll(t, dir, modules, reports, generated)
+	accepted, more := parseAll(t, dir, reports, generated)
 	failures = append(failures, more...)
 	answers := make(map[judge.Question]judge.Case)
 	var questions []judge.Question
@@ -253,7 +253,7 @@ import type { core } from 'zod';
 	if err := os.WriteFile(filepath.Join(dir, "files.rsp"), []byte(strings.Join(append(args, files...), "\n")), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), filepath.Join(modules, ".bin", "tsc"), "@files.rsp")
+	cmd := exec.CommandContext(t.Context(), tstest.Compiler(modules), "@files.rsp")
 	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 
@@ -353,7 +353,7 @@ writeFileSync('results.json', JSON.stringify(out));
 // parseAll parses every JSON text with every schema in one process. It
 // returns, by type and generator and then by style, what the schema says
 // about each text.
-func parseAll(t *testing.T, dir, modules string, reports []judge.Report, generated map[[2]string]bool) (map[string]map[string][]parsed, []failure) {
+func parseAll(t *testing.T, dir string, reports []judge.Report, generated map[[2]string]bool) (map[string]map[string][]parsed, []failure) {
 	t.Helper()
 	type job struct {
 		Module string   `json:"module"`
@@ -388,8 +388,7 @@ func parseAll(t *testing.T, dir, modules string, reports []judge.Report, generat
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.CommandContext(t.Context(), filepath.Join(modules, ".bin", "tsx"), "parse.mts")
-	cmd.Dir = dir
+	cmd := tstest.Script(t.Context(), dir, "parse.mts")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("parsing with the generated schemas: %v\n%s", err, output)
 	}

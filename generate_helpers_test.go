@@ -485,17 +485,14 @@ func typeScriptCompiler(t *testing.T) string {
 	t.Helper()
 	compiler := os.Getenv("TRPCGO_TSC")
 	if compiler == "" {
-		compiler = filepath.Join("testdata", "zodruntime", "node_modules", "typescript", "bin", "tsc")
+		return tstest.Compiler(tstest.ModulesDir(t))
 	}
 	path, err := filepath.Abs(compiler)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		_, err = os.Stat(path)
 	}
-	if _, err := os.Stat(path); err != nil {
-		if os.Getenv("TRPCGO_TSC") != "" || os.Getenv("CI") != "" || !os.IsNotExist(err) {
-			t.Fatalf("TypeScript compiler unavailable at %s: %v", path, err)
-		}
-		t.Skip("TypeScript compiler not installed; run npm ci --prefix testdata/zodruntime")
+	if err != nil {
+		t.Fatalf("TypeScript compiler unavailable at %s: %v", path, err)
 	}
 	return path
 }
@@ -516,39 +513,18 @@ func assertTypeScriptCompiles(t *testing.T, dir string, files ...string) {
 	}
 }
 
-// zodRuntime returns the locked node_modules directory every generated-code
-// contract resolves against, and the tsx binary in it. The example app's
-// dependencies never take part in library tests.
-func zodRuntime(t *testing.T) (modules, tsx string) {
-	t.Helper()
-	modules, err := filepath.Abs("testdata/zodruntime/node_modules")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tsx = filepath.Join(modules, ".bin", "tsx")
-	if _, err := os.Stat(tsx); err != nil {
-		if os.Getenv("CI") != "" || !os.IsNotExist(err) {
-			t.Fatalf("Zod runtime unavailable: %v; run npm ci --prefix testdata/zodruntime", err)
-		}
-		t.Skip("run npm ci --prefix testdata/zodruntime to execute runtime contracts")
-	}
-	return modules, tsx
-}
-
+// symlinkNodeModules lets the files in dir resolve the locked packages. The
+// example app's dependencies never take part in library tests.
 func symlinkNodeModules(t *testing.T, dir string) {
 	t.Helper()
-	modules, _ := zodRuntime(t)
-	if err := os.Symlink(modules, filepath.Join(dir, "node_modules")); err != nil {
+	if err := os.Symlink(tstest.ModulesDir(t), filepath.Join(dir, "node_modules")); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func runTypeScript(t *testing.T, dir, file string) []byte {
 	t.Helper()
-	_, tsx := zodRuntime(t)
-	cmd := exec.CommandContext(t.Context(), tsx, file)
-	cmd.Dir = dir
-	output, err := cmd.CombinedOutput()
+	output, err := tstest.Script(t.Context(), dir, file).CombinedOutput()
 	if err != nil {
 		t.Fatalf("TypeScript runtime contract: %v\n%s", err, output)
 	}

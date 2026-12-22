@@ -68,7 +68,7 @@ func typeNameKeywords(ctx context.Context, modules string) ([]string, error) {
 				args = append(args, "k"+strconv.Itoa(i)+".ts")
 			}
 		}
-		compile := exec.CommandContext(ctx, filepath.Join(modules, ".bin", "tsc"), args...)
+		compile := exec.CommandContext(ctx, Compiler(modules), args...)
 		compile.Dir = dir
 		out, err := compile.CombinedOutput()
 		if err == nil {
@@ -186,7 +186,7 @@ func compileIdentifierProbes(ctx context.Context, modules string, start, continu
 		}
 	}
 	compile := func(file string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, filepath.Join(modules, ".bin", "tsc"), "--noEmit", "--target", "ESNext", file)
+		cmd := exec.CommandContext(ctx, Compiler(modules), "--noEmit", "--target", "ESNext", file)
 		cmd.Dir = dir
 		return cmd.CombinedOutput()
 	}

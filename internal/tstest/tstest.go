@@ -5,6 +5,8 @@
 package tstest
 
 import (
+	"context"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,14 +18,13 @@ import (
 )
 
 // Run writes sources into a fresh directory that resolves the locked packages,
-// type-checks every TypeScript file in strict mode and executes main with tsx.
+// type-checks every TypeScript file in strict mode and executes main with Node.
 // The test is skipped when the Node dependencies are not installed, except in
 // CI, where their absence is a failure.
 func Run(t testing.TB, sources map[string]string, main string) {
 	t.Helper()
 	dir := Compile(t, sources, nil)
-	run := exec.CommandContext(t.Context(), filepath.Join(ModulesDir(t), ".bin", "tsx"), main)
-	run.Dir = dir
+	run := Script(t.Context(), dir, main)
 	if output, err := run.CombinedOutput(); err != nil {
 		t.Fatalf("TypeScript contract failed: %v\n%s", err, output)
 	}
@@ -50,7 +51,7 @@ func Compile(t testing.TB, sources map[string]string, flags []string) string {
 	slices.Sort(files)
 	args := append([]string{"--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "ES2022", "--moduleResolution", "bundler"}, UnusedFlags...)
 	args = append(args, flags...)
-	compile := exec.CommandContext(t.Context(), filepath.Join(modules, ".bin", "tsc"), append(args, files...)...)
+	compile := exec.CommandContext(t.Context(), Compiler(modules), append(args, files...)...)
 	compile.Dir = dir
 	if output, err := compile.CombinedOutput(); err != nil && len(Errors(output, dir)) > 0 {
 		t.Fatalf("TypeScript does not compile: %v\n%s", err, output)
@@ -114,8 +115,33 @@ func ModulesDir(t testing.TB) string {
 func installedModules() (string, error) {
 	_, file, _, _ := runtime.Caller(0)
 	modules := filepath.Join(filepath.Dir(file), "..", "..", "testdata", "zodruntime", "node_modules")
-	if _, err := os.Stat(filepath.Join(modules, ".bin", "tsx")); err != nil {
+	if _, err := os.Stat(filepath.Join(modules, "typescript")); err != nil {
 		return "", err
 	}
 	return modules, nil
+}
+
+// Compiler returns the path of the TypeScript compiler in modules. Its own
+// package starts the native binary through Node, which takes as long as the
+// check of a small module, so this is the binary.
+func Compiler(modules string) string {
+	name := "tsc"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	native, _ := filepath.Glob(filepath.Join(modules, "@typescript", "typescript-*", "lib", name))
+	if len(native) == 1 {
+		return native[0]
+	}
+	return filepath.Join(modules, ".bin", "tsc")
+}
+
+// Script returns the command that runs the TypeScript file in dir. Node leaves
+// the types out by itself from 22.18 on.
+func Script(ctx context.Context, dir, file string) *exec.Cmd {
+	_, here, _, _ := runtime.Caller(0)
+	hooks := (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(filepath.Join(filepath.Dir(here), "resolve.mjs")), "/")}).String()
+	cmd := exec.CommandContext(ctx, "node", "--disable-warning=ExperimentalWarning", "--import", hooks, file)
+	cmd.Dir = dir
+	return cmd
 }

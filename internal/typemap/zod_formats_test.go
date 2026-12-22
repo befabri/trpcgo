@@ -8,13 +8,14 @@ import (
 	"net/mail"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 	"unicode"
+
+	"github.com/befabri/trpcgo/internal/tstest"
 )
 
 // These are independent standard-library oracles for the exact operations used
@@ -127,21 +128,12 @@ func TestGoFormatHelpers(t *testing.T) {
 
 func runTypeScript(t *testing.T, script string) {
 	t.Helper()
-	tsx, err := filepath.Abs("../../testdata/zodruntime/node_modules/.bin/tsx")
-	if err != nil {
+	tstest.ModulesDir(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "contract.ts"), []byte(script), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(tsx); err != nil {
-		if os.Getenv("CI") != "" || !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		t.Skip("run npm ci --prefix testdata/zodruntime to execute runtime contracts")
-	}
-	file := filepath.Join(t.TempDir(), "contract.ts")
-	if err := os.WriteFile(file, []byte(script), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if output, err := exec.CommandContext(t.Context(), tsx, file).CombinedOutput(); err != nil {
+	if output, err := tstest.Script(t.Context(), dir, "contract.ts").CombinedOutput(); err != nil {
 		t.Fatalf("runtime helper differs from Go: %v\n%s", err, output)
 	}
 }
