@@ -496,6 +496,26 @@ func TestNestedTypesAreMappedOnce(t *testing.T) {
 	}
 }
 
+// The look for a type parameter visits a type once as well, however many
+// aliases lead to it.
+func TestTypesAreSearchedOnce(t *testing.T) {
+	forwarded := nestedType{name: "forwarded alias", source: func(depth int) string {
+		return "type ID[T any] = int\ntype Via[T any] = ID[T]\ntype L[T any] = Via[T]\n" +
+			"type Input struct{ Rows " + strings.Repeat("L[", depth) + "int" + strings.Repeat("]", depth) + " }"
+	}}
+	for _, shape := range append(nestedTypes(), forwarded) {
+		t.Run(shape.name, func(t *testing.T) {
+			const depth, limit = 12, 10
+			pkg := graphTypes(t, shape.source(depth))
+			visits := 0
+			refersTo(pkg.Scope().Lookup("Input").Type().Underlying(), func(types.Type) bool { visits++; return visits > limit*depth }, true, make(map[types.Type]bool))
+			if visits > limit*depth {
+				t.Errorf("more than %d types visited at depth %d", limit*depth, depth)
+			}
+		})
+	}
+}
+
 // BenchmarkNestedTypes measures the same work at several depths, with
 // parsing and type checking outside the timed loop.
 func BenchmarkNestedTypes(b *testing.B) {

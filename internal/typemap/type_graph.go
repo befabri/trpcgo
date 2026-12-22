@@ -265,10 +265,14 @@ func holdsTypeParameter(t types.Type, param *types.TypeParam) bool {
 // refersTo reports whether match holds for t or a type it refers to. written
 // follows the client type for t in place of the Go type.
 func refersTo(t types.Type, match func(types.Type) bool, written bool, seen map[types.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
 	if match(t) {
 		return true
 	}
 	if alias, ok := t.(*types.Alias); ok && written {
+		seen[t] = true
 		for arg := range alias.TypeArgs().Types() {
 			if refersTo(arg, match, written, seen) {
 				return true
