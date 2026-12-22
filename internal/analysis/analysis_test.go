@@ -831,7 +831,11 @@ func TestAPI(t *testing.T) {
 `,
 		"comments.go": `package api
 
-import "github.com/befabri/trpcgo"
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
 
 func wrap(string) {}
 
@@ -845,7 +849,15 @@ func comments(r *trpcgo.Router) {
 	for { //trpcgo:skip // want: //trpcgo:skip is not on a registration
 		trpcgo.MustQuery(r, "comments.loop", get)
 	}
+	join(trpcgo.Query(r, "comments.a", get), trpcgo.Query(r, "comments.b", get)) //trpcgo:skip // want: //trpcgo:skip is on several registrations: write it alone on the line above one
+	//trpcgo:skip // want: //trpcgo:skip is on several registrations: write it alone on the line above one
+	join(trpcgo.Query(r, "comments.c", get), trpcgo.Query(r, "comments.d", get))
+	join(trpcgo.Query(r, "comments.e", func(ctx context.Context, in Input) (Input, error) {
+		return in, nil
+	}), trpcgo.Query(r, "comments.f", get)) //trpcgo:skip // want: //trpcgo:skip is on several registrations: write it alone on the line above one
 }
+
+func join(...error) {}
 `,
 		"lib/lib.go":     brokenLibrary,
 		"other/other.go": otherPackage,
@@ -918,6 +930,18 @@ func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) 
 	if err := trpcgo.Query(r, name, get); err != nil {
 		return err
 	}
+	trpcgo.MustQuery(
+		r,
+		//trpcgo:skip
+		name,
+		get,
+	)
+	trpcgo.MustQuery(r, "kept.around", func(ctx context.Context, in Input) (Input, error) {
+		//trpcgo:skip
+		trpcgo.MustQuery(r, name, get)
+		trpcgo.MustQuery(r, name, get) //trpcgo:skip
+		return in, nil
+	})
 	return errors.Join(
 		//trpcgo:skip
 		trpcgo.Query(r, name, get),
@@ -936,7 +960,7 @@ func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) 
 	for _, p := range result.Procedures {
 		got = append(got, p.Path)
 	}
-	if want := []string{"kept.above", "kept.trailing", "kept.closure", "kept.joined"}; !slices.Equal(got, want) {
+	if want := []string{"kept.above", "kept.trailing", "kept.closure", "kept.around", "kept.joined"}; !slices.Equal(got, want) {
 		t.Errorf("procedures = %v, want %v", got, want)
 	}
 

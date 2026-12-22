@@ -339,10 +339,7 @@ func registrations(pkg *packages.Package) ([]Procedure, []problem) {
 	varDefs := buildVarDefs(pkg.Syntax, pkg.TypesInfo)
 	for _, file := range pkg.Syntax {
 		uses := registrationUses(file, pkg.TypesInfo)
-		skipped, misplaced := skippedUses(file, pkg.Fset, uses)
-		for _, pos := range misplaced {
-			report(pos, "//trpcgo:skip is not on a registration")
-		}
+		skipped := skippedUses(file, pkg.Fset, uses, report)
 		for _, use := range uses {
 			call, called := use.(*ast.CallExpr)
 			switch {
@@ -399,16 +396,16 @@ func registrationUses(file *ast.File, info *types.Info) []ast.Node {
 	return uses
 }
 
-// skippedUses returns the uses that a //trpcgo:skip comment leaves out, and the
-// position of each such comment that is on none of them. A comment is on the
-// registration it shares a line with, or, when it stands alone, on the one that
-// starts on the next line.
-func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node) (skipped map[ast.Node]bool, misplaced []token.Pos) {
+// skippedUses returns the uses that a //trpcgo:skip comment leaves out, and
+// reports each such comment that is not on exactly one of them. A comment that
+// stands alone is on the use that starts on the next line. Another, and one
+// with no use below it, is on the innermost use around it.
+func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node, report func(token.Pos, string, ...any)) map[ast.Node]bool {
 	line := func(pos token.Pos) int { return fset.PositionFor(pos, false).Line }
 	matching := func(on func(start, end int) bool) []ast.Node {
 		return slices.DeleteFunc(slices.Clone(uses), func(use ast.Node) bool { return !on(line(use.Pos()), line(use.End())) })
 	}
-	skipped = make(map[ast.Node]bool)
+	skipped := make(map[ast.Node]bool)
 	for _, group := range file.Comments {
 		for _, comment := range group.List {
 			directive, ok := ast.ParseDirective(comment.Pos(), comment.Text)
@@ -416,20 +413,34 @@ func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node) (skipped 
 				continue
 			}
 			at := line(comment.Pos())
-			on := matching(func(start, end int) bool { return start <= at && at <= end })
-			if len(on) == 0 && !hasCode(file, line, at) {
+			var on []ast.Node
+			if !hasCode(file, line, at) {
 				next := line(group.End()) + 1
 				on = matching(func(start, _ int) bool { return start == next })
 			}
 			if len(on) == 0 {
-				misplaced = append(misplaced, comment.Pos())
+				on = innermost(matching(func(start, end int) bool { return start <= at && at <= end }))
 			}
-			for _, use := range on {
-				skipped[use] = true
+			switch len(on) {
+			case 0:
+				report(comment.Pos(), "//trpcgo:skip is not on a registration")
+			case 1:
+				skipped[on[0]] = true
+			default:
+				report(comment.Pos(), "//trpcgo:skip is on several registrations: write it alone on the line above one")
 			}
 		}
 	}
-	return skipped, misplaced
+	return skipped
+}
+
+// innermost returns the nodes that hold no other of the nodes.
+func innermost(nodes []ast.Node) []ast.Node {
+	return slices.DeleteFunc(slices.Clone(nodes), func(outer ast.Node) bool {
+		return slices.ContainsFunc(nodes, func(inner ast.Node) bool {
+			return inner != outer && outer.Pos() <= inner.Pos() && inner.End() <= outer.End()
+		})
+	})
 }
 
 // hasCode reports whether anything but a comment starts or ends on the line at.
