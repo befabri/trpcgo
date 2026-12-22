@@ -189,7 +189,7 @@ func (s *testSource) named(t reflect.Type, test string) (types.Type, error) {
 	var visible, elsewhere []types.Type
 	add := func(c localType) {
 		switch {
-		case !sameFields(t, c.typ):
+		case !sameType(t, c.typ, make(map[reflect.Type]bool)):
 		case c.in == "" || c.in == test:
 			visible = append(visible, c.typ)
 		default:
@@ -216,28 +216,69 @@ func (s *testSource) named(t reflect.Type, test string) (types.Type, error) {
 	return nil, fmt.Errorf("the source of the tests has %d types %s.%s that %s may use: rename one", len(visible), t.PkgPath(), name, test)
 }
 
-// sameFields reports whether typ can be t, whose name it has: where both are
-// structs, their fields have the same names and tags.
-func sameFields(t reflect.Type, typ types.Type) bool {
-	fields, ok := typ.Underlying().(*types.Struct)
-	if !ok || t.Kind() != reflect.Struct {
-		return !ok && t.Kind() != reflect.Struct
-	}
-	if fields.NumFields() != t.NumField() {
-		return false
-	}
-	for i := range fields.NumFields() {
-		if field := t.Field(i); field.Name != fields.Field(i).Name() || string(field.Tag) != fields.Tag(i) {
+// sameType reports whether typ is what t is at run time. It looks inside the
+// named types of the tests alone, as others have a name of their own. seen
+// holds the ones it is inside of.
+func sameType(t reflect.Type, typ types.Type, seen map[reflect.Type]bool) bool {
+	typ = types.Unalias(typ)
+	if named, ok := typ.(*types.Named); ok {
+		name, _, _ := strings.Cut(localNumber.ReplaceAllString(t.Name(), ""), "[")
+		if pkg := named.Obj().Pkg(); name != named.Obj().Name() || pkg != nil && pkg.Path() != t.PkgPath() {
 			return false
 		}
+		if seen[t] || !strings.HasSuffix(t.PkgPath(), "_test") {
+			return true
+		}
+		seen[t] = true
+		typ = named.Underlying()
+	} else if t.PkgPath() != "" {
+		return false
 	}
-	return true
+	switch typ := typ.(type) {
+	case *types.Basic:
+		return t.Kind().String() == types.Typ[typ.Kind()].Name()
+	case *types.Pointer:
+		return t.Kind() == reflect.Pointer && sameType(t.Elem(), typ.Elem(), seen)
+	case *types.Slice:
+		return t.Kind() == reflect.Slice && sameType(t.Elem(), typ.Elem(), seen)
+	case *types.Array:
+		return t.Kind() == reflect.Array && int64(t.Len()) == typ.Len() && sameType(t.Elem(), typ.Elem(), seen)
+	case *types.Map:
+		return t.Kind() == reflect.Map && sameType(t.Key(), typ.Key(), seen) && sameType(t.Elem(), typ.Elem(), seen)
+	case *types.Chan:
+		return t.Kind() == reflect.Chan && sameType(t.Elem(), typ.Elem(), seen)
+	case *types.Interface:
+		return t.Kind() == reflect.Interface
+	case *types.Signature:
+		return t.Kind() == reflect.Func
+	case *types.Struct:
+		if t.Kind() != reflect.Struct || typ.NumFields() != t.NumField() {
+			return false
+		}
+		for i := range typ.NumFields() {
+			field := t.Field(i)
+			if field.Name != typ.Field(i).Name() || string(field.Tag) != typ.Tag(i) || !sameType(field.Type, typ.Field(i).Type(), seen) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
 }
 
 // registerElsewhere registers a type that shares its name with one of the test.
 func registerElsewhere(r *trpcgo.Router) {
 	type Twin struct {
 		Elsewhere bool `json:"elsewhere"`
+	}
+	trpcgo.MustVoidQuery(r, "twin", func(context.Context) (Twin, error) { return Twin{}, nil })
+}
+
+// registerSameFields registers a type that differs from one of the test in the
+// type of a field alone.
+func registerSameFields(r *trpcgo.Router) {
+	type Twin struct {
+		Here []string `json:"here"`
 	}
 	trpcgo.MustVoidQuery(r, "twin", func(context.Context) (Twin, error) { return Twin{}, nil })
 }
@@ -263,6 +304,7 @@ func TestRenderRouterFindsTypes(t *testing.T) {
 			trpcgo.MustVoidQuery(r, "twin", func(context.Context) (Twin, error) { return Twin{}, nil })
 		}, "export interface Twin {\n  here: number;\n}", false},
 		{"declared in another function", registerElsewhere, "export interface Twin {\n  elsewhere: boolean;\n}", false},
+		{"with the fields of one of the test", registerSameFields, "export interface Twin {\n  here: string[];\n}", false},
 		{"type argument declared in the test", func(r *trpcgo.Router) {
 			trpcgo.MustVoidQuery(r, "page", func(context.Context) (GenPage[Twin], error) { return GenPage[Twin]{}, nil })
 		}, "page: $Query<void, GenPage<Twin>>;", false},
@@ -284,7 +326,7 @@ func TestRenderRouterFindsTypes(t *testing.T) {
 		{"instance that no source writes", registerComposed[GenGamma], "has no type github.com/befabri/trpcgo_test.GenPair[[]github.com/befabri/trpcgo_test.GenGamma,github.com/befabri/trpcgo_test.GenGamma]", true},
 		{"one name for two types", func(r *trpcgo.Router) {
 			{
-				type Same struct{ V int }
+				type Same struct{ V string }
 				_ = Same{}
 			}
 			type Same struct{ V string }
