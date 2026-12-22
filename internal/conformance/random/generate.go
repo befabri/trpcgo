@@ -258,7 +258,8 @@ func (g *generator) embedded(depth int, s Struct) (Field, bool) {
 		}
 	}
 	f := Field{Embedded: true, Type: Name{Decl: d}}
-	if g.chance(35) && !open(judge.PointerBases) {
+	behind := g.chance(35) && !(open(judge.PointerBases) && inherits(d))
+	if behind {
 		f.Type = Pointer{f.Type}
 	}
 	if g.chance(20) {
@@ -266,10 +267,18 @@ func (g *generator) embedded(depth int, s Struct) (Field, bool) {
 		if g.chance(50) {
 			f.Options = []string{"omitempty"}
 		}
-	} else if g.chance(30) {
+	} else if g.chance(30) && !(behind && open(judge.PointerBases)) {
 		f.Tag = `tstype:",extends"`
 	}
 	return f, true
+}
+
+// inherits reports whether d, or a struct that it embeds, extends a base.
+func inherits(d *Decl) bool {
+	s, _ := d.Body.(Struct)
+	return slices.ContainsFunc(s.Fields, func(f Field) bool {
+		return f.Embedded && (strings.Contains(f.Tag, "extends") || embeds(f) != nil && inherits(embeds(f)))
+	})
 }
 
 func embeds(f Field) *Decl {
@@ -412,7 +421,11 @@ func (g *generator) rules(e Expr, before []Field) []string {
 	} else if g.chance(30) {
 		rules = append(rules, pick(g, "omitempty", "omitempty", "omitzero", "omitnil"))
 	}
-	if g.chance(35) && !slices.Contains(rules, "required") {
+	if k == structure && holdsRaw(e, nil) {
+		// Whether such a struct is zero, only Go can tell. The schema says so in
+		// a comment, as zod-validation.md describes. See OmittedUUIDInput.
+		rules = nil
+	} else if g.chance(35) && !slices.Contains(rules, "required") {
 		rules = append(rules, "required")
 	}
 	add := func(list ...string) { rules = append(rules, pick(g, list...)) }
