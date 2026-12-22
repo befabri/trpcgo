@@ -114,9 +114,13 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 func sourceError(pkgs []*packages.Package) error {
 	var first error
 	packages.Visit(pkgs, nil, func(pkg *packages.Package) {
-		own := pkg.Module != nil && pkg.Module.Main || slices.Contains(pkgs, pkg)
-		if first == nil && own && len(pkg.Errors) > 0 {
-			first = fmt.Errorf("package %s: %s", pkg.PkgPath, pkg.Errors[0])
+		matched := slices.Contains(pkgs, pkg)
+		if first != nil || len(pkg.Errors) == 0 || !matched && (pkg.Module == nil || !pkg.Module.Main) {
+			return
+		}
+		first = fmt.Errorf("package %s: %s", pkg.PkgPath, pkg.Errors[0])
+		if !matched && pkg.Errors[0].Kind == packages.TypeError {
+			first = fmt.Errorf("%w (to read files behind a build tag, set GOFLAGS=-tags=name)", first)
 		}
 	})
 	return first

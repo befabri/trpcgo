@@ -1114,7 +1114,7 @@ import (
 	if err := os.WriteFile(broken, []byte("package other\n\nfunc Register(in Missing) {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := analysis.Analyze([]string{"."}, dir, analysis.Options{}); err == nil || !strings.Contains(err.Error(), broken+":3:18: undefined: Missing") {
+	if _, err := analysis.Analyze([]string{"."}, dir, analysis.Options{}); err == nil || !strings.Contains(err.Error(), broken+":3:18: undefined: Missing (to read files behind a build tag, set GOFLAGS=-tags=name)") {
 		t.Errorf("error = %v, want the one of %s", err, broken)
 	}
 }
