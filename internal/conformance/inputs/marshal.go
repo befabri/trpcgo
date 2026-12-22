@@ -31,9 +31,9 @@ func init() {
 		judge.OneWay[UUIDPointerInput](), judge.OneWay[AppendedInput](), judge.OneWay[EmbedsTwoTextsInput](),
 		judge.Of[SameUUIDInput](`{"a":"f47ac10b-58cc-4372-a567-0e02b2c3d479","b":"00000000-0000-0000-0000-000000000000"}`),
 		judge.Of[LaterSeverityInput](`{"from":"s3","to":"s0"}`, `{"from":"s0","to":"s3"}`),
-		judge.Of[TaggedListsInput](), judge.Of[TaggedRingInput](), 
+		judge.Of[TaggedListsInput](), judge.Of[TaggedRingInput](), judge.OneWay[TaggedPairInput](`{"pair":[]}`),
 		judge.OneWay[SettingsKeysInput](), judge.OneWay[QueryInput](`"a=1"`), judge.OneWay[ReadOnlyBoxesInput](), judge.OneWay[PairsOfPointersInput](),
-		judge.OneWay[TwoReadBasesInput](`{"both":{"a":"","b":"abc","x":1}}`, `{"both":{"a":"abc","b":"abc","x":1}}`), judge.Of[UniqueFieldInput](), 
+		judge.OneWay[TwoReadBasesInput](`{"both":{"a":"","b":"abc","x":1}}`, `{"both":{"a":"abc","b":"abc","x":1}}`), judge.Of[UniqueFieldInput](), judge.Of[ShortPairInput](`[]`, `[{"id":"s1","name":"a"}]`), judge.Of[ShortFieldInput](`{"pair":[]}`, `{"pair":[{"id":"s1","name":"a"}],"free":[]}`),
 		judge.OneWay[Token](`"a"`), judge.OneWay[Logged](`{"name":"a"}`),
 		judge.Of[UniquePillsInput](), judge.Of[UniqueShadesInput](), judge.Of[UniqueBoxesInput](),
 	)
@@ -327,6 +327,15 @@ type TaggedRingInput struct {
 	Next *TaggedRingInput `json:"next,omitempty"`
 }
 
+// TaggedPairInput is filled up with elements whose lists are nil, which a tag
+// does not say.
+type TaggedPairInput struct {
+	Pair  [2]*TaggedPairInput `json:"pair"`
+	Tags  []Pill              `json:"tags,omitempty" tstype:"string[]"`
+	Nodes []*TaggedPairInput  `json:"nodes,omitempty" tstype:"TaggedPairInput[]" validate:"dive,required"`
+	One   Pill                `json:"one,omitempty" tstype:"string"`
+}
+
 // Place is read as a key, and Go cannot write it as one.
 type Place struct{ X, Y int }
 
@@ -396,3 +405,17 @@ type Logged struct {
 }
 
 func (Logged) MarshalJSON() ([]byte, error) { return []byte("1"), nil }
+
+type Named struct {
+	ID   Severity `json:"id"`
+	Name string   `json:"name" validate:"required"`
+}
+
+// ShortPairInput: how the Severity of an added element is written is unknown,
+// and its name breaks a rule.
+type ShortPairInput [2]Named
+
+type ShortFieldInput struct {
+	Pair [2]Named `json:"pair" validate:"dive"`
+	Free [2]Named `json:"free"`
+}

@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -72,6 +73,9 @@ func zodZeroObjectForValue(def typemap.TypeDef, value string) string {
 	for _, field := range def.Fields {
 		if field.ZodOmit {
 			continue
+		}
+		if !field.Go().IsPointer && typemap.ByMethod(field.Go().GoKind) && typemap.ZodFieldOptional(field) {
+			continue // Only its method knows how the zero is written.
 		}
 		member := "[" + typemap.ZodStringLiteral(field.Name) + "]: " + zodZeroValue(field)
 		if len(field.WhenAnyPresent) == 0 {
@@ -286,6 +290,9 @@ func shapeFields(fields []typemap.Field, context, wireOnly bool, variants zodVar
 		scope, _ := typemap.FieldValidationScope(f)
 		if zodTaggedUnknown(f) || zodTaggedCollection(f) {
 			out[i].Tree = variants.passthrough.fieldType(f, context)
+			if _, nullable := zodArrayDeclaredShape(f, scope, context, wireOnly, variants); nullable {
+				out[i].Tree = orNull(out[i].Tree)
+			}
 		} else {
 			out[i].Tree = zodArrayScopedShape(f, scope, context, wireOnly, variants)
 		}
@@ -379,46 +386,58 @@ func zodZeroOmission(field typemap.Field) string {
 	if info.ArrayLen == nil && !info.HasRules {
 		return ""
 	}
-	for _, rule := range field.Validate {
+	for i, rule := range field.Validate {
 		if rule.Tag == "omitempty" && !info.IsPointer || rule.Tag == "omitzero" {
 			return rule.Tag
+		}
+		if info.ArrayLen == nil && rule.Tag == "required" && i > 0 {
+			return "" // It rejects the zero struct before a later omission.
 		}
 	}
 	return ""
 }
 
-// applyZodArrayRules applies field's rules to base. On a fixed array, required
-// and omitempty test reflect.Value.IsZero: the array is zero only when every
-// element is, and a non-nil empty collection or pointer inside it is nonzero.
+// applyZodArrayRules applies the rules of field, a fixed array or a struct, to
+// base. On a fixed array, required and omitempty test reflect.Value.IsZero: the
+// array is zero only when every element is, and a non-nil empty collection or
+// pointer inside it is nonzero.
 func applyZodArrayRules(base string, field typemap.Field, style typemap.ZodStyle, checks *zodSchemaChecks, zeroSchema string) string {
-	if field.Go().ArrayLen == nil && zodZeroOmission(field) == "" {
+	omitted := zodZeroOmission(field)
+	if field.Go().ArrayLen == nil && omitted == "" {
 		if zodRequiresStruct(field) {
 			return base + ".check(z.refine((value) => !(" + zodArrayIsZero(field, "value") + ")))"
 		}
 		return typemap.ApplyZodRules(base, field, style)
 	}
+	wire := cmp.Or(zeroSchema, base)
 	zero := zodArrayIsZero(field, "value")
-	predicate := zodArrayRuleProgram(field, field.Validate, "value", zero)
-	if omitted := zodZeroOmission(field); omitted != "" {
-		// The omission branch skips the later rules, dive included, but still
-		// checks the Go wire type, bounds and known keys.
-		wire := base
-		if zeroSchema != "" {
-			wire = zeroSchema
+	if field.Go().ArrayLen != nil {
+		if predicate := zodArrayRuleProgram(field, field.Validate, "value", zero); predicate != "true" {
+			options := ""
+			if len(field.Validate) == 1 && field.Validate[0].Custom != nil && field.Validate[0].Custom.Message != "" {
+				options = ", { message: " + typemap.ZodStringLiteral(field.Validate[0].Custom.Message) + " }"
+			}
+			base += ".check(z.refine((value) => " + predicate + options + "))"
 		}
-		base = "$goOmitZero(" + base + ", " + wire + ", (value: unknown) => " + zodWireCheck(field, "value", "[]", style, checks) + " === undefined && " + zodOmissionZero(field, omitted, "value") + ")"
 	}
-	if field.Go().ArrayLen == nil {
-		return base // No other rule applies to a struct as a whole.
+	if omitted == "" {
+		return base
 	}
-	if predicate != "true" {
-		options := ""
-		if len(field.Validate) == 1 && field.Validate[0].Custom != nil && field.Validate[0].Custom.Message != "" {
-			options = ", { message: " + typemap.ZodStringLiteral(field.Validate[0].Custom.Message) + " }"
+	// A zero value skips the rules after the tag, dive included, and still has
+	// to be of the Go wire type, with its bounds and known keys. The rules
+	// before the tag apply to it.
+	tests := []string{zodWireCheck(field, "value", "[]", style, checks) + " === undefined", zodOmissionZero(field, omitted, "value")}
+	if field.Go().ArrayLen != nil {
+		before := slices.IndexFunc(field.Validate, func(rule typemap.ValidateRule) bool { return rule.Tag == omitted })
+		if predicate := zodArrayRuleProgram(field, field.Validate[:before], "value", zero); predicate != "true" {
+			tests = append(tests, predicate)
 		}
-		base += ".check(z.refine((value) => " + predicate + options + "))"
 	}
-	return base
+	helper := "$goOmitZero("
+	if field.Go().ArrayLen != nil {
+		helper = "$goOmitZeroArray("
+	}
+	return helper + base + ", " + wire + ", (value: any) => " + strings.Join(tests, " && ") + ")"
 }
 
 func zodArrayRuleProgram(field typemap.Field, rules []typemap.ValidateRule, value, zero string) string {
@@ -458,25 +477,30 @@ func zodArrayRuleProgram(field typemap.Field, rules []typemap.ValidateRule, valu
 }
 
 func writeZodArrayRuleHelpers(m *zodModule, order []string, defs map[string]typemap.TypeDef, style typemap.ZodStyle) {
-	schemaType := "z.ZodType"
+	schemaType, optionalType := "z.ZodType", "z.ZodOptional"
 	if style == typemap.ZodMini {
-		schemaType = "z.ZodMiniType"
+		schemaType, optionalType = "z.ZodMiniType", "z.ZodMiniOptional"
 	}
 	m.addSource(`// Go validates a struct that is not there as its zero value, so one whose zero
-// breaks a rule has to be there.
+// breaks a rule has to be there. A client may leave it out all the same, and the
+// type says so.
 function $goOptionalIf<S extends ` + schemaType + `>(schema: S, valid: boolean) {
-  return valid ? z.optional(schema) : schema;
+  return (valid ? z.optional(schema) : schema) as ` + optionalType + `<S>;
 }
 
-// The wire schema has no rules, and accepts what Go decodes. The rules of schema
-// apply unless the value is zero, and their issues keep their paths.
-function $goOmitZero<W extends ` + schemaType + `>(schema: z.core.$ZodType, wire: W, zero: (value: unknown) => boolean) {
-  return wire.check((payload) => {
-    if (zero(payload.value)) return;
-    const result = z.safeParse(schema, payload.value);
-    if (result.success) payload.value = result.data as z.core.output<W>;
-    else for (const issue of result.error.issues) payload.issues.push({ ...issue, input: payload.value } as z.core.$ZodRawIssue);
-  });
+// The rules of schema do not apply to a zero value, which only has to be what Go
+// decodes: the schema wire checks that. A copy of schema that is made without a
+// change, as describe makes one, does the same.
+function $goOmitZero<S extends z.core.$ZodType>(schema: S, wire: z.core.$ZodType, zero: (value: unknown) => boolean): S {
+  const omitting = z.clone(schema), { run, constr, def } = omitting._zod;
+  omitting._zod.run = (payload, context) => zero(payload.value) ? wire._zod.run(payload, context) as ReturnType<typeof run> : run(payload, context);
+  omitting._zod.constr = function (next: typeof def) { return next === def ? $goOmitZero(schema, wire, zero) : new constr(next); } as unknown as typeof constr;
+  return omitting;
+}
+
+// The elements of a zero array can be null where the rules exclude that.
+function $goOmitZeroArray<S extends z.core.$ZodType, W extends z.core.$ZodType>(schema: S, wire: W, zero: (value: unknown) => boolean) {
+  return $goOmitZero(schema, wire, zero) as unknown as ` + schemaType + `<z.core.output<S> | z.core.output<W>, z.core.input<S> | z.core.input<W>>;
 }
 `)
 	for _, name := range order {

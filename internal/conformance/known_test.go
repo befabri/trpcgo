@@ -15,6 +15,7 @@ var known = map[string]int{
 	"PairOfRulesInput":   32, "PairsInput": 32,
 	"OmittedUUIDInput":    45,
 	"OmittedEmbedInput":   46,
+	"PaddedNumbersInput":  49,
 	"BytesBehindTagInput": 34,
 	"SharedAliasInput":    35,
 	"PointerBaseInput":    37,

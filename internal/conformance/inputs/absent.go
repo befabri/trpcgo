@@ -23,6 +23,8 @@ func init() {
 		judge.Of[OmittedNumbersInput](none, empty, `{"f":{"n":0}}`, `{"f":{"r":null}}`, `{"f":{"a":"x"}}`),
 		judge.Of[ConstantRulesInput](none, empty), judge.Of[AbsentInPointerInput](none, empty, `{"f":{"g":{}}}`),
 		judge.Of[FormInput](none, `{"address":{}}`, `{"address":{"street":"","email":""}}`, `{"address":{"street":"a"}}`),
+		judge.Of[HiddenZerosInput](none, empty, other), judge.Of[AbsentArraysInput](none, empty), judge.Of[PaddedNumbersInput](none, `{"numbers":[]}`),
+		judge.Of[ElementsInput](none, `{"p":[{"s":"a"}]}`, `{"p":[{"s":"a","id":"f47ac10b-58cc-4372-a567-0e02b2c3d479"}]}`),
 		judge.Of[OmittedUUIDInput](none, `{"f":{"id":"00000000-0000-0000-0000-000000000000","ok":false}}`),
 		judge.Of[RingInput](`{"e":[{}]}`, `{"e":[{"e":[]}]}`, `{"e":[]}`, `{"e":[{"e":[{}]}]}`),
 	)
@@ -200,4 +202,52 @@ type Flagged struct {
 // the method of the UUID knows how its zero is written.
 type OmittedUUIDInput struct {
 	F Flagged `json:"f,omitzero" validate:"omitempty"`
+}
+
+// Parts holds values whose zero JSON does not show.
+type Parts struct {
+	N  json.Number     `json:"n,omitempty"`
+	R  json.RawMessage `json:"r,omitempty"`
+	ID uuid.UUID       `json:"id,omitzero"`
+}
+
+type HiddenZeros struct {
+	A Parts `json:"a,omitzero"`
+	B Parts `json:"b,omitzero" validate:"omitempty,nefield=A"`
+}
+
+type HiddenZerosInput struct {
+	F HiddenZeros `json:"f,omitzero"`
+	N int         `json:"n,omitempty"`
+}
+
+type Counted struct {
+	N json.Number `json:"n,omitempty" validate:"omitempty,min=3"`
+}
+
+// PaddedNumbersInput: no number is written as the zero json.Number that Go adds
+// to a short array.
+type PaddedNumbersInput struct {
+	Numbers [1]json.Number `json:"numbers,omitzero" validate:"dive,omitempty,len=3"`
+	Counted [1]Counted     `json:"counted,omitzero" validate:"dive"`
+}
+
+type Arrays struct {
+	Sized  [2]int   `json:"sized,omitzero" validate:"len=2,dive,min=0"`
+	Needed [1]Needs `json:"needed,omitzero" validate:"omitempty,dive"`
+	Free   [1]Needs `json:"free,omitzero"`
+}
+
+type AbsentArraysInput struct {
+	F Arrays `json:"f,omitzero"`
+}
+
+type Element struct {
+	S  string    `json:"s"`
+	ID uuid.UUID `json:"id,omitzero"`
+}
+
+// ElementsInput: an element that has no ID stays without one.
+type ElementsInput struct {
+	P [2]Element `json:"p,omitzero"`
 }

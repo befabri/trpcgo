@@ -215,11 +215,23 @@ type ComposedRange struct {
 	End   int `json:"end"`
 }
 
+type ComposedLimits struct {
+	Low  int8           `json:"low" validate:"min=0"`
+	High int8           `json:"high" validate:"gtefield=Low"`
+	Pair ComposedRanges `json:"pair" validate:"omitempty"`
+}
+
+type ComposedRanges struct {
+	Start int8 `json:"start" validate:"min=1"`
+}
+
 type ComposedInput struct {
 	Name    string          `json:"name" validate:"min=1"`
 	Home    ComposedAddress `json:"home,omitzero"`
 	Billing ComposedAddress `json:"billing" validate:"omitempty"`
 	Other   ComposedEmbed   `json:"other,omitzero"`
+	Limits  ComposedLimits  `json:"limits,omitzero"`
+	Sizes   [2]int8         `json:"sizes,omitzero" validate:"omitempty,dive,min=1"`
 	Extra   any             `json:"extra,omitempty" tstype:"string"`
 	List    []any           `json:"list,omitempty" tstype:"string[]"`
 }
@@ -233,7 +245,8 @@ func TestZodAbsentStructsKeepPlainObjectSchemas(t *testing.T) {
 		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
 		trpcgo.MustQuery(r, "composed", func(context.Context, ComposedInput) (string, error) { return "", nil })
 		derive := `import { z } from 'zod';
-const picked = schema.pick({ name: true, home: true }), omitted = schema.omit({ home: true }), extended = schema.extend({ name: z.number() });`
+const picked = schema.pick({ name: true, home: true }), omitted = schema.omit({ home: true }), extended = schema.extend({ name: z.number() });
+if (!schema.shape.billing.describe('described').safeParse({ street: '', email: '' }).success) throw new Error('describe lost the omission');`
 		if mini {
 			derive = `import * as z from 'zod/mini';
 const picked = z.pick(schema, { name: true, home: true }), omitted = z.omit(schema, { home: true }), extended = z.extend(schema, { name: z.number() });`
@@ -253,15 +266,36 @@ assert(schema.safeParse({ ...valid, billing: address }).success, 'valid struct b
 assert(!schema.safeParse({ name: 'n', billing: zero }).success && !picked.safeParse({ name: 'n' }).success, 'a missing struct whose zero breaks its rules was accepted');
 assert(picked.safeParse({ name: 'n', home: address }).success && omitted.safeParse({ name: 'n', billing: zero }).success, 'pick or omit changed the schema');
 assert(extended.safeParse({ ...valid, name: 1 }).success, 'extend did not replace a field');
-for (const [billing, path] of [[{ street: 'a' }, 'email'], [{ street: 'a', email: 'x' }, 'email'], [{ street: 1, email: 'a@example.com' }, 'street'], [{ street: '', email: 'a@example.com' }, 'street']] as const) {
-  const result = schema.safeParse({ ...valid, billing });
-  assert(!result.success, 'accepted ' + JSON.stringify(billing));
-  assert(result.error.issues.length === 1 && result.error.issues[0]!.path.join('.') === 'billing.' + path, 'issue at another path: ' + JSON.stringify(result.error.issues));
+// Issues are those of the schema with rules, each once, whatever else fails.
+function paths(value: unknown): string {
+  const result = schema.safeParse(value);
+  return result.success ? 'accepted' : result.error.issues.map((issue) => issue.path.join('.')).join(' ');
 }
+for (const [billing, want] of [
+  [{ street: 'a' }, 'billing.email'], [{ street: 'a', email: 'x' }, 'billing.email'], [{ street: 1, email: 'a@example.com' }, 'billing.street'],
+  [{ street: '', email: 'a@example.com' }, 'billing.street'], [{ street: '' }, 'billing.email'], [{ email: 'x' }, 'billing.street billing.email'],
+] as const) assert(paths({ ...valid, billing }) === want, JSON.stringify(billing) + ' has issues at ' + paths({ ...valid, billing }));
+for (const [limits, want] of [
+  [{ low: 0, high: 1, pair: { start: 300 } }, 'limits.pair.start'], [{ low: 2, high: 1, pair: { start: -1 } }, 'limits.pair.start limits.high'],
+  [{ low: 2, high: 3, pair: { start: 0 } }, 'accepted'],
+] as const) assert(paths({ ...valid, limits }) === want, JSON.stringify(limits) + ' has issues at ' + paths({ ...valid, limits }));
+assert(paths({ ...valid, sizes: [0, 0] }) === 'accepted' && paths({ ...valid, sizes: [] }) === 'accepted' && paths({ ...valid, sizes: [0, 1] }) === 'sizes.0', 'omitempty on a fixed array changed');
+const messages = schema.safeParse({ ...valid, billing: { street: '', email: 'a@example.com' } }, { error: () => 'mine' });
+assert(!messages.success && messages.error.issues[0]!.message === 'mine', 'an error map was not asked');
+const asynchronous = await schema.safeParseAsync(valid);
+assert(asynchronous.success, 'parseAsync rejects a zero struct');
+
+// The fields behind an omission tag are those of the schema with rules.
+const billing = schema.shape.billing;
+assert(!billing.shape.street.safeParse('').success && billing.safeParse(zero).success, 'shape lost a rule or the omission');
+const optional: { name: string; home?: { street: string; email: string }; billing: { street: string; email: string }; limits?: unknown; other?: unknown } = schema.parse(valid);
+const inferred: z.infer<typeof schema> = { name: 'n', home: address, billing: zero };
+void optional; void inferred;
 for (const io of ['input', 'output'] as const) {
   type Json = { required?: string[]; $defs?: { ComposedInput?: Json } };
   const json = z.toJSONSchema(schema, { io }) as Json, root = json.$defs?.ComposedInput ?? json;
   assert(root.required?.join() === 'name,home,billing', 'JSON Schema requires ' + root.required?.join());
+  assert(!JSON.stringify(json).includes('$goUnvalidated'), 'JSON Schema describes the schema without rules');
 }
 `)
 	})

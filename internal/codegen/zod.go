@@ -424,7 +424,8 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 					fieldType = "Exclude<" + fieldType + ", undefined>"
 				}
 				zodType = fmt.Sprintf("z.lazy((): %s<%s, %s> => %s)", annotation, fieldType, fieldType, e.fieldToZod(inner))
-				zodType = e.optional(zodType, f)
+				scope, _ := typemap.FieldValidationScope(f)
+				zodType = e.optional(zodType, f, scope)
 				break
 			}
 		}
@@ -760,7 +761,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			// object emits this missing-value check.
 			return typemap.ZodOptional(nullable(schema, field), style)
 		}
-		return e.optional(nullable(schema, field), field)
+		return e.optional(nullable(schema, field), field, scope)
 	}
 	// A dive composes a named container from its underlying elements.
 	t := schemaContainer(f, scope)
@@ -884,6 +885,13 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 	if a, ok := t.(typemap.Array); ok && info.ArrayLen != nil {
 		child := typemap.Field{Tree: a.Elem}
 		base = zodWrapFixedArray(base, f, child)
+		if info.UnknownZero && scope.Element != nil {
+			// The array stays short, and Go validates the elements it adds.
+			if zero := e.zeroScopeValid(child, *scope.Element); !zero.constant() || zero.valid != "true" {
+				predicate := "value.length >= " + strconv.FormatInt(*info.ArrayLen, 10) + " || (" + zero.expression() + ")"
+				base += ".check(z.refine((value) => " + predicate + ", { message: " + typemap.ZodStringLiteral("The elements Go adds to a short array must satisfy validation") + " }))"
+			}
+		}
 	}
 	return wrap(e.typed(base, f))
 }
