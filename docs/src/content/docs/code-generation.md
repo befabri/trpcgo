@@ -74,7 +74,7 @@ The watcher writes what the CLI writes. By default, it analyzes `.`. If registra
 trpcgo.WithWatchPackages("./cmd/api", "./internal/...")
 ```
 
-The watcher follows the packages that the patterns match, the packages those import from your modules, and new directories below a `/...` pattern.
+The watcher follows the packages that the patterns match, the packages those import from your modules, and new directories below a `/...` pattern. If the patterns have matched no registration since the start, it logs that once and keeps the previous files, because a pattern may be wrong. After the last registration is removed, it writes an empty router.
 
 Use the CLI for generated files committed or built in CI. Use dev watch for a fast local feedback loop.
 

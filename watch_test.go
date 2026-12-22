@@ -193,7 +193,7 @@ func TestWatcherFollowsItsPatterns(t *testing.T) {
 			startDevWatcher(t, logs, dir, WithTypeOutput(output), WithWatchPackages(tc.pattern))
 			waitUntil(t, logs, "first pass", func() bool {
 				if tc.later {
-					return strings.Contains(logs.String(), "matches no package")
+					return strings.Contains(logs.String(), "keeping previous")
 				}
 				return strings.Contains(generatedFile(t, output), "initial: $Query")
 			})
@@ -429,6 +429,46 @@ func TestWatcherWritesAllFilesOrNone(t *testing.T) {
 	}
 	if left, err := filepath.Glob(filepath.Join(out, "*", ".*")); err != nil || len(left) > 0 {
 		t.Errorf("temporary files are left: %v, %v", left, err)
+	}
+}
+
+// A pattern that never matched is likely wrong. One that did, and no longer
+// does, is an edit.
+func TestWatcherEmptiesItsFilesAfterTheLastProcedure(t *testing.T) {
+	logs := captureLog(t)
+	source := registration("watched", "get")
+	dir, out := writeWatchAnalysisModule(t, source), t.TempDir()
+	w := &devWatcher{watchOpts: watchOpts{
+		dir: dir, patterns: []string{"."},
+		output: filepath.Join(out, "router.ts"), zodOutput: filepath.Join(out, "zod.ts"), enumsOutput: filepath.Join(out, "enums.ts"),
+	}}
+	w.regenerate()
+	if !strings.Contains(generatedFile(t, w.output), "get: $Query") || !strings.Contains(generatedFile(t, w.enumsOutput), "RoleEnum") {
+		t.Fatalf("the first pass generated nothing, logs:\n%s", logs)
+	}
+	writeFile(t, filepath.Join(dir, "router.go"), strings.Replace(source, "\ttrpcgo.Must", "\t//trpcgo:skip\n\ttrpcgo.Must", 1))
+	w.regenerate()
+	if types := generatedFile(t, w.output); !strings.Contains(types, "export type AppRouter") || strings.Contains(types, "$Query<") {
+		t.Errorf("types without a procedure:\n%s", types)
+	}
+	if _, err := os.Stat(w.zodOutput); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("schemas without a procedure: %v", err)
+	}
+	if enums := generatedFile(t, w.enumsOutput); enums == "" || strings.Contains(enums, "RoleEnum") {
+		t.Errorf("enums without a procedure:\n%s", enums)
+	}
+
+	writeFile(t, w.output, "of a good client")
+	logs.Reset()
+	w = &devWatcher{watchOpts: w.watchOpts}
+	for range 2 {
+		w.regenerate()
+	}
+	if got := generatedFile(t, w.output); got != "of a good client" {
+		t.Errorf("a pattern that matches nothing wrote:\n%s", got)
+	}
+	if got := strings.Count(logs.String(), "no procedure registrations found in ., keeping previous generated files"); got != 1 {
+		t.Errorf("said %d times that nothing is registered, want once:\n%s", got, logs)
 	}
 }
 

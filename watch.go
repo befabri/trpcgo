@@ -39,7 +39,9 @@ type devWatcher struct {
 	mu     sync.Mutex // held by a pass once it has read the source
 	closed bool
 
-	warned []string // the warnings of the last pass
+	warned    []string // the warnings of the last pass
+	generated bool     // whether a pass has found something to generate
+	idle      bool     // whether it was logged that none has
 }
 
 // startWatcher starts the dev watcher, unless the router is closed already.
@@ -154,7 +156,15 @@ func (w *devWatcher) regenerate() {
 	}
 	w.warned = result.Warnings
 	genResult := codegen.Prepare(result, result.TypeMetas, program)
-	if len(genResult.Procs) == 0 && len(genResult.Defs) == 0 {
+	if len(genResult.Procs) > 0 || len(genResult.Defs) > 0 {
+		w.generated = true
+	} else if !w.generated {
+		// The patterns may be wrong, which must not empty a good client. Once
+		// they have matched something, its removal is an edit like any other.
+		if !w.idle {
+			w.idle = true
+			log.Printf("trpcgo: no procedure registrations found in %s, keeping previous generated files (WithWatchPackages names the packages that register them)", strings.Join(w.patterns, ", "))
+		}
 		return
 	}
 
@@ -222,9 +232,9 @@ type generatedFiles struct{ types, zod, enums bytes.Buffer }
 func renderFiles(gen *codegen.GenerateResult, program *typemap.ValidationProgram, opts watchOpts) (*generatedFiles, error) {
 	files := new(generatedFiles)
 	var err error
-	if len(gen.Procs) == 0 {
-		// Exported types alone, as the CLI writes them: a package without
-		// procedures may be used where @trpc/server is not installed.
+	if opts.exportTypes && len(gen.Procs) == 0 {
+		// A package without procedures may be used where @trpc/server is not
+		// installed.
 		err = codegen.WriteTypes(&files.types, gen.Defs)
 	} else {
 		err = codegen.WriteAppRouter(&files.types, gen.Procs, gen.Defs)
