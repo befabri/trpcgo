@@ -30,13 +30,22 @@ func ValidatorAcceptsKind(tag, goKind string) bool {
 // it: the reflect kind behind any pointers, or "time.Time" for a struct
 // convertible to it.
 func ValidatorKind(t reflect.Type) string {
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
+	t = pointee(t)
 	if t.Kind() == reflect.Struct && t.ConvertibleTo(reflect.TypeFor[time.Time]()) {
 		return "time.Time"
 	}
 	return t.Kind().String()
+}
+
+// pointee returns the type behind the pointers of t, or a pointer type that
+// leads back to itself.
+func pointee(t reflect.Type) reflect.Type {
+	seen := make(map[reflect.Type]bool)
+	for t.Kind() == reflect.Pointer && !seen[t] {
+		seen[t] = true
+		t = t.Elem()
+	}
+	return t
 }
 
 // StructuralTag reports whether tag is a directive that never rejects a value
@@ -55,9 +64,7 @@ func ValidateTags(t reflect.Type) map[string]bool {
 }
 
 func collectValidateTags(t reflect.Type, tags map[string]bool, visited map[reflect.Type]bool) {
-	for t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
+	t = pointee(t)
 	if visited[t] {
 		return
 	}

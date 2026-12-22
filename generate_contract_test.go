@@ -904,3 +904,17 @@ for (const invalid of [{ ...valid, validMap: { bad: 1 } }, { ...valid, validMap:
 `)
 	})
 }
+
+type ownPointer *ownPointer
+
+// A pointer type that leads back to itself has no kind behind it.
+func TestValidatorKindOfOwnPointer(t *testing.T) {
+	t.Parallel()
+	typ := reflect.TypeFor[ownPointer]()
+	if kind := validationcontract.ValidatorKind(typ); kind != "ptr" {
+		t.Errorf("ValidatorKind = %q, want ptr", kind)
+	}
+	if tags := validationcontract.ValidateTags(typ); len(tags) != 0 {
+		t.Errorf("ValidateTags = %v, want none", tags)
+	}
+}
