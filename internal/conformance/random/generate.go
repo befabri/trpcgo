@@ -263,7 +263,8 @@ func (g *generator) embedded(depth int, s Struct) (Field, bool) {
 		f.Type = Pointer{f.Type}
 	}
 	if g.chance(20) {
-		f.JSON = "nested" + fmt.Sprint(len(s.Fields))
+		g.names++
+		f.JSON = "nested" + fmt.Sprint(g.names)
 		if g.chance(50) {
 			f.Options = []string{"omitempty"}
 		}
