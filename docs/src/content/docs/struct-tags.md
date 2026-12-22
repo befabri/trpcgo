@@ -70,7 +70,7 @@ Type overrides only change TypeScript; JSON encoding and Zod validation still fo
 
 ## Field Documentation
 
-Static generation converts Go doc comments to JSDoc.
+Go doc comments become JSDoc.
 
 ```go
 // User represents a registered user in the system.
@@ -80,7 +80,7 @@ type User struct {
 }
 ```
 
-Use `ts_doc` when you need documentation from a tag, including in runtime reflection generation:
+Use `ts_doc` when you need documentation from a tag:
 
 ```go
 type CreateUserInput struct {
@@ -88,7 +88,7 @@ type CreateUserInput struct {
 }
 ```
 
-Standard Zod output adds field documentation with `.describe(...)`. In static generation, a Go field doc comment takes precedence over `ts_doc`; reflection generation uses the tag.
+Standard Zod output adds field documentation with `.describe(...)`. A Go field doc comment takes precedence over `ts_doc`.
 
 ## Embedded Structs
 

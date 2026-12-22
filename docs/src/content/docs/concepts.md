@@ -78,14 +78,11 @@ Inside guards, middleware, or handlers, use `GetProcedureMeta(ctx)` to read the 
 
 Use `WithContextCreator` to build the request context from `*http.Request`, for example to attach authentication claims or request IDs.
 
-## Generation Paths
+## Generation
 
-There are two ways to generate TypeScript:
+TypeScript is generated from Go source, not from the running router. `go tool trpcgo generate` loads the packages with `go/packages`, finds the registrations, and reads types, comments, constants, and struct tags. Use it for production builds.
 
-- Static analysis: `go tool trpcgo generate` reads Go source with `go/packages`. Use it for production builds to include comments, aliases, constant unions, validation tags, and typed output parsers.
-- Runtime reflection: `router.GenerateTS(...)` and `router.GenerateZod(...)` read registered procedure reflection types. They are useful at startup but cannot see source-only metadata like Go doc comments.
-
-In development, `WithDev(true)` plus `WithTypeOutput(...)` starts a source-analysis watcher when the HTTP handler is constructed. It generates once from source, then updates generated files on Go file changes if the source still type-checks.
+In development, `WithDev(true)` plus `WithTypeOutput(...)` starts a watcher when the HTTP handler is constructed. It generates once, then updates the generated files on Go file changes if the source still type-checks.
 
 ## Source Of Truth
 

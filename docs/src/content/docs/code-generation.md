@@ -7,7 +7,7 @@ Generate TypeScript types from your Go procedures so tRPC clients know which cal
 
 ## Recommended Production Flow
 
-Use static analysis before building the frontend:
+Generate the files before building the frontend:
 
 ```go
 //go:generate go tool trpcgo generate -o ../web/gen/trpc.ts --zod ../web/gen/zod.ts ./...
@@ -17,7 +17,7 @@ Use static analysis before building the frontend:
 go generate ./...
 ```
 
-Static analysis reads Go source without starting your server. It includes comments, aliases, and const values that runtime reflection cannot recover.
+The command reads Go source without starting your server. Doc comments, aliases, and const values reach the generated files.
 
 ## CLI
 
@@ -52,21 +52,9 @@ go tool trpcgo generate -o web/gen/trpc.ts --zod web/gen/zod.ts -w ./...
 Create parent directories before running the CLI. Output and `--zod-config` paths are relative to where you run the command, even when you set `-dir`.
 :::
 
-## Runtime And Dev Generation
+## Dev Watcher
 
-After registering your procedures, you can generate files directly from the router using runtime reflection:
-
-```go
-if err := router.GenerateTS("web/gen/trpc.ts"); err != nil {
-    return err
-}
-
-if err := router.GenerateZod("web/gen/zod.ts"); err != nil {
-    return err
-}
-```
-
-In normal development, prefer the integrated watcher:
+In development, let the router keep the files up to date:
 
 ```go
 router := trpcgo.NewRouter(
@@ -80,31 +68,17 @@ defer router.Close()
 
 With `WithDev(true)` and `WithTypeOutput` set, constructing `trpc.NewHandler` starts the watcher. It generates once from source, then regenerates on `.go` file create/write events. If source analysis fails, for example because the Go code is temporarily broken, the reason is logged and the previous generated files are preserved. `router.Close()` stops the watcher.
 
-The watcher uses the same static analysis as the CLI, including const unions and runtime enum objects. `GenerateTS` and `GenerateZod` use reflection, which cannot read Go const declarations. To generate enum objects, use `WithEnumsOutput` with the watcher or `--enums` with the CLI.
-
-By default, the dev watcher analyzes `.`. If registrations live in other packages, include them with `WithWatchPackages`. This also limits which directories are watched:
+The watcher writes what the CLI writes. By default, it analyzes `.`. If registrations live in other packages, include them with `WithWatchPackages`. This also limits which directories are watched:
 
 ```go
 trpcgo.WithWatchPackages("./cmd/api", "./internal/...")
 ```
 
-## Static Analysis Vs Reflection
+Use the CLI for generated files committed or built in CI. Use dev watch for a fast local feedback loop.
 
-| Feature | CLI / dev watcher | Runtime reflection |
-| --- | --- | --- |
-| Registered procedure input/output types | Yes | Yes |
-| `json`, `tstype`, `validate`, `ts_doc`, `zod_omit` tags | Yes | Yes |
-| Go doc comments as JSDoc | Yes | No |
-| const groups as string/number unions | Yes | No |
-| runtime enum value objects (`enums.ts`) | Yes | No |
-| aliases and defined basic types | Yes | Limited |
-| generic struct declarations | Generic TypeScript interfaces | Concrete interfaces per instantiation |
-| types no procedure uses | With `--export-types` or `WithExportTypes(true)` | No |
-| source-level typed output parser discovery | Yes | Registered typed parsers only |
+## Constants
 
 Const groups generate unions for reachable named types declared in the analyzed packages or other packages in the same Go module. The union stays open, because the server accepts any value of the underlying Go type: `type Role string` with `admin` and `editor` constants generates `"admin" | "editor" | (string & {})`, which still offers the constants in completions. Restrict a field to the constants with `validate:"oneof=admin editor"`, which narrows both the Zod schema and the parsed type. Standard-library and third-party constants are ignored, so types like `time.Duration` still generate as their normal primitive TypeScript shape.
-
-Use the CLI for generated files committed or built in CI. Use dev watch for a fast local feedback loop.
 
 ## Generated TypeScript Shape
 
@@ -133,7 +107,7 @@ The method counts wherever `encoding/json` calls it, so one type can have two fo
 
 Go 1.27 accepts letters in names from newer Unicode versions than TypeScript knows. Such a letter is written as `_u` and its code point, as in `T_u1C89`.
 
-The CLI preserves generic declarations. A type parameter the TypeScript declaration never uses, such as `T` in `type ID[T any] string`, gets a leading underscore, `ID<_T>`, so the file compiles under `noUnusedParameters`. The instantiations of a generic type over a basic type, such as `ID[User]` and `ID[Job]`, share one Zod schema, `IDSchema`.
+Generic declarations are preserved. A type parameter the TypeScript declaration never uses, such as `T` in `type ID[T any] string`, gets a leading underscore, `ID<_T>`, so the file compiles under `noUnusedParameters`. The instantiations of a generic type over a basic type, such as `ID[User]` and `ID[Job]`, share one Zod schema, `IDSchema`.
 
 The client writes an instance of a generic type by its declaration, such as `Packet<number>`, where TypeScript instantiates that declaration to the type Go sends. Elsewhere the instance gets a declaration of its own. For example, `Packet[T]` with a field `Payload []T` sends a base64 string for `Packet[byte]` and a number array for `Packet[int]`, and both type arguments are `number` in TypeScript. `Packet[int]` is written `Packet<number>`, and `Packet[byte]` gets a separate declaration with a string payload. A pointer argument that makes a field optional and a fixed array whose elements can be `null` get one as well. An instance of a generic alias is written out as the type it stands for. The schema uses the same type for an unchecked `zod_omit` field.
 
@@ -190,7 +164,6 @@ Important limits:
 - Only packages matched by the supplied patterns are generated. Include subpackages with `./...` when needed. A warning names a package that registers procedures and that a matched package imports without being matched itself.
 - A wrapper function that passes its path parameter to a registration is an error, or a warning if its package is not matched. Call the registration function directly.
 - Zod generation targets procedure input types and their dependencies, not output-only types, unless `--export-types` or `WithExportTypes(true)` adds them.
-- Reflection generation cannot emit source comments, const unions, or the runtime enum value objects derived from them. These need source analysis — the CLI or the dev watcher.
 
 ## Zod Output
 
@@ -263,7 +236,7 @@ socket.addEventListener('message', (event) => {
 
 To keep one file, add the flag to the command that generates your router. A type that procedures and messages share is declared once.
 
-The [dev watcher](/router-options/#generation-options) rewrites the same files while you develop. Set `WithExportTypes(true)` and give `WithWatchPackages` the command's package patterns, so the watcher keeps the exported types. `GenerateTS` and `GenerateZod` read the registered procedures and generate their types alone.
+The [dev watcher](/router-options/#generation-options) rewrites the same files while you develop. Set `WithExportTypes(true)` and give `WithWatchPackages` the command's package patterns, so the watcher keeps the exported types.
 
 A generic declaration such as `Batch[T]` gets a TypeScript declaration but no schema; an instantiation such as `type Heartbeats = Batch[Heartbeat]` gets one. The CLI prints how many types it included and warns about the ones it skips, such as func types, which have no TypeScript form.
 

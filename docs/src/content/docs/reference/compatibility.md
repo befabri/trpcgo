@@ -34,11 +34,11 @@ If your generated subscription types describe `TrackedEvent[T]` as `T`, regenera
 
 ## Generated Types
 
-The CLI preserves generic declarations such as `Page<T>`. Reflection generates a separate concrete type for each instantiation.
+Generated files keep generic declarations such as `Page<T>`.
 
 Generated files compile with or without `strict`, `noUnusedLocals`, and `noUnusedParameters`, so projects that enable them, such as Vite templates, need no exceptions for generated code. A Zod module declares only the helpers, checks, and types its schemas use. Zod itself recommends `strict`.
 
-If you use `GenerateTS` or `GenerateZod`, regenerate both files after upgrading and update imports of older generic type names. Use `RouterInputs` and `RouterOutputs` to refer to procedure types without importing the generated interfaces directly.
+`router.GenerateTS` and `router.GenerateZod` were removed in v0.16.0. Run [`go tool trpcgo generate`](/reference/cli/) instead, and use the [dev watcher](/code-generation/#dev-watcher) during development. Both read the source, so an instance such as `Page[User]` is `Page<User>` and no longer a name like `Page_1f0c…`. The command does not see the router's options: pass `--zod-mini`, `--zod-config`, and `--zod-allow-unknown-fields` where you set `WithZodMini`, `WithZodValidation`, and `WithStrictInput(false)`. Use `RouterInputs` and `RouterOutputs` to refer to procedure types without importing the generated interfaces directly.
 
 ## Zod
 

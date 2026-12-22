@@ -112,7 +112,7 @@ mkdir -p web/gen
 go tool trpcgo generate -o web/gen/trpc.ts --zod web/gen/zod.ts --enums web/gen/enums.ts ./...
 ```
 
-The CLI replaces each output file after its contents have been generated successfully. Source analysis errors leave existing files intact. Runtime generation and the dev watcher create missing parent directories automatically.
+The CLI replaces each output file after its contents have been generated successfully. Source analysis errors leave existing files intact. The dev watcher creates missing parent directories automatically.
 
 ## Watch Mode
 
