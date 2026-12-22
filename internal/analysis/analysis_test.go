@@ -931,6 +931,15 @@ func comments(r *trpcgo.Router) {
 
 func join(...error) {}
 
+func inBody(r *trpcgo.Router) {
+	trpcgo.MustQuery(r, "body.alone", func(ctx context.Context, in Input) (Input, error) {
+		//trpcgo:skip // want: //trpcgo:skip is not on a registration
+		wrap("a")
+		wrap("b") //trpcgo:skip // want: //trpcgo:skip is not on a registration
+		return in, nil
+	})
+}
+
 func almost(r *trpcgo.Router) {
 	// next: "// trpcgo:skip" is not the comment //trpcgo:skip
 	// trpcgo:skip
@@ -1021,6 +1030,9 @@ func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) 
 	trpcgo.MustQuery(r, name, func(ctx context.Context, in Input) (Input, error) {
 		return in, nil
 	}) //trpcgo:skip
+	trpcgo.MustQuery(r, name, func(ctx context.Context, in Input) (Input, error) { //trpcgo:skip
+		return in, nil
+	})
 	trpcgo.MustQuery(r, "kept.closure", get)
 
 	//trpcgo:skip

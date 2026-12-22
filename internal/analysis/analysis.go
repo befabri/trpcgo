@@ -471,11 +471,12 @@ var skipLike = regexp.MustCompile(`(?i)^(//|/\*)\s*trpcgo:skip\b|^//trpcgo:\S`)
 // skippedUses returns the uses that a //trpcgo:skip comment leaves out, and
 // reports each such comment that is not on exactly one of them. A comment that
 // stands alone is on the use that starts on the next line. Another, and one
-// with no use below it, is on the innermost use around it.
+// with no use below it, is on the innermost use around it, though not from
+// inside the body of its handler.
 func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node, report func(token.Pos, string, ...any)) map[ast.Node]bool {
 	line := func(pos token.Pos) int { return fset.PositionFor(pos, false).Line }
-	matching := func(on func(start, end int) bool) []ast.Node {
-		return slices.DeleteFunc(slices.Clone(uses), func(use ast.Node) bool { return !on(line(use.Pos()), line(use.End())) })
+	matching := func(on func(use ast.Node, start, end int) bool) []ast.Node {
+		return slices.DeleteFunc(slices.Clone(uses), func(use ast.Node) bool { return !on(use, line(use.Pos()), line(use.End())) })
 	}
 	skipped := make(map[ast.Node]bool)
 	for _, group := range file.Comments {
@@ -492,10 +493,12 @@ func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node, report fu
 			var on []ast.Node
 			if !hasCode(file, line, at) {
 				next := line(group.End()) + 1
-				on = matching(func(start, _ int) bool { return start == next })
+				on = matching(func(_ ast.Node, start, _ int) bool { return start == next })
 			}
 			if len(on) == 0 {
-				on = innermost(matching(func(start, end int) bool { return start <= at && at <= end }))
+				on = innermost(matching(func(use ast.Node, start, end int) bool {
+					return start == at || at == end || start < at && at < end && !inLiteral(use, comment.Pos())
+				}))
 			}
 			switch len(on) {
 			case 0:
@@ -508,6 +511,17 @@ func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node, report fu
 		}
 	}
 	return skipped
+}
+
+// inLiteral reports whether pos is in a function literal that node holds.
+func inLiteral(node ast.Node, pos token.Pos) bool {
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		literal, ok := n.(*ast.FuncLit)
+		found = found || ok && literal.Pos() <= pos && pos < literal.End()
+		return !found
+	})
+	return found
 }
 
 // innermost returns the nodes that hold no other of the nodes.

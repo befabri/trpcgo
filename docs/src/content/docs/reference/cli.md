@@ -95,7 +95,7 @@ To leave a procedure out of the generated client, put `//trpcgo:skip` on the lin
 trpcgo.MustQuery(router, debugPath, getDebugInfo)
 ```
 
-A comment on a line of its own belongs to the registration that starts on the next line. Otherwise it belongs to the innermost registration on its line or around it. A comment that belongs to none or to several is an error, and so is one that is spelled differently, such as `// trpcgo:skip`.
+A comment on a line of its own belongs to the registration that starts on the next line. Otherwise it belongs to the innermost registration on its line or around it, but not to one whose handler body it is in. A comment that belongs to none or to several is an error, and so is one that is spelled differently, such as `// trpcgo:skip`.
 
 The analyzer does not read test files or files that build constraints leave out. Set `GOFLAGS=-tags=name` to include the files of a build tag.
 
