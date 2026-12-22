@@ -41,28 +41,17 @@ type GoEqualityField struct {
 	Type       *GoEqualityType
 }
 
-type equalityAdapter[T comparable] struct {
-	fields        FieldAdapter[T]
-	kind          func(T) string
-	deref         func(T) (T, bool)
-	element       func(T) T
-	length        func(T) int64
-	comparable    func(T) bool
-	emptySentinel func(T) bool
-	// holdsPointer reports whether a value of a type holds a pointer in place.
-	holdsPointer func(T) bool
-}
-
-func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityType {
+// DescribeEquality describes how Go compares values of type t.
+func DescribeEquality(root types.Type) *GoEqualityType {
 	const nested = "nested Go pointer identity cannot be represented from JSON"
-	active := make(map[T]bool)
-	var describe func(T, int) *GoEqualityType
+	active := make(map[types.Type]bool)
+	var describe func(types.Type, int) *GoEqualityType
 	// pointers counts the pointers followed to reach t.
-	describe = func(t T, pointers int) *GoEqualityType {
+	describe = func(t types.Type, pointers int) *GoEqualityType {
 		d := &GoEqualityType{}
-		if element, pointer := a.deref(t); pointer {
+		if element, pointer := dereferenced(t); pointer {
 			d.Pointer, t = true, element
-			if _, pointer := a.deref(t); pointer {
+			if _, pointer := dereferenced(t); pointer {
 				d.Error = "Go pointer identity after validator's single dereference cannot be represented from JSON"
 				return d
 			}
@@ -71,30 +60,31 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 			// following it would visit every path between structs that
 			// refer to each other.
 			if pointers == 2 {
-				d.Kind, d.Error = a.kind(t), nested
+				d.Kind, d.Error = goKind(t), nested
 				return d
 			}
 			pointers++
 		}
-		d.Kind = a.kind(t)
+		d.Kind = goKind(t)
 		if active[t] {
 			d.Error = "recursive Go pointer identity cannot be represented from JSON"
 			return d
 		}
 		active[t] = true
 		defer delete(active, t)
-		if !a.comparable(t) {
+		if !types.Comparable(t) {
 			d.Error = "noncomparable Go values panic in validator unique"
 		}
 		switch d.Kind {
 		case KindText, KindJSON:
 			// A method reads equal values from equal JSON, unless Go compares a
 			// pointer in them. Two spellings of one value count as two.
-			d.ByMethod = a.holdsPointer(t)
+			d.ByMethod = holdsPointer(t)
 		case "string", "bool", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32", "float64":
 		case "array":
-			d.Length = a.length(t)
-			d.Element = describe(a.element(t), pointers)
+			array := t.Underlying().(*types.Array)
+			d.Length = array.Len()
+			d.Element = describe(array.Elem(), pointers)
 			d.ByMethod = d.Element.ByMethod
 			if d.Element.Pointer {
 				d.Error = nested
@@ -102,30 +92,32 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 				d.Error = d.Element.Error
 			}
 		case "struct":
-			d.EmptySentinel = a.emptySentinel(t)
-			adapter := a.fields
+			_, unnamed := types.Unalias(t).(*types.Struct)
+			own := t.Underlying().(*types.Struct)
+			d.EmptySentinel = unnamed && own.NumFields() == 0
 			selection := make(map[string]bool)
-			adapter.Map = func(owner T, index int, name string, _ bool, _ TSTypeTag, _ bool) Field {
-				field := a.fields.Fields(owner)[index]
-				path, selectable := a.fields.Lookup(t, field.Name)
+			fields, _, _, _ := collectJSONFields(t, fieldCollector{mapField: func(owner types.Type, index int, name string, _ bool, _ TSTypeTag, _ bool) Field {
+				st := owner.Underlying().(*types.Struct)
+				field, tag := st.Field(index), st.Tag(index)
+				object, path, _ := types.LookupFieldOrMethod(t, false, nil, field.Name())
+				selected, selectable := object.(*types.Var)
 				selectedOwner := t
 				for _, parent := range path[:max(0, len(path)-1)] {
-					selectedOwner, _, _ = a.fields.Struct(a.fields.Fields(selectedOwner)[parent].Type)
+					selectedOwner, _, _ = embeddedStruct(selectedOwner.Underlying().(*types.Struct).Field(parent).Type())
 				}
-				selection[field.Name+"\x00"+name] = selectable && len(path) > 0 && selectedOwner == owner && path[len(path)-1] == index
-				child := describe(field.Type, pointers)
-				quoted := JSONStringOption(field.Tag, child.Kind)
+				selection[field.Name()+"\x00"+name] = selectable && selected.Exported() && selectedOwner == owner && path[len(path)-1] == index
+				child := describe(field.Type(), pointers)
+				quoted := JSONStringOption(tag, child.Kind)
 				if quoted && child.Kind == "json.Number" {
 					// A quoted Number keeps the text Go compares; a wire number
 					// cannot tell 1 from 1.0 once JavaScript has parsed it.
 					child.Error = ""
 				}
-				if ParseZodOmitTag(field.Tag) {
+				if ParseZodOmitTag(tag) {
 					child.Error = "zod_omit hides a Go equality field"
 				}
-				return Field{Tree: Prim{Go: &GoInfo{Equality: child}}, Name: name, GoName: field.Name, JSONString: quoted}
-			}
-			fields, _, _, _ := CollectJSONFields(t, adapter, false)
+				return Field{Tree: Prim{Go: &GoInfo{Equality: child}}, Name: name, GoName: field.Name(), JSONString: quoted}
+			}}, false)
 			for _, field := range fields {
 				if len(field.WhenAnyPresent) > 0 {
 					field.Go().Equality.Error = "field selection through a nil embedded Go pointer can panic"
@@ -140,12 +132,16 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 				}
 			}
 			// Removed TS properties can still be populated by the Go JSON decoder.
-			for _, field := range a.fields.Fields(t) {
-				jsonName, _, _ := strings.Cut(reflect.StructTag(field.Tag).Get("json"), ",")
-				if _, pointer := a.deref(field.Type); pointer && field.Exported && jsonName != "-" {
+			for i := range own.NumFields() {
+				tag := reflect.StructTag(own.Tag(i))
+				jsonName, _, _ := strings.Cut(tag.Get("json"), ",")
+				if !own.Field(i).Exported() || jsonName == "-" {
+					continue
+				}
+				if isPointer(own.Field(i).Type()) {
 					d.Error = nested
 				}
-				if field.Exported && jsonName != "-" && (ParseZodOmitTag(field.Tag) || reflect.StructTag(field.Tag).Get("tstype") == "-") {
+				if ParseZodOmitTag(string(tag)) || tag.Get("tstype") == "-" {
 					d.Error = "schema omission hides a Go equality field"
 				}
 			}
@@ -173,40 +169,11 @@ func cloneGoEquality(t *GoEqualityType) *GoEqualityType {
 	return &clone
 }
 
-func DescribeTypesEquality(t types.Type) *GoEqualityType {
-	deref := func(t types.Type) (types.Type, bool) {
-		p, ok := types.Unalias(t).Underlying().(*types.Pointer)
-		if ok {
-			return p.Elem(), true
-		}
-		return t, false
+// dereferenced returns the type t points to, or t.
+func dereferenced(t types.Type) (types.Type, bool) {
+	p, ok := t.Underlying().(*types.Pointer)
+	if ok {
+		return p.Elem(), true
 	}
-	a := equalityAdapter[types.Type]{kind: goKind, deref: deref, comparable: types.Comparable,
-		element:       func(t types.Type) types.Type { return t.Underlying().(*types.Array).Elem() },
-		length:        func(t types.Type) int64 { return t.Underlying().(*types.Array).Len() },
-		emptySentinel: func(t types.Type) bool { s, ok := types.Unalias(t).(*types.Struct); return ok && s.NumFields() == 0 },
-		holdsPointer:  typesHoldsPointer,
-	}
-	a.fields = FieldAdapter[types.Type]{
-		Fields: func(t types.Type) []EmbeddedField[types.Type] {
-			s := t.Underlying().(*types.Struct)
-			out := make([]EmbeddedField[types.Type], s.NumFields())
-			for i := range out {
-				f := s.Field(i)
-				out[i] = EmbeddedField[types.Type]{Type: f.Type(), Name: f.Name(), Tag: s.Tag(i), Exported: f.Exported(), Embedded: f.Embedded()}
-			}
-			return out
-		},
-		Struct: func(t types.Type) (types.Type, bool, bool) {
-			t, p := deref(t)
-			_, ok := t.Underlying().(*types.Struct)
-			return t, ok, p
-		},
-		Lookup: func(t types.Type, name string) ([]int, bool) {
-			o, path, _ := types.LookupFieldOrMethod(t, false, nil, name)
-			f, ok := o.(*types.Var)
-			return path, ok && f.IsField() && f.Exported()
-		},
-	}
-	return describeGoEquality(t, a)
+	return t, false
 }

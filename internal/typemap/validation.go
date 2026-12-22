@@ -379,36 +379,37 @@ func (p *ValidationProgram) hasStructRule(names []string) bool {
 }
 
 // hasRules reports whether validator finds rules in the struct t, on a field
-// of its own, on t as a whole or in a struct it holds. names returns what a
-// configured struct rule can call a type, and known holds earlier answers.
-func hasRules[T comparable](t T, a FieldAdapter[T], names func(T) []string, p *ValidationProgram, known map[T]bool) bool {
+// of its own, on t as a whole or in a struct it holds. known holds earlier
+// answers.
+func hasRules(t types.Type, p *ValidationProgram, known map[types.Type]bool) bool {
 	if has, ok := known[t]; ok {
 		return has
 	}
-	has := p.hasStructRule(names(t)) || slices.ContainsFunc(a.Fields(t), func(f EmbeddedField[T]) bool {
-		if !f.Exported && !f.Embedded {
-			return false
+	has := p.hasStructRule(ruleNames(t))
+	fields := t.Underlying().(*types.Struct)
+	for i := 0; i < fields.NumFields() && !has; i++ {
+		f := fields.Field(i)
+		if !f.Exported() && !f.Embedded() {
+			continue
 		}
-		switch reflect.StructTag(f.Tag).Get(p.tagName()) {
+		switch reflect.StructTag(fields.Tag(i)).Get(p.tagName()) {
 		case "-":
-			return false
 		case "":
+			held, isStruct, pointer := embeddedStruct(f.Type())
+			has = isStruct && !pointer && hasRules(held, p, known)
 		default:
-			return true
+			has = true
 		}
-		held, isStruct, pointer := a.Struct(f.Type)
-		return isStruct && !pointer && hasRules(held, a, names, p, known)
-	})
+	}
 	known[t] = has
 	return has
 }
 
-func typesHasRules(t types.Type, p *ValidationProgram, known map[types.Type]bool) bool {
-	return hasRules(t, structFields(), func(t types.Type) []string {
-		named, ok := types.Unalias(t).(*types.Named)
-		if !ok {
-			return nil
-		}
-		return []string{named.Obj().Name(), TypeID(named.Obj()), InstanceID(named)}
-	}, p, known)
+// ruleNames returns what a configured struct rule can call t.
+func ruleNames(t types.Type) []string {
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok {
+		return nil
+	}
+	return []string{named.Obj().Name(), TypeID(named.Obj()), InstanceID(named)}
 }

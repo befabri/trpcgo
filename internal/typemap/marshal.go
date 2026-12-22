@@ -78,21 +78,6 @@ func (f JSONForm) Declare(d *TypeDef, facts func(t Type) Type) {
 	}
 }
 
-// ValueForm returns the form of a value whose type has methods. isString
-// reports that its kind is a string: a method that writes or reads text
-// changes nothing about its form then. addressable is that of
-// [gojson.Methods.Sent], and byMethod that of [gojson.DecodesByMethod].
-func ValueForm(methods gojson.Methods, isString, addressable, byMethod bool) JSONForm {
-	sent, read := methods.Sent(addressable), gojson.ByKind
-	if isString && methods.MarshalJSON == gojson.NoMethod {
-		sent = gojson.ByKind // a string where the method applies and where not
-	}
-	if byMethod {
-		read = methods.Read()
-	}
-	return newForm(sent, read, isString)
-}
-
 // wellKnownForm returns the form of a type of the standard library that is
 // written ts. The generator knows its schema, unless the decoder reads the
 // value by its kind behind a defined pointer.
@@ -103,11 +88,9 @@ func wellKnownForm(ts string, byMethod bool) JSONForm {
 	return JSONForm{Written: ts}
 }
 
-// KeyForm is ValueForm for a map key.
-func KeyForm(methods gojson.Methods, isString bool) JSONForm {
-	return newForm(methods.SentKey(), methods.ReadKey(), isString)
-}
-
+// newForm returns the form of a type that is sent and read as given. isString
+// reports that its kind is a string: a method that writes or reads text changes
+// nothing about its form then.
 func newForm(sent, read gojson.Form, isString bool) JSONForm {
 	if isString && sent == gojson.AsText {
 		sent = gojson.ByKind
@@ -140,8 +123,8 @@ func newForm(sent, read gojson.Form, isString bool) JSONForm {
 	return form
 }
 
-// typesMethods returns the methods of t, which is no pointer.
-func typesMethods(t types.Type) gojson.Methods {
+// methodsOf returns the methods of t, which is no pointer.
+func methodsOf(t types.Type) gojson.Methods {
 	if _, ok := t.Underlying().(*types.Interface); ok {
 		return gojson.Methods{}
 	}
@@ -208,15 +191,15 @@ func takesJSONText(name string) func(*types.Signature) bool {
 	}
 }
 
-// typesIsBytes reports whether encoding/json writes the slice type t as Base64.
-func typesIsBytes(t *types.Slice) bool {
+// isBytes reports whether encoding/json writes the slice type t as Base64.
+func isBytes(t *types.Slice) bool {
 	basic, ok := t.Elem().Underlying().(*types.Basic)
-	return ok && basic.Kind() == types.Byte && !typesMethods(t.Elem()).Marshals()
+	return ok && basic.Kind() == types.Byte && !methodsOf(t.Elem()).Marshals()
 }
 
-// typesDecodesByMethod is [gojson.DecodesByMethod] for t and what its
+// decodesByMethod is [gojson.DecodesByMethod] for t and what its
 // pointers lead to.
-func typesDecodesByMethod(t types.Type) bool {
+func decodesByMethod(t types.Type) bool {
 	if gojson.MethodsByType {
 		return true
 	}
@@ -237,9 +220,9 @@ func typesDecodesByMethod(t types.Type) bool {
 	}
 }
 
-// typesForm returns the form of a value of type t, which may be a pointer.
+// formOf returns the form of a value of type t, which may be a pointer.
 // addressable reports that a slice holds the value.
-func typesForm(t types.Type, addressable bool) JSONForm {
+func formOf(t types.Type, addressable bool) JSONForm {
 	target := t
 	for depth := 0; ; depth++ {
 		ptr, ok := target.Underlying().(*types.Pointer)
@@ -251,16 +234,28 @@ func typesForm(t types.Type, addressable bool) JSONForm {
 		}
 		target, addressable = ptr.Elem(), true
 	}
-	byMethod := typesDecodesByMethod(t)
+	byMethod := decodesByMethod(t)
 	if named, ok := types.Unalias(target).(*types.Named); ok {
 		if ts := wellKnownTSTypes[TypeID(named.Obj())]; ts != "" {
 			return wellKnownForm(ts, byMethod || ts == "number")
 		}
 	}
-	return ValueForm(typesMethods(target), isStringKind(target), addressable, byMethod)
+	methods, isString := methodsOf(target), isStringKind(target)
+	sent, read := methods.Sent(addressable), gojson.ByKind
+	if isString && methods.MarshalJSON == gojson.NoMethod {
+		sent = gojson.ByKind // a string where the method applies and where not
+	}
+	if byMethod {
+		read = methods.Read()
+	}
+	return newForm(sent, read, isString)
 }
 
-func typesKeyForm(t types.Type) JSONForm { return KeyForm(typesMethods(t), isStringKind(t)) }
+// keyFormOf returns the form of a map key of type t.
+func keyFormOf(t types.Type) JSONForm {
+	methods := methodsOf(t)
+	return newForm(methods.SentKey(), methods.ReadKey(), isStringKind(t))
+}
 
 func isStringKind(t types.Type) bool {
 	basic, ok := t.Underlying().(*types.Basic)
@@ -284,7 +279,7 @@ func pointed(t types.Type) types.Type {
 // describes a plain value. The same type can have another form as a map key, as
 // the element of a slice or behind a pointer, and is written out there.
 func (m *Mapper) formed(t types.Type, form JSONForm, written bool) Type {
-	if form == typesForm(t, false) {
+	if form == formOf(t, false) {
 		return m.shape(t, written)
 	}
 	return form.Tree(func() Type {
@@ -307,7 +302,7 @@ func (m *Mapper) formed(t types.Type, form JSONForm, written bool) Type {
 
 // target returns the type of what a pointer that goes by its kind points to.
 func (m *Mapper) target(t types.Type, written bool) Type {
-	switch form := typesForm(t, false); {
+	switch form := formOf(t, false); {
 	case form.ByKind():
 		return m.shape(t, written)
 	case isPointer(t):
@@ -320,7 +315,7 @@ func (m *Mapper) target(t types.Type, written bool) Type {
 // declaration, as a type of its kind without the methods has.
 func (m *Mapper) ownShape(t types.Type, form JSONForm, written bool) Type {
 	target := pointed(t)
-	if t != target || form != typesForm(t, false) {
+	if t != target || form != formOf(t, false) {
 		return m.formed(target, form, written)
 	}
 	named, ok := target.(*types.Named)
@@ -365,8 +360,8 @@ func (m *Mapper) ownShape(t types.Type, form JSONForm, written bool) Type {
 // elementTree returns the tree of t as the element of a slice, whose pointer
 // methods the encoder calls.
 func (m *Mapper) elementTree(t types.Type, written bool) Type {
-	form := typesForm(t, true)
-	if form == typesForm(t, false) {
+	form := formOf(t, true)
+	if form == formOf(t, false) {
 		if written {
 			return m.argument(t)
 		}
@@ -377,11 +372,11 @@ func (m *Mapper) elementTree(t types.Type, written bool) Type {
 
 // keyTree returns the tree of t as the key of a map.
 func (m *Mapper) keyTree(t types.Type, written bool) Type {
-	form := typesKeyForm(t)
+	form := keyFormOf(t)
 	if form.WrittenByKind && !scalarKey(t) {
 		form = JSONForm{Kind: KindText} // Go reads such a key and cannot write it.
 	}
-	if form == typesForm(t, false) || wellKnownKey(t) {
+	if form == formOf(t, false) || wellKnownKey(t) {
 		if written {
 			return m.argument(t)
 		}
@@ -421,49 +416,33 @@ func wellKnownKey(t types.Type) bool {
 
 // unknownZero reports whether the Go zero of t holds a string that only the
 // methods of its type can write.
-func unknownZero[T comparable](t T, fields FieldAdapter[T], kind func(T) string, array func(T) (T, bool)) bool {
-	switch kind(t) {
+func unknownZero(t types.Type) bool {
+	if isPointer(t) {
+		return false
+	}
+	switch goKind(t) {
 	case KindText:
 		return true
 	case "array":
-		if elem, ok := array(t); ok {
-			return unknownZero(elem, fields, kind, array)
-		}
+		array, ok := t.Underlying().(*types.Array)
+		return ok && array.Len() > 0 && unknownZero(array.Elem())
 	case "struct":
-		if _, isStruct, pointer := fields.Struct(t); !isStruct || pointer {
-			return false
-		}
-		return slices.ContainsFunc(FieldTypes(t, fields), func(t T) bool { return unknownZero(t, fields, kind, array) })
+		return slices.ContainsFunc(fieldTypes(t), unknownZero)
 	}
 	return false
 }
 
-func typesUnknownZero(t types.Type) bool {
-	return unknownZero(t, structFields(), func(t types.Type) string {
-		if isPointer(t) {
-			return ""
-		}
-		return goKind(t)
-	}, func(t types.Type) (types.Type, bool) {
-		array, ok := t.Underlying().(*types.Array)
-		if !ok {
-			return nil, false
-		}
-		return array.Elem(), array.Len() > 0
-	})
-}
-
-// typesHoldsPointer reports whether a value of t, whose values Go compares,
+// holdsPointer reports whether a value of t, whose values Go compares,
 // holds a pointer in place.
-func typesHoldsPointer(t types.Type) bool {
+func holdsPointer(t types.Type) bool {
 	switch u := t.Underlying().(type) {
 	case *types.Pointer, *types.Chan, *types.Interface:
 		return true
 	case *types.Array:
-		return typesHoldsPointer(u.Elem())
+		return holdsPointer(u.Elem())
 	case *types.Struct:
 		for field := range u.Fields() {
-			if typesHoldsPointer(field.Type()) {
+			if holdsPointer(field.Type()) {
 				return true
 			}
 		}

@@ -56,7 +56,7 @@ func TestArrayZeroValidationDiagnostics(t *testing.T) {
 		{types.NewMap(types.Typ[types.String], types.Typ[types.Int]), ""},
 	} {
 		length := int64(1)
-		f := typemap.Field{Tree: typemap.Array{Go: &typemap.GoInfo{GoKind: "array", ArrayLen: &length, Equality: typemap.DescribeTypesEquality(types.NewArray(tc.elem, length))}}, Validate: []typemap.ValidateRule{{Tag: "required"}}}
+		f := typemap.Field{Tree: typemap.Array{Go: &typemap.GoInfo{GoKind: "array", ArrayLen: &length, Equality: typemap.DescribeEquality(types.NewArray(tc.elem, length))}}, Validate: []typemap.ValidateRule{{Tag: "required"}}}
 		err := validateZodArrayRules(f)
 		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 			t.Errorf("[1]%s: %v; want %q", tc.elem, err, tc.want)

@@ -36,7 +36,7 @@ func TestGoUniqueMetadataRejectsBackendPanicsAndIdentity(t *testing.T) {
 // elementEquality describes how Go compares values of the type expression given.
 func elementEquality(t *testing.T, source string) *GoEqualityType {
 	t.Helper()
-	return DescribeTypesEquality(graphTypes(t, "type Element "+source).Scope().Lookup("Element").Type())
+	return DescribeEquality(graphTypes(t, "type Element "+source).Scope().Lookup("Element").Type())
 }
 
 func TestGoUniqueSelectionDoesNotRequireComparableParent(t *testing.T) {
@@ -88,7 +88,7 @@ func TestGoEqualityStopsBehindPointers(t *testing.T) {
 		return n
 	}
 	root := graphTypes(t, source.String()).Scope().Lookup("N0").Type()
-	if got, limit := count(DescribeTypesEquality(root)), 1+structs+structs*structs+structs*structs*structs; got > limit {
+	if got, limit := count(DescribeEquality(root)), 1+structs+structs*structs+structs*structs*structs; got > limit {
 		t.Errorf("%d structs take %d descriptions, want at most %d", structs, got, limit)
 	}
 }

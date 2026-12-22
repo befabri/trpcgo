@@ -555,7 +555,7 @@ func (m *Mapper) shape(t types.Type, written bool) Type {
 	if alias, ok := t.(*types.Alias); ok {
 		return m.aliasTree(alias, written)
 	}
-	if form := typesForm(t, false); !form.ByKind() {
+	if form := formOf(t, false); !form.ByKind() {
 		return m.ownShape(t, form, written)
 	}
 	return m.kindShape(t, written)
@@ -581,7 +581,7 @@ func (m *Mapper) kindShape(t types.Type, written bool) Type {
 	case *types.Pointer:
 		return m.target(t.Elem(), written)
 	case *types.Slice:
-		if typesIsBytes(t) {
+		if isBytes(t) {
 			return Prim{Name: "string"}
 		}
 		return Array{Elem: m.elementTree(t.Elem(), written)}
@@ -589,7 +589,7 @@ func (m *Mapper) kindShape(t types.Type, written bool) Type {
 		return Array{Elem: child(t.Elem())}
 	case *types.Map:
 		record := Record{Key: m.keyTree(t.Key(), written), Value: child(t.Elem())}
-		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[TypeID(named.Obj())].ConstValues) > 0 && typesKeyForm(named).ByKind() && typesForm(named, false).ByKind() {
+		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[TypeID(named.Obj())].ConstValues) > 0 && keyFormOf(named).ByKind() && formOf(named, false).ByKind() {
 			record.Partial = true // The declaration of the key lists its constants.
 		}
 		return record
@@ -753,7 +753,7 @@ func leadsTo(t types.Type, target *types.Named, seen *typeutil.Map) bool {
 	case *types.Map:
 		return leadsTo(t.Key(), target, seen) || leadsTo(t.Elem(), target, seen)
 	case *types.Struct:
-		for _, field := range FieldTypes(types.Type(t), structFields()) {
+		for _, field := range fieldTypes(t) {
 			if leadsTo(field, target, seen) {
 				return true
 			}
@@ -991,45 +991,6 @@ func (m *Mapper) collectFields(st *types.Struct, fields *[]Field, extends *[]Ext
 	return m.collectSchemaFields(st, fields, extends, nil, comments)
 }
 
-// Keep a generic alias that declares an anonymous struct. Its parameters
-// are in scope in that struct's tags even when its fields are promoted.
-func embeddedType(t types.Type) types.Type {
-	for {
-		a, ok := t.(*types.Alias)
-		if !ok {
-			return t
-		}
-		if _, own := a.Origin().Rhs().(*types.Struct); own && a.TypeArgs().Len() > 0 {
-			return a
-		}
-		t = a.Rhs()
-	}
-}
-
-// structFields reads the fields of a struct for [CollectJSONFields].
-func structFields() FieldAdapter[types.Type] {
-	return FieldAdapter[types.Type]{
-		Fields: func(t types.Type) []EmbeddedField[types.Type] {
-			st := t.Underlying().(*types.Struct)
-			fields := make([]EmbeddedField[types.Type], st.NumFields())
-			for i := range fields {
-				f := st.Field(i)
-				fields[i] = EmbeddedField[types.Type]{Type: f.Type(), Name: f.Name(), Tag: st.Tag(i), Exported: f.Exported(), Embedded: f.Embedded()}
-			}
-			return fields
-		},
-		Struct: func(t types.Type) (types.Type, bool, bool) {
-			t = embeddedType(t)
-			ptr, pointer := t.(*types.Pointer)
-			if pointer {
-				t = embeddedType(ptr.Elem())
-			}
-			_, ok := t.Underlying().(*types.Struct)
-			return t, ok, pointer
-		},
-	}
-}
-
 type genericOwner interface {
 	TypeParams() *types.TypeParamList
 	TypeArgs() *types.TypeList
@@ -1047,24 +1008,20 @@ func genericBody(t types.Type) types.Type {
 }
 
 func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends *[]Extend, extendsAt *[]int, fieldComments map[int]string) []Refinement {
-	adapter := structFields()
-	adapter.Declared = func(t types.Type) bool {
+	collector := fieldCollector{base: m.Tree, rules: m.validation.TagRules}
+	collector.declared = func(t types.Type) bool {
 		_, anonymous := types.Unalias(t).(*types.Struct)
 		// What embeds a type with methods and does not get them goes by its
 		// fields, which the declaration of the type does not show.
-		return !anonymous && typesForm(t, false).ByKind()
+		return !anonymous && formOf(t, false).ByKind()
 	}
-	adapter.Base = m.Tree
-	adapter.Rules = m.validation.TagRules
-	adapter.Lookup = func(t types.Type, name string) ([]int, bool) {
+	collector.lookup = func(t types.Type, name string) ([]int, bool) {
 		obj, indexes, _ := types.LookupFieldOrMethod(t, false, structPackage(t), name)
 		f, ok := obj.(*types.Var)
 		return indexes, ok && f.IsField()
 	}
-	adapter.Describe = func(owner types.Type, index int) Field {
-		return describeHiddenField(owner.Underlying().(*types.Struct).Field(index).Type())
-	}
-	adapter.Map = func(owner types.Type, index int, name string, omitted bool, tag TSTypeTag, hasTag bool) Field {
+	collector.describe = func(f *types.Var) Field { return describeHiddenField(f.Type()) }
+	collector.mapField = func(owner types.Type, index int, name string, omitted bool, tag TSTypeTag, hasTag bool) Field {
 		inner := owner.Underlying().(*types.Struct)
 		var comments map[int]string
 		if inner == st {
@@ -1086,7 +1043,7 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends 
 		}
 		return f
 	}
-	mapped, bases, positions, refs := CollectJSONFields(types.Type(st), adapter, extends != nil)
+	mapped, bases, positions, refs := collectJSONFields(st, collector, extends != nil)
 	*fields = mapped
 	if extends != nil {
 		*extends = bases
@@ -1186,7 +1143,7 @@ func isPointer(t types.Type) bool {
 // pointers: a well-known type such as time.Time, a basic kind, or a composite
 // kind such as "slice".
 func goKind(t types.Type) string {
-	form := typesForm(t, false)
+	form := formOf(t, false)
 	if form.Kind != "" {
 		return form.Kind
 	}
@@ -1229,7 +1186,7 @@ func basicKind(t types.Type) string {
 		}
 		return "unknown"
 	case *types.Slice:
-		if typesIsBytes(u) {
+		if isBytes(u) {
 			return "[]byte"
 		}
 		return "slice"
@@ -1246,10 +1203,10 @@ func basicKind(t types.Type) string {
 	}
 }
 
-// typesValidatorKind returns the kind validator sees for t: the reflect kind
+// validatorKind returns the kind validator sees for t: the reflect kind
 // behind any pointers, or "time.Time" for a struct convertible to it, which
 // validator converts before comparing.
-func typesValidatorKind(t types.Type) string {
+func validatorKind(t types.Type) string {
 	seen := make(map[types.Type]bool)
 	for {
 		t = types.Unalias(t)

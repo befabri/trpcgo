@@ -131,7 +131,7 @@ func JSONStringOption(tag, kind string) bool {
 // A reference to a named collection keeps its underlying children for
 // validation. Stop at a recursive reference within the same declaration.
 func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
-	info := GoInfo{Equality: DescribeTypesEquality(t), GoKind: goKind(t), ValidatorKind: typesValidatorKind(t), IsPointer: isPointer(t)}
+	info := GoInfo{Equality: DescribeEquality(t), GoKind: goKind(t), ValidatorKind: validatorKind(t), IsPointer: isPointer(t)}
 	if pointsNowhere(t) {
 		return info
 	}
@@ -161,10 +161,10 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 	if a, ok := t.Underlying().(*types.Array); ok {
 		length := a.Len()
 		info.ArrayLen = &length
-		info.UnknownZero = typesUnknownZero(a.Elem())
+		info.UnknownZero = unknownZero(a.Elem())
 	}
 	if info.GoKind == "struct" {
-		info.HasRules = typesHasRules(t, m.validation, m.withRules)
+		info.HasRules = hasRules(t, m.validation, m.withRules)
 	}
 	if n, ok := t.(*types.Named); ok {
 		id := TypeID(n.Obj())

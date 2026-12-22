@@ -140,7 +140,7 @@ func TestUniqueSelectsQuotedJSONNumberOnly(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			element := types.NewStruct([]*types.Var{types.NewField(0, nil, "Amount", number, false)}, []string{tc.tag})
-			field := Field{Tree: Array{Elem: Object{Go: &GoInfo{GoKind: "struct", Equality: DescribeTypesEquality(element)}}, Go: &GoInfo{GoKind: "slice"}}}
+			field := Field{Tree: Array{Elem: Object{Go: &GoInfo{GoKind: "struct", Equality: DescribeEquality(element)}}, Go: &GoInfo{GoKind: "slice"}}}
 			_, selected, err := zodUniqueType(field, "Amount")
 			if (err == nil) != tc.ok {
 				t.Fatalf("unique=Amount error = %v, want ok=%v", err, tc.ok)
