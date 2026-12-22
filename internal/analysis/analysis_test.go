@@ -929,11 +929,11 @@ func wrap(string) {}
 // A comment that skips nothing leaves a procedure in the client that its author
 // took out.
 //
-//trpcgo:skip // want: //trpcgo:skip is not on a registration
+//trpcgo:skip // want: //trpcgo:skip is not on a registration: write it alone on the line directly above one
 func comments(r *trpcgo.Router) {
-	wrap("a") //trpcgo:skip // want: //trpcgo:skip is not on a registration
+	wrap("a") //trpcgo:skip // want: //trpcgo:skip is not on a registration: write it alone on the line directly above one
 	trpcgo.MustQuery(r, "comments.next", get)
-	for { //trpcgo:skip // want: //trpcgo:skip is not on a registration
+	for { //trpcgo:skip // want: //trpcgo:skip is not on a registration: write it alone on the line directly above one
 		trpcgo.MustQuery(r, "comments.loop", get)
 	}
 	join(trpcgo.Query(r, "comments.a", get), trpcgo.Query(r, "comments.b", get)) //trpcgo:skip // want: //trpcgo:skip is on several registrations: write it alone on the line above one
@@ -946,11 +946,43 @@ func comments(r *trpcgo.Router) {
 
 func join(...error) {}
 
+// A comment on a registration that is commented out skips no other, and nothing
+// tells such a comment from a sentence.
+func disabled(r *trpcgo.Router) {
+	// next: //trpcgo:skip is not on a registration: write it alone on the line directly above one
+	//trpcgo:skip
+	// Only the operators call it.
+	trpcgo.MustQuery(r, "disabled.explained", get)
+	// next: //trpcgo:skip is not on a registration: write it alone on the line directly above one
+	//trpcgo:skip
+	// (MustQuery)(r, "disabled.gone", get)
+	trpcgo.MustQuery(r, "disabled.parenthesized", get)
+	// next: //trpcgo:skip is not on a registration: write it alone on the line directly above one
+	//trpcgo:skip
+	// trpcgo.MustQuery(r, "disabled.gone", get)
+	trpcgo.MustQuery(r, "disabled.line", get)
+	// next: //trpcgo:skip is not on a registration: write it alone on the line directly above one
+	//trpcgo:skip
+	/* if err := trpcgo.Query[Input](
+		r, "disabled.gone", get); err != nil {
+	} */
+	trpcgo.MustQuery(r, "disabled.block", get)
+	// register := trpcgo.MustQuery
+	// next: //trpcgo:skip is not on a registration: write it alone on the line directly above one
+	//trpcgo:skip
+	// (r, "disabled.gone", get)
+	trpcgo.MustQuery(r, "disabled.around", get)
+	// next: //trpcgo:skip is not on a registration: write it alone on the line directly above one
+	//trpcgo:skip
+
+	trpcgo.MustQuery(r, "disabled.blank", get)
+}
+
 func inBody(r *trpcgo.Router) {
 	trpcgo.MustQuery(r, "body.alone", func(ctx context.Context, in Input) (Input, error) {
-		//trpcgo:skip // want: //trpcgo:skip is not on a registration
+		//trpcgo:skip // want: //trpcgo:skip is not on a registration: write it alone on the line directly above one
 		wrap("a")
-		wrap("b") //trpcgo:skip // want: //trpcgo:skip is not on a registration
+		wrap("b") //trpcgo:skip // want: //trpcgo:skip is not on a registration: write it alone on the line directly above one
 		return in, nil
 	})
 }
@@ -980,6 +1012,12 @@ func almost(r *trpcgo.Router) {
 	// next: "// trpcgo :skip" is not the comment //trpcgo:skip
 	// trpcgo :skip
 	trpcgo.MustQuery(r, "almost.spaces", get)
+	// next: "// trpcgo : skip" is not the comment //trpcgo:skip
+	// trpcgo : skip
+	trpcgo.MustQuery(r, "almost.words", get)
+	// next: "/* trpcgo: Skip */" is not the comment //trpcgo:skip
+	/* trpcgo: Skip */
+	trpcgo.MustQuery(r, "almost.blockWords", get)
 	// next: "//trpcgo:skip-ci" is not the comment //trpcgo:skip
 	//trpcgo:skip-ci
 	trpcgo.MustQuery(r, "almost.longer", get)
@@ -992,6 +1030,7 @@ func almost(r *trpcgo.Router) {
 	// trpcgo:skip-list and
 	//	trpcgo:skip-ci
 	//trpcgo: skipped by nobody
+	// trpcgo: skip nothing here.
 	trpcgo.MustQuery(r, "prose.line", get)
 	/*
 		//trpcgo:skip
@@ -1054,6 +1093,16 @@ func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) 
 	//
 	//trpcgo:skip not for the client
 	trpcgo.MustQuery(r, "skip.constant", get)
+
+	// Only the operators call it, until the Query API of the client is ready.
+	//
+	// See the mutation (or subscription) below.
+	//trpcgo:skip
+	trpcgo.MustQuery(r, name, get)
+
+	// trpcgo.MustQuery(r, "disabled", get)
+	//trpcgo:skip
+	trpcgo.MustQuery(r, name, get)
 
 	trpcgo.MustQuery(
 		r,

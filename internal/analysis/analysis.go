@@ -524,13 +524,13 @@ func registrationUses(file *ast.File, info *types.Info) []ast.Node {
 // Prose may start with the name and a colon, and a space follows those. A
 // longer name such as trpcgo:skip-ci is prose as well, but not where Go reads a
 // directive: trpcgo has no other, so //trpcgo:skip-ci does nothing.
-var skipLike = regexp.MustCompile(`(?i)^(//|/\*)\s*trpcgo\s*:skip([^\w-]|$)|^//trpcgo(:\S|\s*:\s*skip([^\w-]|$))`)
+var skipLike = regexp.MustCompile(`(?i)^(//|/\*)\s*trpcgo\s*(:skip([^\w-]|$)|:\s*skip\s*(\*/)?$)|^//trpcgo(:\S|\s*:\s*skip([^\w-]|$))`)
 
 // skippedUses returns the uses that a //trpcgo:skip comment leaves out, and
 // reports each such comment that is not on exactly one of them. A comment that
-// stands alone is on the use that starts on the next line. Another, and one
-// with no use below it, is on the innermost use around it, though not from
-// inside the body of its handler.
+// stands alone is on the use that starts on the next line. Another, and one with
+// no use below it, is on the innermost use around it, though not from inside the
+// body of its handler.
 func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node, report func(token.Pos, string, ...any)) map[ast.Node]bool {
 	line := func(pos token.Pos) int { return fset.PositionFor(pos, false).Line }
 	matching := func(on func(use ast.Node, start, end int) bool) []ast.Node {
@@ -550,8 +550,9 @@ func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node, report fu
 			at := line(comment.Pos())
 			var on []ast.Node
 			if !hasCode(file, line, at) {
-				next := line(group.End()) + 1
-				on = matching(func(_ ast.Node, start, _ int) bool { return start == next })
+				// Not below another comment, which may be a registration that
+				// is commented out.
+				on = matching(func(_ ast.Node, start, _ int) bool { return start == at+1 })
 			}
 			if len(on) == 0 {
 				on = innermost(matching(func(use ast.Node, start, end int) bool {
@@ -560,7 +561,7 @@ func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node, report fu
 			}
 			switch len(on) {
 			case 0:
-				report(comment.Pos(), "//trpcgo:skip is not on a registration")
+				report(comment.Pos(), "//trpcgo:skip is not on a registration: write it alone on the line directly above one")
 			case 1:
 				skipped[on[0]] = true
 			default:
