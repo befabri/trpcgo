@@ -1035,5 +1035,9 @@ func zodMissingRulePredicate(f Field, rule ValidateRule, zero string) (string, b
 	if rule.Custom != nil && (info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte") {
 		zero = "null"
 	}
+	if isNumericField(f) && (rule.Tag == "eq" || rule.Tag == "ne" || rule.Tag == "len") {
+		// TypeScript rejects a comparison of two literals that are never equal.
+		zero = "Number(0)"
+	}
 	return ZodRulePredicate(f, rule, zero)
 }

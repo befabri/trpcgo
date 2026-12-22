@@ -19,7 +19,6 @@ var known = map[string]int{
 	"SharedAliasInput":    35,
 	"PointerBaseInput":    37,
 	"ShadowedRuleInput":   38,
-	"ComparedZeroInput":   39,
 	"MissingStructInput":  40,
 	"AliasListInput":      42, "AliasMapInput": 42,
 }

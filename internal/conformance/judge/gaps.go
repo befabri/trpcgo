@@ -10,15 +10,13 @@ const (
 	ShadowedRules  Gap = "rules on a field that another one hides"
 	PointerBases   Gap = "a base reached through an embedded pointer"
 	AliasElements  Gap = "a list of an alias of a struct"
-	ComparedZero   Gap = "eq and ne on an optional number"
 )
 
 // Open are the gaps that are not fixed yet, with their numbers in the list of
 // known issues.
 var Open = map[Gap]int{
 	OmittedStructs: 40, PointerBases: 37,
-	ShadowedRules: 38, ComparedZero: 39,
-	AliasElements: 42,
+	ShadowedRules: 38, AliasElements: 42,
 }
 
 // leaveOut is Open in a program of random types, and empty otherwise.

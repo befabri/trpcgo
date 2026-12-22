@@ -413,13 +413,9 @@ func (g *generator) rules(e Expr, before []Field) []string {
 	case str:
 		add("min=2", "max=3", "len=3", "oneof=low high", "email", "eq=a", "ne=a", "contains=a", "alphanum", "startswith=a|len=1", "uuid")
 	case integer:
-		if add("min=1", "max=10", "gt=0", "lt=5", "oneof=1 2 3"); !open(judge.ComparedZero) {
-			add("max=100", "ne=2", "eq=1|gt=5")
-		}
+		add("min=1", "max=10", "gt=0", "lt=5", "oneof=1 2 3", "ne=2", "eq=1|gt=5")
 	case float:
-		if add("min=1", "max=2.5", "gt=0"); !open(judge.ComparedZero) {
-			add("max=100", "ne=1.5")
-		}
+		add("min=1", "max=2.5", "gt=0", "ne=1.5")
 	case bytes:
 		add("min=1", "max=2", "len=3")
 	case slice, array, mapping:
