@@ -632,7 +632,7 @@ func Setup() *trpcgo.Router {
 			t.Fatalf("%s = %q, %v; want %q preserved", path, got, err, want)
 		}
 	}
-	if !strings.Contains(logs.String(), "zod codegen failed, keeping previous generated files") || !strings.Contains(logs.String(), "Input.name") {
+	if !strings.Contains(logs.String(), "codegen failed, keeping previous generated files: zod schemas: ") || !strings.Contains(logs.String(), "Input.name") {
 		t.Fatalf("failed render was not logged with its field, logs:\n%s", logs.String())
 	}
 }
