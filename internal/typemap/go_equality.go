@@ -16,8 +16,11 @@ type GoEqualityType struct {
 	Pointer       bool
 	EmptySentinel bool // unnamed struct{} equals validator's sentinel for nil.
 	Error         string
-	Element       *GoEqualityType
-	Fields        []GoEqualityField
+	// ByMethod reports that a method makes the value, or a part of it, with a
+	// pointer inside, so that only the server knows which values are equal.
+	ByMethod bool
+	Element  *GoEqualityType
+	Fields   []GoEqualityField
 }
 
 type GoEqualityField struct {
@@ -74,16 +77,15 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 			d.Error = "noncomparable Go values panic in validator unique"
 		}
 		switch d.Kind {
-		case KindText:
-			// Two spellings of one value count as two. A pointer in the value
-			// makes Go compare identities.
-			if a.holdsPointer(t) {
-				d.Error = nested
-			}
+		case KindText, KindJSON:
+			// A method reads equal values from equal JSON, unless Go compares a
+			// pointer in them. Two spellings of one value count as two.
+			d.ByMethod = a.holdsPointer(t)
 		case "string", "bool", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32", "float64":
 		case "array":
 			d.Length = a.length(t)
 			d.Element = describe(a.element(t), pointers)
+			d.ByMethod = d.Element.ByMethod
 			if d.Element.Pointer {
 				d.Error = nested
 			} else if d.Element.Error != "" {
@@ -120,6 +122,7 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 				}
 				selectable := selection[field.GoName+"\x00"+field.Name]
 				d.Fields = append(d.Fields, GoEqualityField{GoName: field.GoName, JSONName: field.Name, JSONString: field.JSONString, Selectable: selectable, Type: field.Go().Equality})
+				d.ByMethod = d.ByMethod || field.Go().Equality.ByMethod
 				if field.Go().Equality.Pointer {
 					d.Error = nested
 				} else if field.Go().Equality.Error != "" {

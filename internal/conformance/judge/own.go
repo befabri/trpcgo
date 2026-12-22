@@ -36,11 +36,26 @@ func own(t reflect.Type, text string) bool {
 	}
 	failed := fieldErrors(trpcgo.StructValidator(validator.New().Struct)(value.Interface()))
 	for _, f := range failed {
-		if t := f.Type(); t == nil || !decodesItself(t) {
+		t := f.Type()
+		if t == nil || !decodesItself(t) && !(f.Tag() == "unique" && holdsOwn(t)) {
 			return false
 		}
 	}
 	return len(failed) > 0
+}
+
+// holdsOwn reports whether t holds a type that decodes itself. A schema
+// compares the JSON of the elements for unique, and a method can read one value
+// from two spellings.
+func holdsOwn(t reflect.Type) bool {
+	visible := make(map[reflect.Type]bool)
+	look(t, visible)
+	for t := range visible {
+		if decodesItself(t) {
+			return true
+		}
+	}
+	return false
 }
 
 func fieldErrors(err error) []validator.FieldError {

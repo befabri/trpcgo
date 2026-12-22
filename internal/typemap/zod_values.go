@@ -299,9 +299,19 @@ func zodUniqueType(f Field, param string) (*GoEqualityType, *GoEqualityField, er
 	return d, nil, nil
 }
 
+// zodUniqueByMethod reports whether a method decides which elements of f are
+// equal, or which values of the field that param selects.
+func zodUniqueByMethod(f Field, param string) bool {
+	d, selected, err := zodUniqueType(f, param)
+	if selected != nil {
+		d = selected.Type
+	}
+	return err == nil && d.ByMethod
+}
+
 func zodUniquePredicate(f Field, param, value string) (string, bool) {
 	d, selected, err := zodUniqueType(f, param)
-	if err != nil {
+	if err != nil || zodUniqueByMethod(f, param) {
 		return "", false
 	}
 	values := value
@@ -334,6 +344,8 @@ func zodEqualityKey(d *GoEqualityType, value, index string, quoted bool) string 
 	switch d.Kind {
 	case "string", KindText:
 		key = `["string", ` + ZodGoStringValue("("+input+` ?? "")`) + "]"
+	case KindJSON:
+		key = `["json", ` + input + ` ?? null]`
 	case "bool":
 		key = `["bool", Boolean(` + input + ")]"
 	case "json.Number":

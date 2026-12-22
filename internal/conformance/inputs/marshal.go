@@ -29,6 +29,8 @@ func init() {
 		judge.Of[TokenInput](), judge.Of[TokenPointersInput](),
 		judge.Of[MixedInput](`{"list":["a"],"one":"a"}`), judge.Of[MixedFirstInput](`{"list":["a"],"one":"a"}`),
 		judge.OneWay[UUIDPointerInput](), judge.OneWay[AppendedInput](), judge.OneWay[EmbedsTwoTextsInput](),
+
+		judge.Of[UniquePillsInput](), judge.Of[UniqueShadesInput](), judge.Of[UniqueBoxesInput](),
 	)
 }
 
@@ -263,4 +265,24 @@ type EmbedsTwoTextsInput struct {
 type EmbedsTimeAddr struct {
 	time.Time
 	netip.Addr
+}
+
+type UniquePillsInput struct {
+	List []Pill          `json:"list" validate:"unique"`
+	To   map[string]Pill `json:"to" validate:"unique"`
+}
+
+type UniqueShadesInput struct {
+	Shades []Shade `json:"shades" validate:"unique,dive,oneof=dark light"`
+}
+
+type PillBox struct {
+	Name string `json:"name"`
+	Pill Pill   `json:"pill"`
+}
+
+type UniqueBoxesInput struct {
+	Whole  []PillBox `json:"whole" validate:"unique"`
+	ByName []PillBox `json:"byName" validate:"unique=Name"`
+	ByPill []PillBox `json:"byPill" validate:"unique=Pill"`
 }

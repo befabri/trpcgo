@@ -604,7 +604,8 @@ func InvalidZodRules(rules []ValidateRule, info GoInfo) []ValidateRule {
 			invalid = append(invalid, InvalidZodRules(r.Alternatives, info)...)
 			continue
 		}
-		if invalidZodRule(r, info.GoKind) || r.Tag == "required" && ByMethod(info.GoKind) && !info.IsPointer {
+		if invalidZodRule(r, info.GoKind) || r.Tag == "required" && ByMethod(info.GoKind) && !info.IsPointer ||
+			r.Tag == "unique" && r.Custom == nil && zodUniqueByMethod(Field{Tree: Prim{Go: &info}}, r.Param) {
 			invalid = append(invalid, r)
 		}
 	}
