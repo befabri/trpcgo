@@ -101,7 +101,7 @@ func check(t *testing.T, dir, pkg string, reports []judge.Report) []failure {
 						continue // reported by parseAll
 					}
 					switch {
-					case results[i] == "" && !c.Accepted:
+					case results[i] == "" && !c.Accepted && !c.Own:
 						failures = append(failures, failure{report.Name, generator, acceptsTooMuch, c.JSON, style + ": the server says " + c.Reason})
 					case results[i] != "" && c.Accepted && allows.input:
 						failures = append(failures, failure{report.Name, generator, acceptsTooFew, c.JSON, style + ": the schema says " + results[i]})
@@ -110,6 +110,13 @@ func check(t *testing.T, dir, pkg string, reports []judge.Report) []failure {
 			}
 		}
 	}
+	oneWay := make(map[string]bool)
+	for _, report := range reports {
+		oneWay[report.Name] = report.OneWay
+	}
+	failures = slices.DeleteFunc(failures, func(f failure) bool {
+		return oneWay[f.typ] && (f.kind == unlikeInput || f.kind == acceptsTooFew)
+	})
 	slices.SortStableFunc(failures, func(a, b failure) int {
 		return strings.Compare(a.typ+a.generator+a.kind, b.typ+b.generator+b.kind)
 	})

@@ -120,6 +120,17 @@ Generated `trpc.ts` includes:
 
 Each Go type keeps its name unless the name is taken: when two packages declare the same name, or the name is a TypeScript keyword, a built-in type such as `Record` or `Error`, or one trpcgo declares, such as `AppRouter`. A taken name gets a prefix from its package path: `wire.Error` generates `WireError`, and `a/models.User` and `b/models.User` generate `AModelsUser` and `BModelsUser`.
 
+A type that marshals itself is typed by its methods, not by its Go fields. With `MarshalText`, as `uuid.UUID` and `netip.Addr` have, it is a `string`, also as a map key. With `MarshalJSON`, as `decimal.Decimal` has, it is `unknown`, because only the method knows what it writes. Say more with a [`tstype` tag](/struct-tags/#typescript-overrides) on the field:
+
+```go
+type Invoice struct {
+    ID    uuid.UUID       `json:"id"`                    // string
+    Total decimal.Decimal `json:"total" tstype:"string"` // unknown without the tag
+}
+```
+
+The method counts wherever `encoding/json` calls it. A struct that embeds a type gets its methods, so `struct{ time.Time }` is `unknown` and not an object. A method on the pointer type alone, such as `(*big.Int).MarshalJSON`, makes a field that holds the value `unknown`.
+
 Go 1.27 accepts letters in names from newer Unicode versions than TypeScript knows. Such a letter is written as `_u` and its code point, as in `T_u1C89`.
 
 The CLI preserves generic declarations. A type parameter the TypeScript declaration never uses, such as `T` in `type ID[T any] string`, gets a leading underscore, `ID<_T>`, so the file compiles under `noUnusedParameters`. The instantiations of a generic type over a basic type, such as `ID[User]` and `ID[Job]`, share one Zod schema, `IDSchema`.

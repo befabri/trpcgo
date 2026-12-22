@@ -35,7 +35,7 @@ func init() {
 	Samples(netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1%eth0"), netip.Addr{})
 	Samples(netip.MustParsePrefix("192.0.2.0/24"), netip.Prefix{})
 	Samples(net.ParseIP("192.0.2.1"), net.ParseIP("2001:db8::1"), net.IP{})
-	Samples(url.URL{}, url.URL{Scheme: "https", Host: "example.com", Path: "/a b", RawQuery: "q=1", User: url.User("me")})
+	Samples(url.URL{User: url.User("")}, url.URL{Scheme: "https", Host: "example.com", Path: "/a b", RawQuery: "q=1", User: url.User("me")})
 }
 
 // integers are the values an integer of any kind is filled with, where they

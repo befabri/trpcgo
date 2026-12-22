@@ -1,0 +1,433 @@
+package typemap
+
+import (
+	"encoding/json"
+	"go/types"
+	"reflect"
+	"slices"
+	"time"
+
+	"github.com/befabri/trpcgo/internal/gojson"
+)
+
+// The Go kinds of a type with a JSON form of its own. Only its methods know
+// which strings or which JSON it accepts.
+const (
+	KindText = "text" // a string
+	KindJSON = "json" // any JSON
+)
+
+// ownKind reports whether kind is that of a type with a JSON form of its own.
+func ownKind(kind string) bool { return kind == KindText || kind == KindJSON }
+
+// A JSONForm says how the generated files describe a type with a JSON form of
+// its own. TypeScript describes what Go sends, and the schema what Go reads.
+type JSONForm struct {
+	// Kind is KindText or KindJSON, or "" for a value that Go reads by its
+	// kind.
+	Kind string
+	// Written is the TypeScript type of what Go sends where the type that
+	// the schema validates is another one, or "".
+	Written string
+}
+
+// ByKind reports whether the type has no form of its own.
+func (f JSONForm) ByKind() bool { return f == JSONForm{} }
+
+// Tree returns the type of a value of form f. byKind returns the type the
+// value has by its kind.
+func (f JSONForm) Tree(byKind func() Type) Type {
+	var t Type
+	switch f.Kind {
+	case KindText:
+		t = Prim{Name: "string"}
+	case KindJSON:
+		t = Prim{Name: "unknown"}
+	default:
+		t = byKind()
+	}
+	if f.Written != "" {
+		return Opaque{Source: f.Written, Actual: t}
+	}
+	return t
+}
+
+// ValueForm returns the form of a value whose type has methods. isString
+// reports that its kind is a string: a method that writes or reads text
+// changes nothing about its form then. addressable is that of
+// [gojson.Methods.Sent], and byMethod that of [gojson.DecodesByMethod].
+func ValueForm(methods gojson.Methods, isString, addressable, byMethod bool) JSONForm {
+	sent, read := methods.Sent(addressable), gojson.ByKind
+	if byMethod {
+		read = methods.Read()
+	}
+	return newForm(sent, read, isString)
+}
+
+// wellKnownForm returns the form of a type of the standard library that is
+// written ts. Both generators know its schema, unless the decoder reads the
+// value by its kind behind a defined pointer.
+func wellKnownForm(ts string, byMethod bool) JSONForm {
+	if byMethod {
+		return JSONForm{}
+	}
+	return JSONForm{Written: ts}
+}
+
+// KeyForm is ValueForm for a map key.
+func KeyForm(methods gojson.Methods, isString bool) JSONForm {
+	return newForm(methods.SentKey(), methods.ReadKey(), isString)
+}
+
+func newForm(sent, read gojson.Form, isString bool) JSONForm {
+	if isString && sent == gojson.AsText {
+		sent = gojson.ByKind
+	}
+	if isString && read == gojson.AsText {
+		read = gojson.ByKind
+	}
+	// A method that reads any JSON reads what Go sends, and a client of the
+	// generated types sends that.
+	if read == gojson.AsJSON && sent != gojson.AsJSON {
+		read = sent
+	}
+	var form JSONForm
+	switch read {
+	case gojson.AsText:
+		form.Kind = KindText
+	case gojson.AsJSON:
+		form.Kind = KindJSON
+	}
+	if sent != read {
+		switch sent {
+		case gojson.AsText:
+			form.Written = "string"
+		default:
+			form.Written = "unknown"
+		}
+	}
+	return form
+}
+
+// typesMethods is [gojson.ReflectMethods] for go/types.
+func typesMethods(t types.Type) gojson.Methods {
+	if _, ok := t.Underlying().(*types.Interface); ok {
+		return gojson.Methods{}
+	}
+	receiver := func(name string, matches func(*types.Signature) bool) gojson.Receiver {
+		// A nil package finds exported names alone. A method that only the
+		// pointer type has is reported as indirect.
+		has := gojson.ValueMethod
+		obj, _, indirect := types.LookupFieldOrMethod(t, false, nil, name)
+		if obj == nil && indirect {
+			has = gojson.PointerMethod
+			obj, _, _ = types.LookupFieldOrMethod(t, true, nil, name)
+		}
+		if method, ok := obj.(*types.Func); ok && matches(method.Signature()) {
+			return has
+		}
+		return gojson.NoMethod
+	}
+	return gojson.Methods{
+		MarshalJSON:   max(receiver("MarshalJSON", marshals), receiver("MarshalJSONTo", takesJSONText("Encoder"))),
+		MarshalText:   receiver("MarshalText", marshals),
+		UnmarshalJSON: max(receiver("UnmarshalJSON", unmarshals), receiver("UnmarshalJSONFrom", takesJSONText("Decoder"))),
+		UnmarshalText: receiver("UnmarshalText", unmarshals),
+	}
+}
+
+func isByteSlice(t types.Type) bool {
+	return types.Identical(t, types.NewSlice(types.Typ[types.Byte]))
+}
+
+func isError(t types.Type) bool { return types.Identical(t, types.Universe.Lookup("error").Type()) }
+
+// marshals reports whether s is func() ([]byte, error).
+func marshals(s *types.Signature) bool {
+	return s.Params().Len() == 0 && s.Results().Len() == 2 && isByteSlice(s.Results().At(0).Type()) && isError(s.Results().At(1).Type())
+}
+
+// unmarshals reports whether s is func([]byte) error.
+func unmarshals(s *types.Signature) bool {
+	return !s.Variadic() && s.Params().Len() == 1 && s.Results().Len() == 1 && isByteSlice(s.Params().At(0).Type()) && isError(s.Results().At(0).Type())
+}
+
+// takesJSONText reports whether a signature takes a pointer to the
+// encoding/json/jsontext type name and returns an error.
+func takesJSONText(name string) func(*types.Signature) bool {
+	return func(s *types.Signature) bool {
+		if s.Params().Len() != 1 || s.Results().Len() != 1 || !isError(s.Results().At(0).Type()) {
+			return false
+		}
+		ptr, ok := types.Unalias(s.Params().At(0).Type()).(*types.Pointer)
+		if !ok {
+			return false
+		}
+		named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+		return ok && named.Obj().Name() == name && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "encoding/json/jsontext"
+	}
+}
+
+// typesDecodesByMethod is [gojson.DecodesByMethod] for t and what its
+// pointers lead to.
+func typesDecodesByMethod(t types.Type) bool {
+	if gojson.MethodsByType {
+		return true
+	}
+	pointed := false
+	for {
+		t = types.Unalias(t)
+		_, named := t.(*types.Named)
+		ptr, ok := t.Underlying().(*types.Pointer)
+		if !ok {
+			return named && !pointed
+		}
+		if !named {
+			if _, pointer := ptr.Elem().Underlying().(*types.Pointer); !pointer {
+				return true
+			}
+		}
+		pointed, t = true, ptr.Elem()
+	}
+}
+
+// typesForm returns the form of a value of type t, which may be a pointer.
+// addressable reports that a slice holds the value.
+func typesForm(t types.Type, addressable bool) JSONForm {
+	target := t
+	for depth := 0; ; depth++ {
+		ptr, ok := target.Underlying().(*types.Pointer)
+		if !ok {
+			break
+		}
+		if depth > 100 {
+			return JSONForm{} // a pointer to itself
+		}
+		target, addressable = ptr.Elem(), true
+	}
+	byMethod := typesDecodesByMethod(t)
+	if named, ok := types.Unalias(target).(*types.Named); ok {
+		if ts := wellKnownTSTypes[TypeID(named.Obj())]; ts != "" {
+			return wellKnownForm(ts, byMethod || ts == "number")
+		}
+	}
+	return ValueForm(typesMethods(target), isStringKind(target), addressable, byMethod)
+}
+
+func typesKeyForm(t types.Type) JSONForm { return KeyForm(typesMethods(t), isStringKind(t)) }
+
+func isStringKind(t types.Type) bool {
+	basic, ok := t.Underlying().(*types.Basic)
+	return ok && basic.Info()&types.IsString != 0
+}
+
+// pointed returns what the pointers of t lead to, without following an alias
+// that is no pointer.
+func pointed(t types.Type) types.Type {
+	for {
+		ptr, ok := t.Underlying().(*types.Pointer)
+		if !ok {
+			return t
+		}
+		t = ptr.Elem()
+	}
+}
+
+// ownShape returns the type of t, which has the form given. It has a
+// declaration where a type of its kind without the methods has one.
+func (m *Mapper) ownShape(t types.Type, form JSONForm, written bool) Type {
+	target := pointed(t)
+	if alias, ok := target.(*types.Alias); ok && t != target {
+		return m.shape(alias, written)
+	}
+	named, ok := target.(*types.Named)
+	tree := form.Tree(func() Type {
+		if ok && wellKnownTSTypes[TypeID(named.Obj())] != "" {
+			return m.kindShape(named.Underlying(), written)
+		}
+		return m.kindShape(target, written)
+	})
+	if !ok || form.Written != "" || named.TypeArgs().Len() > 0 || named.TypeParams().Len() > 0 {
+		return tree
+	}
+	id, name := TypeID(named.Obj()), named.Obj().Name()
+	meta, known := m.metas[id]
+	if _, basic := named.Underlying().(*types.Basic); basic && !known {
+		return tree
+	}
+	if !m.seen[id] {
+		m.seen[id] = true
+		m.defs[id] = TypeDef{ID: id, PkgPath: pkgPath(named.Obj()), PkgName: pkgName(named.Obj()), Name: name, Kind: TypeDefAlias,
+			Alias: WithGo(tree, m.goInfo(named, tree)), Comment: meta.Comment}
+	}
+	return m.ref(id, name)
+}
+
+// elementTree returns the tree of t as the element of a slice, whose pointer
+// methods the encoder calls.
+func (m *Mapper) elementTree(t types.Type, written bool) Type {
+	form := typesForm(t, true)
+	if form == typesForm(t, false) {
+		if written {
+			return m.argument(t)
+		}
+		return m.Tree(t)
+	}
+	tree := m.ownShape(t, form, written)
+	info := m.goInfo(t, tree)
+	if form.Kind != "" {
+		info.GoKind = form.Kind
+	}
+	if tree = WithGo(tree, info); written {
+		return Public(tree)
+	}
+	return tree
+}
+
+// keyTree returns the tree of t as the key of a map.
+func (m *Mapper) keyTree(t types.Type, written bool) Type {
+	form := typesKeyForm(t)
+	if form == typesForm(t, false) || wellKnownKey(t) {
+		if written {
+			return m.argument(t)
+		}
+		return m.Tree(t)
+	}
+	tree := form.Tree(func() Type { return m.kindShape(t, written) })
+	info := m.goInfo(t, tree)
+	if info.GoKind = form.Kind; info.GoKind == "" {
+		info.GoKind = basicKind(t)
+	}
+	if tree = WithGo(tree, info); written {
+		return Public(tree)
+	}
+	return tree
+}
+
+// wellKnownKey reports whether t is time.Time, whose text the schema knows.
+func wellKnownKey(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	return ok && TypeID(named.Obj()) == "time.Time"
+}
+
+// ReflectForm is typesForm for reflection.
+func ReflectForm(t reflect.Type, addressable bool) JSONForm {
+	target, pointed, byMethod := t, false, false
+	for depth := 0; ; depth++ {
+		byMethod = byMethod || gojson.MethodsByType || gojson.DecodesByMethod(target, pointed)
+		if target.Kind() != reflect.Pointer {
+			break
+		}
+		if depth > 100 {
+			return JSONForm{} // a pointer to itself
+		}
+		target, pointed, addressable = target.Elem(), true, true
+	}
+	if ts := ReflectWellKnownTS(target); ts != "" {
+		return wellKnownForm(ts, byMethod || ts == "number")
+	}
+	return ValueForm(gojson.ReflectMethods(target), target.Kind() == reflect.String, addressable, byMethod)
+}
+
+// ReflectKeyForm is typesKeyForm for reflection.
+func ReflectKeyForm(t reflect.Type) JSONForm {
+	return KeyForm(gojson.ReflectMethods(t), t.Kind() == reflect.String)
+}
+
+// Well-known reflect types are compared by identity rather than by package
+// path and name: since Go 1.27 json.RawMessage is an alias of jsontext.Value,
+// so its reflect.Type reports the jsontext package. Identity comparison is
+// correct on every toolchain and also covers direct jsontext.Value usage.
+var reflectWellKnown = map[reflect.Type]struct{ ts, kind string }{
+	reflect.TypeFor[time.Time]():       {"string", "time.Time"},
+	reflect.TypeFor[json.RawMessage](): {"unknown", "json.RawMessage"},
+	reflect.TypeFor[json.Number]():     {"number", "json.Number"},
+}
+
+// ReflectWellKnownTS returns the TypeScript type of a type of the standard
+// library whose schema the generator knows, or "".
+func ReflectWellKnownTS(t reflect.Type) string { return reflectWellKnown[t].ts }
+
+// ReflectWellKnownKind returns the Go kind of such a type, or "".
+func ReflectWellKnownKind(t reflect.Type) string { return reflectWellKnown[t].kind }
+
+// unknownZero reports whether the Go zero of t holds a string that only the
+// methods of its type can write.
+func unknownZero[T comparable](t T, fields FieldAdapter[T], kind func(T) string, array func(T) (T, bool)) bool {
+	switch kind(t) {
+	case KindText:
+		return true
+	case "array":
+		if elem, ok := array(t); ok {
+			return unknownZero(elem, fields, kind, array)
+		}
+	case "struct":
+		if _, isStruct, pointer := fields.Struct(t); !isStruct || pointer {
+			return false
+		}
+		return slices.ContainsFunc(FieldTypes(t, fields), func(t T) bool { return unknownZero(t, fields, kind, array) })
+	}
+	return false
+}
+
+func typesUnknownZero(t types.Type) bool {
+	return unknownZero(t, structFields(), func(t types.Type) string {
+		if isPointer(t) {
+			return ""
+		}
+		return goKind(t)
+	}, func(t types.Type) (types.Type, bool) {
+		array, ok := t.Underlying().(*types.Array)
+		if !ok {
+			return nil, false
+		}
+		return array.Elem(), array.Len() > 0
+	})
+}
+
+// ReflectUnknownZero is typesUnknownZero for reflection.
+func ReflectUnknownZero(t reflect.Type, fields FieldAdapter[reflect.Type]) bool {
+	return unknownZero(t, fields, func(t reflect.Type) string {
+		if t.Kind() == reflect.Pointer {
+			return ""
+		}
+		if form := ReflectForm(t, false); form.Kind != "" {
+			return form.Kind
+		}
+		return t.Kind().String()
+	}, func(t reflect.Type) (reflect.Type, bool) { return t.Elem(), t.Len() > 0 })
+}
+
+// typesHoldsPointer reports whether a value of t, whose values Go compares,
+// holds a pointer in place.
+func typesHoldsPointer(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Pointer, *types.Chan, *types.Interface:
+		return true
+	case *types.Array:
+		return typesHoldsPointer(u.Elem())
+	case *types.Struct:
+		for field := range u.Fields() {
+			if typesHoldsPointer(field.Type()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func reflectHoldsPointer(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Chan, reflect.Interface, reflect.UnsafePointer:
+		return true
+	case reflect.Array:
+		return reflectHoldsPointer(t.Elem())
+	case reflect.Struct:
+		for i := range t.NumField() {
+			if reflectHoldsPointer(t.Field(i).Type) {
+				return true
+			}
+		}
+	}
+	return false
+}

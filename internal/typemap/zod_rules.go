@@ -366,7 +366,7 @@ func zodRuleWithoutCheck(f Field, rule ValidateRule) bool {
 		return isNumericField(f)
 	case "required":
 		// A decoded []byte is never nil, so required only tests presence.
-		return info.IsPointer || info.GoKind == "slice" || info.GoKind == "map" || info.GoKind == "[]byte"
+		return info.IsPointer || ownKind(info.GoKind) || info.GoKind == "slice" || info.GoKind == "map" || info.GoKind == "[]byte"
 	}
 	return false
 }

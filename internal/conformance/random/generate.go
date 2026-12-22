@@ -84,9 +84,6 @@ func (g *generator) leaf() Expr {
 	case n < 87:
 		return Name{Text: pick(g, "time.Duration", "sql.NullString")}
 	}
-	if open(judge.SelfWritten) {
-		return Name{Text: "string"}
-	}
 	return Name{Text: pick(g, selfWritten...)}
 }
 
@@ -127,9 +124,6 @@ func (g *generator) collection(depth int) Expr {
 		return Array{1 + g.r.IntN(3), g.expr(depth-1, false)}
 	}
 	key := pick(g, keyKinds...)
-	if open(judge.SelfWritten) && strings.Contains(key, ".") {
-		key = "string"
-	}
 	return Map{Name{Text: key}, g.expr(depth-1, true)}
 }
 
@@ -167,7 +161,9 @@ func (g *generator) named(depth int) Expr {
 		d.Body = g.collection(depth - 1)
 	case n < 85:
 		d.Body = Pointer{g.expr(depth-1, true)}
-		if rawMessage(d.Body) && open(judge.DefinedPointers) {
+		if t := target(d.Body); t == nil || kindOf(t) == selfish {
+			// The original decoder of encoding/json does not call methods
+			// through a defined pointer, so Go does not read what it writes.
 			d.Body = Pointer{Name{Text: "string"}}
 		}
 	default:
@@ -388,8 +384,8 @@ func target(e Expr) Expr {
 func (g *generator) rules(e Expr, before []Field) []string {
 	var rules []string
 	k := kindOf(e)
-	// The rules that ask whether an array is all zero fail generation where it
-	// holds JSON as written. zod-validation.md says so.
+	// The rules that ask whether an array is all zero fail generation there.
+	// zod-validation.md says so.
 	if k == array && holdsRaw(e, nil) {
 		return nil
 	}
@@ -455,12 +451,13 @@ func rawMessage(e Expr) bool {
 	return ok && (n.Text == "any" || n.Text == "json.RawMessage")
 }
 
-// holdsRaw reports whether a value of e holds a json.RawMessage in place.
+// holdsRaw reports whether a value of e holds JSON that the generator cannot
+// tell from a zero value: a json.RawMessage or a type that writes itself.
 func holdsRaw(e Expr, seen []*Decl) bool {
 	switch n := e.(type) {
 	case Name:
 		if n.Decl == nil {
-			return n.Text == "json.RawMessage"
+			return kindOf(n) == selfish && n.Text != "time.Time"
 		}
 		if slices.Contains(seen, n.Decl) {
 			return false

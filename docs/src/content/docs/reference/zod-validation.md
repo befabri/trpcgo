@@ -52,7 +52,7 @@ Checks follow validator v10.30.6 or newer and are tested on Go 1.26 and Go 1.27.
 - Element rules run only after `dive`. JSON type and range checks always apply.
 - Element keys match field names exactly, as strict input requires.
 - A `time.Time` element is zero only when it is Go's zero time in UTC, as `reflect.Value.IsZero` sees it. Fractional digits after the ninth are dropped, and any explicit offset, even `+00:00`, makes the value nonzero.
-- Zero-value rules that depend on fields JSON cannot set, or on the zero values of `json.Number` and `json.RawMessage`, fail generation.
+- Zero-value rules that depend on fields JSON cannot set, on the zero values of `json.Number` and `json.RawMessage`, or on a type that marshals itself fail generation. A short array of types that marshal themselves as text stays short, and Go fills it up.
 
 ## Cross-Field Rules
 
@@ -98,6 +98,15 @@ The TypeScript property is a string, and the schema validates the integer with `
 - `time.Time` accepts Go's JSON timestamp grammar, including offsets, comma fractions, and the other spellings Go accepts. Parsing keeps the original string, and comparisons use its offset and full nanosecond precision.
 - Go's `time.Time.UnmarshalJSON` can tell escaped timestamp characters from literal ones. `JSON.parse` has already decoded them, so schemas cannot.
 - `min`, `max`, `gt`, `gte`, `lt`, and `lte` on `time.Time` compare with the server's current time in Go and become comments in the schema.
+
+## Types That Marshal Themselves
+
+- The schema follows the method Go reads the type with: any string for `UnmarshalText`, any JSON for `UnmarshalJSON`. Which strings are valid, only the server knows.
+- A `tstype` on such a field, or on an `any` field, is the type of the parsed value. The schema checks nothing more for it.
+- A string type with text methods stays a string with its constants and rules.
+- A type that Go does not read as it writes it, for example with `MarshalText` alone, has the TypeScript type of what Go sends and a schema of what Go reads.
+- The rules of the field and of the type's own fields see the value the method made, so they run on the server alone and become comments. `required` and the omission tags still apply to a pointer.
+- `required`, `omitempty` and `omitzero` on a fixed array of such types fail generation: how the zero value is written is unknown.
 
 ## Go Versions
 

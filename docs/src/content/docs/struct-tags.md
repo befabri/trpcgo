@@ -41,7 +41,7 @@ Optional fields allow omission; they do not automatically include `null`. A nil 
 
 ## TypeScript Overrides
 
-Use `tstype` when Go's default type mapping needs help.
+Use `tstype` when Go's default type mapping needs help, such as for a type with its own `MarshalJSON`, which is `unknown` otherwise.
 
 ```go
 type User struct {

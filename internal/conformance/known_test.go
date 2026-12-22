@@ -6,11 +6,7 @@ import "github.com/befabri/trpcgo/internal/gojson"
 // the number of the issue in known-issues.md. A type that starts to pass
 // fails the test until it is removed here, so the list stays true.
 var known = map[string]int{
-	"UUIDInput": 24, "UUIDsInput": 24, "UUIDRulesInput": 24, "NullUUIDInput": 24, "DecimalInput": 24,
-	"NullInput": 24, "BigIntInput": 24, "AddrInput": 24, "IPInput": 24, "URLInput": 24, "LevelInput": 24,
-	"ColorInput": 24, "MoneyInput": 24, "EitherInput": 24, "EmbedsTimeInput": 24, "EmbedsMoneyInput": 24,
-	"EmbedsColorInput": 24, "NamesMoneyInput": 24,
-	"UUIDKeysInput": 2, "AddrKeysInput": 2, "TimeInput": 2, "LevelKeysInput": 2,
+	"ColorInput": 22, "IPInput": 5,
 	"RequiredAnyInput":     3,
 	"ProtoKeysInput":       5,
 	"EmailNumberInput":     7,
@@ -37,9 +33,6 @@ func init() {
 	// The two decoders of encoding/json disagree about these.
 	if gojson.EmbedOption {
 		known["JSONEmbedInput"] = 4
-	}
-	if !gojson.MethodsByType {
-		known["DefinedPointerInput"] = 41
 	}
 	if gojson.LenientQuotedNumber {
 		known["QuotedNumberInput"] = 6

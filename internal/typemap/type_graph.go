@@ -154,9 +154,13 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 		t = types.Unalias(declared)
 	}
 	info.GoType = types.TypeString(t, func(p *types.Package) string { return p.Name() })
+	if ownKind(info.GoKind) {
+		return info // Nothing outside its methods knows what it holds.
+	}
 	if a, ok := t.Underlying().(*types.Array); ok {
 		length := a.Len()
 		info.ArrayLen = &length
+		info.UnknownZero = typesUnknownZero(a.Elem())
 	}
 	if n, ok := t.(*types.Named); ok {
 		id := TypeID(n.Obj())
@@ -167,7 +171,7 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 		m.describing.Set(t, true)
 		defer m.describing.Delete(t)
 	}
-	if ref, ok := tree.(Ref); ok && !closed {
+	if ref, ok := Validated(tree).(Ref); ok && !closed {
 		if _, ok := expansion(ref); ok {
 			return info // Info reads the children from ref.Zod.
 		}
@@ -177,7 +181,7 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 				info.Element = m.element(t)
 			}
 		case *types.Map:
-			info.Key, info.Element = m.Tree(u.Key()), m.element(t)
+			info.Key, info.Element = m.keyTree(u.Key(), false), m.element(t)
 		case *types.Struct:
 			// An alias of an anonymous struct cannot refer to itself: its
 			// cycles pass through a defined pointer. The reference behind
@@ -203,7 +207,11 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 // generic instance name the parameters of its declaration.
 func (m *Mapper) element(t types.Type) Type {
 	elem := func(t types.Type) Type {
-		return m.Tree(t.Underlying().(interface{ Elem() types.Type }).Elem())
+		elem := t.Underlying().(interface{ Elem() types.Type }).Elem()
+		if _, slice := t.Underlying().(*types.Slice); slice {
+			return m.elementTree(elem, false)
+		}
+		return m.Tree(elem)
 	}
 	named, ok := t.(*types.Named)
 	if !ok || named.TypeArgs().Len() == 0 {

@@ -311,7 +311,7 @@ func applyValidateRules(f *Field, rules []ValidateRule) {
 // asks again.
 func InvalidZodScopeRules(scope ValidationScope, t Type) []ValidateRule {
 	info := Info(t)
-	invalid := InvalidZodRules(scope.Rules, info.GoKind)
+	invalid := InvalidZodRules(scope.Rules, info)
 	if scope.Keys != nil {
 		invalid = append(invalid, InvalidZodScopeRules(*scope.Keys, info.Key)...)
 	}

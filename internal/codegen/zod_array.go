@@ -28,6 +28,17 @@ function $goMergeFixedArray(raw: unknown, previous: unknown, length: number, zer
   }
   return result;
 }
+
+// Go fills an array up with zero values. Only the methods of a type that
+// marshals itself know how to write its zero, so the elements that are not
+// there stay out, and Go adds them.
+function $goShortArray<S extends z.core.$ZodType>(schema: S, length: number, decode: (value: unknown) => unknown) {
+  return z.pipe(z.transform<z.core.input<S>, unknown>((input) => $goMergeArray($goFirst(input, length), decode)), schema);
+}
+
+function $goFirst(raw: unknown, length: number): unknown {
+  return Array.isArray(raw) ? raw.slice(0, length) : raw;
+}
 `)
 	for _, name := range order {
 		def, ok := defs[name]
@@ -122,7 +133,7 @@ func zodZeroValue(field typemap.Field) string {
 		return zodZeroObject(*info.Inline)
 	}
 	switch info.GoKind {
-	case "map", "slice", "[]byte", "unknown", "json.RawMessage":
+	case "map", "slice", "[]byte", "unknown", "json.RawMessage", typemap.KindJSON:
 		return "null"
 	case "string":
 		return `""`
@@ -154,6 +165,10 @@ func zodWrapFixedArray(schema string, field, element typemap.Field) string {
 	if field.Go().ArrayLen == nil {
 		return schema
 	}
+	if field.Go().UnknownZero {
+		merge := zodMergePredicate(element, "value", "undefined", 0)
+		return "$goShortArray(" + schema + ", " + strconv.FormatInt(*field.Go().ArrayLen, 10) + ", " + typemap.ZodParameters([]string{"value"}, merge) + " => " + merge + ")"
+	}
 	merge := zodMergePredicate(element, "value", "previous", 0)
 	return "$goFixedArray(" + schema + ", " + strconv.FormatInt(*field.Go().ArrayLen, 10) + ", () => " + zodZeroValue(element) + ", " + typemap.ZodParameters([]string{"value", "previous"}, merge) + " => " + merge + ")"
 }
@@ -169,7 +184,7 @@ func zodArrayTypes(declarations []typemap.TypeDef, defs map[string]typemap.TypeD
 	var visitField func(typemap.Field, bool, []string)
 	visitDefinition := func(def typemap.TypeDef, context bool, params []string) {
 		for _, field := range def.Fields {
-			if field.ZodOmit {
+			if field.ZodOmit || zodTaggedUnknown(field) {
 				if public.arrays == nil {
 					public.arrays = newGoArrayPlan(declarations)
 					public.types = make(map[string]typemap.TypeDef)
@@ -550,6 +565,8 @@ func validateZodArrayRules(field typemap.Field) error {
 			return nil
 		}
 		switch d.Kind {
+		case typemap.KindText, typemap.KindJSON:
+			return fmt.Errorf("array zero-value validation cannot tell how a type that marshals itself writes its Go zero")
 		case "json.Number", "json.RawMessage":
 			return fmt.Errorf("array zero-value validation cannot distinguish the Go zero of %s from its JSON representation", d.Kind)
 		case "map", "slice", "interface", "unknown":

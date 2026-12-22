@@ -41,7 +41,7 @@ func init() {
 		judge.Of[SharedAliasInput](),
 		judge.Of[PointerBaseInput](`{"n":1}`, `{"id":1,"m":"a","n":1}`),
 		judge.Of[ShadowedRuleInput](`{"f":"","g":"abc"}`),
-		judge.Of[DefinedPointerInput](`{"raw":"AQI=","at":{}}`, `{"raw":{"a":1},"at":{}}`, `{"raw":[1,2],"at":"2026-01-02T03:04:05Z"}`),
+		judge.OneWay[DefinedPointerInput](`{"raw":"AQI="}`, `{"raw":{"a":1}}`, `{"raw":[1,2]}`),
 		judge.Of[AliasListInput](`[{"id":0}]`, `[{"id":1}]`), judge.Of[AliasMapInput](`{"a":{"id":0}}`),
 		judge.Of[ComparedZeroInput](`{}`, `{"i":2}`, `{"i":1,"f":1.5}`, `{"e":0}`),
 	)
@@ -321,13 +321,10 @@ type ComparedZeroInput struct {
 
 type RawPointer *json.RawMessage
 
-type TimePointer *time.Time
-
 // DefinedPointerInput: a defined pointer hides the methods of what it points
 // to from the original decoder.
 type DefinedPointerInput struct {
-	Raw RawPointer  `json:"raw"`
-	At  TimePointer `json:"at"`
+	Raw RawPointer `json:"raw"`
 }
 
 type AliasOfBase = Base

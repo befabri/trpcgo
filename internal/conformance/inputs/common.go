@@ -7,6 +7,7 @@ package inputs
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"math/big"
 	"net"
 	"net/netip"
@@ -41,7 +42,7 @@ func init() {
 		judge.Of[TimeInput](),
 		judge.Of[LevelInput](), judge.Of[LevelKeysInput](),
 		judge.Of[ColorInput](), judge.Of[MoneyInput](), judge.Of[EitherInput](),
-		judge.Of[EmbedsTimeInput](), judge.Of[EmbedsMoneyInput](), judge.Of[EmbedsColorInput](), judge.Of[NamesMoneyInput](),
+		judge.Of[EmbedsInput](), judge.OneWay[StatusOutput](), judge.Of[RoleInput](), judge.Of[SettingsInput](),
 	)
 }
 
@@ -161,7 +162,7 @@ func (l *Level) UnmarshalText(text []byte) error {
 	case "WARN":
 		*l = 1
 	default:
-		return &json.UnsupportedValueError{Str: string(text)}
+		return fmt.Errorf("unknown level %q", text)
 	}
 	return nil
 }
@@ -189,11 +190,19 @@ type ColorInput struct {
 	By    map[Color]Color `json:"by"`
 }
 
+// decode is json.Unmarshal with an error that tells it from the decoder's own.
+func decode(data []byte, v any) error {
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("inputs: %s", err)
+	}
+	return nil
+}
+
 // Money writes itself as JSON through pointer receivers alone.
 type Money struct{ cents int64 }
 
 func (m *Money) MarshalJSON() ([]byte, error)    { return json.Marshal(m.cents) }
-func (m *Money) UnmarshalJSON(data []byte) error { return json.Unmarshal(data, &m.cents) }
+func (m *Money) UnmarshalJSON(data []byte) error { return decode(data, &m.cents) }
 
 type MoneyInput struct {
 	Value   Money   `json:"value"`
@@ -218,7 +227,7 @@ func (e *Either) UnmarshalJSON(data []byte) error {
 	if json.Unmarshal(data, &e.text) == nil {
 		return nil
 	}
-	return json.Unmarshal(data, &e.number)
+	return decode(data, &e.number)
 }
 
 type EitherInput struct {
@@ -226,8 +235,8 @@ type EitherInput struct {
 	Tagged Either `json:"tagged" tstype:"string | number"`
 }
 
-// EmbedsTimeInput marshals as a timestamp: the method of time.Time is promoted.
-type EmbedsTimeInput struct {
+// EmbedsTime marshals as a timestamp: the method of time.Time is promoted.
+type EmbedsTime struct {
 	time.Time
 	Name string `json:"name"`
 }
@@ -238,16 +247,11 @@ type Amount struct {
 }
 
 func (a Amount) MarshalJSON() ([]byte, error)     { return json.Marshal(a.Value) }
-func (a *Amount) UnmarshalJSON(data []byte) error { return json.Unmarshal(data, &a.Value) }
+func (a *Amount) UnmarshalJSON(data []byte) error { return decode(data, &a.Value) }
 
-type EmbedsMoneyInput struct {
+type EmbedsAmount struct {
 	Amount
 	Currency string `json:"currency"`
-}
-
-type EmbedsColorInput struct {
-	Code
-	Other int `json:"other"`
 }
 
 // Code is a struct whose text method is promoted by what embeds it.
@@ -258,8 +262,69 @@ type Code struct {
 func (c Code) MarshalText() ([]byte, error)     { return []byte(c.Text), nil }
 func (c *Code) UnmarshalText(text []byte) error { c.Text = string(text); return nil }
 
-// NamesMoneyInput embeds a marshaler under a name, which promotes its method too.
-type NamesMoneyInput struct {
-	Total  EmbedsMoneyInput `json:"total"`
-	Amount Amount           `json:"amount"`
+type EmbedsCode struct {
+	Code
+	Other int `json:"other"`
+}
+
+// EmbedsInput holds structs with the methods of what they embed.
+type EmbedsInput struct {
+	Time   EmbedsTime   `json:"time"`
+	Amount EmbedsAmount `json:"amount"`
+	Code   EmbedsCode   `json:"code"`
+	Plain  Amount       `json:"plain"`
+}
+
+// Status is written as text and read as a number: it has one of the two
+// methods.
+type Status int
+
+func (s Status) MarshalText() ([]byte, error) { return []byte("on"), nil }
+
+type StatusOutput struct {
+	Value Status   `json:"value"`
+	List  []Status `json:"list"`
+}
+
+// Role is a string that checks what it reads. Its JSON is that of a string.
+type Role string
+
+const (
+	Admin  Role = "admin"
+	Editor Role = "editor"
+)
+
+func (r *Role) UnmarshalText(text []byte) error {
+	if string(text) == "nobody" {
+		return fmt.Errorf("inputs: unknown role")
+	}
+	*r = Role(text)
+	return nil
+}
+
+type RoleInput struct {
+	Role  Role         `json:"role" validate:"oneof=admin editor"`
+	By    map[Role]int `json:"by"`
+	Maybe *Role        `json:"maybe,omitempty" validate:"omitempty,min=2"`
+}
+
+// Settings reads defaults for what is not there, and is written by its
+// fields.
+type Settings struct {
+	Size  int    `json:"size"`
+	Color string `json:"color"`
+}
+
+func (s *Settings) UnmarshalJSON(data []byte) error {
+	type plain Settings
+	p := plain{Size: 10, Color: "red"}
+	if err := decode(data, &p); err != nil {
+		return err
+	}
+	*s = Settings(p)
+	return nil
+}
+
+type SettingsInput struct {
+	Settings Settings `json:"settings"`
 }

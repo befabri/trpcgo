@@ -332,7 +332,7 @@ func zodEqualityKey(d *GoEqualityType, value, index string, quoted bool) string 
 	}
 	key := ""
 	switch d.Kind {
-	case "string":
+	case "string", KindText:
 		key = `["string", ` + ZodGoStringValue("("+input+` ?? "")`) + "]"
 	case "bool":
 		key = `["bool", Boolean(` + input + ")]"

@@ -42,6 +42,9 @@ var zodGoKindBases = map[string]string{
 	"float64": "z.float64()",
 	"string":  "z.string()",
 	"bool":    "z.boolean()",
+	// The methods of the type decide which strings or which JSON they read.
+	KindText: "z.string()",
+	KindJSON: "z.unknown()",
 }
 
 var zodTSBases = map[string]string{
@@ -61,7 +64,11 @@ const (
 
 // ZodType converts a field to a schema while preserving its JSON wire value.
 func ZodType(f Field, style ZodStyle) string {
-	base := ZodBaseForTSType(f.Primitive(), f.Go().GoKind)
+	return ZodTypeFrom(ZodBaseForTSType(f.Primitive(), f.Go().GoKind), f, style)
+}
+
+// ZodTypeFrom is ZodType with a base of the caller's choice.
+func ZodTypeFrom(base string, f Field, style ZodStyle) string {
 	if base == "" {
 		return ""
 	}
@@ -587,14 +594,14 @@ func UnsupportedZodRules(rules []ValidateRule) []ValidateRule {
 // InvalidZodRules returns validate rules that are recognized but cannot be
 // emitted safely as Zod code, for example numeric constraints with non-numeric
 // parameters.
-func InvalidZodRules(rules []ValidateRule, goKind string) []ValidateRule {
+func InvalidZodRules(rules []ValidateRule, info GoInfo) []ValidateRule {
 	var invalid []ValidateRule
 	for _, r := range rules {
 		if len(r.Alternatives) > 0 {
-			invalid = append(invalid, InvalidZodRules(r.Alternatives, goKind)...)
+			invalid = append(invalid, InvalidZodRules(r.Alternatives, info)...)
 			continue
 		}
-		if invalidZodRule(r, goKind) {
+		if invalidZodRule(r, info.GoKind) || r.Tag == "required" && ownKind(info.GoKind) && !info.IsPointer {
 			invalid = append(invalid, r)
 		}
 	}
@@ -616,8 +623,14 @@ func invalidZodRule(rule ValidateRule, goKind string) bool {
 	if goKind == "json.Number" {
 		goKind = "string"
 	}
+	if ownKind(goKind) {
+		// The rules see the Go value, which only its methods can read from
+		// the JSON. A pointer to it can be nil all the same, so required and
+		// the omissions stay.
+		return supportedZodTags[rule.Tag] != 0 && !zodStructuralTags[rule.Tag] && rule.Tag != "required"
+	}
 	if len(rule.Alternatives) > 0 {
-		return len(InvalidZodRules(rule.Alternatives, goKind)) > 0 || len(UnsupportedZodRules(rule.Alternatives)) > 0
+		return len(InvalidZodRules(rule.Alternatives, GoInfo{GoKind: goKind})) > 0 || len(UnsupportedZodRules(rule.Alternatives)) > 0
 	}
 	if _, format := zodFormats[rule.Tag]; format && goKind != "" && goKind != "string" && goKind != "json.Number" {
 		return !((rule.Tag == "numeric" || rule.Tag == "number") && isNumericKind(goKind))

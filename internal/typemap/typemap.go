@@ -527,6 +527,18 @@ func distinctTypes(list []types.Type) []types.Type {
 // shape returns the type t is written as. Its children are trees a schema
 // validates, or for a type that is only written, arguments.
 func (m *Mapper) shape(t types.Type, written bool) Type {
+	if alias, ok := t.(*types.Alias); ok {
+		return m.aliasTree(alias, written)
+	}
+	if form := typesForm(t, false); !form.ByKind() {
+		return m.ownShape(t, form, written)
+	}
+	return m.kindShape(t, written)
+}
+
+// kindShape is shape for a type that encoding/json writes and reads by its
+// kind.
+func (m *Mapper) kindShape(t types.Type, written bool) Type {
 	child := m.Tree
 	if written {
 		child = m.argument
@@ -547,12 +559,12 @@ func (m *Mapper) shape(t types.Type, written bool) Type {
 		if basic, ok := types.Unalias(t.Elem()).Underlying().(*types.Basic); ok && basic.Kind() == types.Byte {
 			return Prim{Name: "string"}
 		}
-		return Array{Elem: child(t.Elem())}
+		return Array{Elem: m.elementTree(t.Elem(), written)}
 	case *types.Array:
 		return Array{Elem: child(t.Elem())}
 	case *types.Map:
-		record := Record{Key: child(t.Key()), Value: child(t.Elem())}
-		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[TypeID(named.Obj())].ConstValues) > 0 {
+		record := Record{Key: m.keyTree(t.Key(), written), Value: child(t.Elem())}
+		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[TypeID(named.Obj())].ConstValues) > 0 && typesKeyForm(named).ByKind() {
 			record.Partial = true
 		}
 		return record
@@ -1146,6 +1158,10 @@ func isPointer(t types.Type) bool {
 // pointers: a well-known type such as time.Time, a basic kind, or a composite
 // kind such as "slice".
 func goKind(t types.Type) string {
+	form := typesForm(t, false)
+	if form.Kind != "" {
+		return form.Kind
+	}
 	seen := make(map[types.Type]bool)
 	// Resolve aliases at every pointer level; aliases of pointers have the
 	// same validator semantics as the pointer they name.
@@ -1167,15 +1183,17 @@ func goKind(t types.Type) string {
 		t = ptr.Elem()
 	}
 
-	if named, ok := t.(*types.Named); ok {
-		if obj := named.Obj(); obj.Pkg() != nil {
-			fullPath := obj.Pkg().Path() + "." + obj.Name()
-			if kind := wellKnownGoKinds[fullPath]; kind != "" {
-				return kind
-			}
+	if named, ok := t.(*types.Named); ok && form.ByKind() {
+		if kind := wellKnownGoKinds[TypeID(named.Obj())]; kind != "" {
+			return kind
 		}
 	}
+	return basicKind(t)
+}
 
+// basicKind returns the kind of a type that is no pointer, whatever its
+// methods are.
+func basicKind(t types.Type) string {
 	switch u := t.Underlying().(type) {
 	case *types.Basic:
 		if kind := basicKindNames[u.Kind()]; kind != "" {

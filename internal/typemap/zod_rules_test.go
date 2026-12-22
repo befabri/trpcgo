@@ -82,13 +82,13 @@ func TestRulesAreTypeChecked(t *testing.T) {
 		{"bool", "eq", "perhaps"}, {"string", "min", "0); malicious()"},
 	} {
 		rule := ValidateRule{Tag: tc.tag, Param: tc.param}
-		if len(InvalidZodRules([]ValidateRule{rule}, tc.kind)) != 1 {
+		if len(InvalidZodRules([]ValidateRule{rule}, GoInfo{GoKind: tc.kind})) != 1 {
 			t.Errorf("%s on %s not diagnosed", tc.tag, tc.kind)
 		}
 	}
 	for _, kind := range []string{"int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64"} {
 		rules := []ValidateRule{{Tag: "numeric"}}
-		if len(InvalidZodRules(rules, kind)) != 0 {
+		if len(InvalidZodRules(rules, GoInfo{GoKind: kind})) != 0 {
 			t.Errorf("numeric on %s diagnosed as invalid", kind)
 		}
 		f := Field{Tree: Prim{Name: "number", Go: &GoInfo{GoKind: kind}}, Validate: rules}

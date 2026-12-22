@@ -28,6 +28,16 @@ type Type struct {
 	typ      reflect.Type
 	register func(*trpcgo.Router) error
 	texts    []string
+	oneWay   bool
+}
+
+// OneWay returns the named type T, which Go does not read as it writes it. The
+// generated type says what Go sends and the schema what Go reads, so nobody
+// can hold one against the other.
+func OneWay[T any](texts ...string) Type {
+	t := Of[T](texts...)
+	t.oneWay = true
+	return t
 }
 
 // Of returns the named type T. The texts are JSON to judge beside what comes
@@ -49,6 +59,7 @@ type Report struct {
 	// Refused is why the router does not register a procedure for the type.
 	// Nothing else is set then.
 	Refused string
+	OneWay  bool // see the function OneWay
 	// GenerationError is the error of the runtime generator, if any.
 	GenerationError string
 	Cases           []Case
@@ -63,6 +74,9 @@ type Case struct {
 	// passes the value. Reason holds the error otherwise.
 	Accepted bool
 	Reason   string
+	// Own reports that the code of a type that decodes itself rejects the
+	// text, or that a rule on such a type does. No schema can know that.
+	Own bool
 }
 
 // Files are the names of the files a generator writes for one type.
@@ -77,7 +91,7 @@ func Run(dir string, types []Type) ([]Report, error) {
 			reports = append(reports, Report{Name: typ.Name, Refused: err.Error()})
 			continue
 		}
-		report := Report{Name: typ.Name, Cases: judge(typ)}
+		report := Report{Name: typ.Name, OneWay: typ.oneWay, Cases: judge(typ)}
 		if err := generate(typ, filepath.Join(dir, typ.Name, "runtime")); err != nil {
 			report.GenerationError = err.Error()
 		}
@@ -159,6 +173,7 @@ func judge(typ Type) []Case {
 		c := Case{JSON: text, Sent: sent, Accepted: err == nil}
 		if err != nil {
 			c.Reason = strings.ReplaceAll(err.Error(), "\n", "; ")
+			c.Own = own(typ.typ, text)
 		}
 		if keep == nil || keep(c) {
 			seen[text] = true

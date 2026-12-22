@@ -394,11 +394,7 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 			// shape declarations, so parsed values stay assignable to the
 			// procedure input. It is optional because Zod objects reject an
 			// absent key otherwise.
-			names := zodTypeNames{typeParams: e.typeParams, declared: func(name string) (string, bool) {
-				return "$" + name, e.passthroughTypes.has(name)
-			}}
-			ts := names.printer().Print(e.passthroughTypes.fieldType(f, e.arrayContext))
-			passthrough := typemap.ZodOptional("z.custom<"+ts+">()", style)
+			passthrough := typemap.ZodOptional("z.custom<"+e.publicType(f)+">()", style)
 			ew.printf("  %s: %s,\n", typemap.QuotePropName(f.Name), passthrough)
 			continue
 		}
@@ -467,6 +463,22 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 	if decodeStruct {
 		ew.print(", (value) => " + zodMergeObjectExpression(def, "value", zodZeroObjectForValue(def, "value"), 0) + ")")
 	}
+}
+
+// publicType returns the TypeScript type of f as the client has it, with the
+// generated types it names resolved to the module's own declarations.
+func (e zodSchemaEmitter) publicType(f typemap.Field) string {
+	names := zodTypeNames{typeParams: e.typeParams, declared: func(name string) (string, bool) {
+		return "$" + name, e.passthroughTypes.has(name)
+	}}
+	return names.printer().Print(e.passthroughTypes.fieldType(f, e.arrayContext))
+}
+
+// zodTaggedUnknown reports whether a tstype tag gives f a type that its Go
+// type does not have: the schema accepts any JSON there.
+func zodTaggedUnknown(f typemap.Field) bool {
+	tag, tagged := f.Tree.(typemap.Opaque)
+	return tagged && tag.Source != "unknown" && !f.ZodOmit && !f.JSONString && (f.Primitive() == "unknown" || f.Go().GoKind == typemap.KindJSON)
 }
 
 // structRuleChecks renders the configured struct-level rules of the named
@@ -684,6 +696,10 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 	switch {
 	case f.JSONString:
 		return wrap(typemap.ZodType(f, style))
+	case zodTaggedUnknown(f):
+		// No value is wrong, and the parsed one has the type of the tag, as
+		// the procedure input does.
+		return wrap(typemap.ZodTypeFrom("z.custom<"+e.publicType(f)+">()", f, style))
 	case info.GoKind == "[]byte" && scope.Element != nil:
 		child := typemap.Field{Tree: info.DiveElement()}
 		bytes := "z.array(" + e.scopedFieldToZod(child, *scope.Element) + ")"

@@ -461,7 +461,7 @@ func writeZodEmbeddedPresence(ew *errWriter, fields []typemap.Field, style typem
 // zero array, since Zod never runs an absent property's schema.
 func (e zodSchemaEmitter) writeMissingArrayChecks(ew *errWriter, fields []typemap.Field) {
 	for _, field := range fields {
-		if field.ZodOmit || field.Go().IsPointer || field.Go().ArrayLen == nil || !typemap.ZodFieldOptional(field) {
+		if field.ZodOmit || field.Go().IsPointer || field.Go().ArrayLen == nil || field.Go().UnknownZero || !typemap.ZodFieldOptional(field) {
 			continue
 		}
 		scope, err := typemap.FieldValidationScope(field)

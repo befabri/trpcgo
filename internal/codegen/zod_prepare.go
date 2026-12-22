@@ -371,8 +371,8 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 		if record {
 			kind = "map"
 			key := typemap.Info(info.Key)
-			if key.IsPointer || key.GoKind != "" && key.GoKind != "string" && !zodIntegerKind(key.GoKind) {
-				return fmt.Errorf("zod validation %s{key}: Go map key kind %s requires a custom JSON decoder; only string and integer keys are supported", path, key.GoKind)
+			if key.IsPointer || !zodKeyKind(key.GoKind) {
+				return fmt.Errorf("zod validation %s{key}: encoding/json does not read a map key of kind %s; use a string, an integer or a type with UnmarshalText", path, key.GoKind)
 			}
 		} else if isArray && kind == "" {
 			kind = "slice"
@@ -432,6 +432,16 @@ func validateZodScopes(order []string, defs map[string]typemap.TypeDef, strict b
 	return nil
 }
 
+// zodKeyKind reports whether encoding/json reads an object key into a map key
+// of kind.
+func zodKeyKind(kind string) bool {
+	switch kind {
+	case "", "string", "time.Time", typemap.KindText:
+		return true
+	}
+	return zodIntegerKind(kind)
+}
+
 func validateZodReferencePaths(rules []typemap.ValidateRule) error {
 	for _, rule := range rules {
 		if rule.Tag == "" && len(rule.Alternatives) == 0 {
@@ -467,7 +477,7 @@ func validateZodConfiguredRules(f typemap.Field, strict bool) error {
 			if strict && len(typemap.UnsupportedZodRules([]typemap.ValidateRule{rule})) > 0 {
 				return fmt.Errorf("rule %q has no client counterpart; configure a predicate or mark it serverOnly", rule.Tag)
 			}
-			if (strict || rule.Custom != nil) && len(typemap.InvalidZodRules([]typemap.ValidateRule{rule}, info.GoKind)) > 0 {
+			if (strict || rule.Custom != nil) && len(typemap.InvalidZodRules([]typemap.ValidateRule{rule}, info)) > 0 {
 				return fmt.Errorf("rule %q with parameter %q cannot validate Go kind %s", rule.Tag, rule.Param, info.GoKind)
 			}
 		}

@@ -3,7 +3,6 @@ package trpcgo
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -227,6 +226,75 @@ func (d *reflectDefs) tree(t reflect.Type) typemap.Type {
 }
 
 func (d *reflectDefs) shape(t reflect.Type) typemap.Type {
+	if form := typemap.ReflectForm(t, false); !form.ByKind() {
+		return d.ownShape(t, form)
+	}
+	return d.kindShape(t)
+}
+
+// ownShape returns the type of t, which has a JSON form of its own. It has a
+// declaration where a type of its kind without the methods has one.
+func (d *reflectDefs) ownShape(t reflect.Type, form typemap.JSONForm) typemap.Type {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	tree := form.Tree(func() typemap.Type {
+		if typemap.ReflectWellKnownTS(t) != "" {
+			// What the type holds, without its methods.
+			if t.Kind() == reflect.Struct {
+				return typemap.Object{}
+			}
+			return d.container(t)
+		}
+		return d.kindShape(t)
+	})
+	switch t.Kind() {
+	case reflect.Struct, reflect.Map, reflect.Slice, reflect.Array:
+	default:
+		return tree
+	}
+	if form.Written != "" || t.Name() == "" || strings.Contains(t.Name(), "[") {
+		return tree
+	}
+	key := t.PkgPath() + "." + t.Name()
+	if d.byKey[key] == nil {
+		d.byKey[key] = &typemap.TypeDef{ID: key, Name: t.Name(), PkgPath: reflectPkgPath(t), Kind: typemap.TypeDefAlias, Alias: typemap.WithGo(tree, d.goInfo(t, tree))}
+	}
+	return typemap.Ref{ID: key}
+}
+
+// elementTree returns the tree of t as the element of a slice, whose pointer
+// methods the encoder calls.
+func (d *reflectDefs) elementTree(t reflect.Type) typemap.Type {
+	form := typemap.ReflectForm(t, true)
+	if form == typemap.ReflectForm(t, false) {
+		return d.tree(t)
+	}
+	tree := d.ownShape(t, form)
+	info := d.goInfo(t, tree)
+	if form.Kind != "" {
+		info.GoKind = form.Kind
+	}
+	return typemap.WithGo(tree, info)
+}
+
+// keyTree returns the tree of t as the key of a map.
+func (d *reflectDefs) keyTree(t reflect.Type) typemap.Type {
+	form := typemap.ReflectKeyForm(t)
+	if form == typemap.ReflectForm(t, false) || typemap.ReflectWellKnownKind(t) == "time.Time" {
+		return d.tree(t)
+	}
+	tree := form.Tree(func() typemap.Type { return d.kindShape(t) })
+	info := d.goInfo(t, tree)
+	if info.GoKind = form.Kind; info.GoKind == "" {
+		info.GoKind = reflectBasicKind(t)
+	}
+	return typemap.WithGo(tree, info)
+}
+
+// kindShape is shape for a type that encoding/json writes and reads by its
+// kind.
+func (d *reflectDefs) kindShape(t reflect.Type) typemap.Type {
 	if reflectPointsNowhere(t) {
 		return typemap.Prim{Name: "unknown"}
 	}
@@ -240,7 +308,7 @@ func (d *reflectDefs) shape(t reflect.Type) typemap.Type {
 		}
 		t = t.Elem()
 	}
-	if ts := reflectWellKnownTS(t); ts != "" {
+	if ts := typemap.ReflectWellKnownTS(t); ts != "" {
 		return typemap.Prim{Name: ts}
 	}
 	if ts := reflectKindTS[t.Kind()]; ts != "" {
@@ -256,9 +324,6 @@ func (d *reflectDefs) shape(t reflect.Type) typemap.Type {
 			resolveAliasDefTS(t, key, d)
 		}
 	case reflect.Struct:
-		if t.PkgPath() == "time" && t.Name() == "Time" {
-			return typemap.Prim{Name: "string"}
-		}
 		if t.Name() == "" {
 			fields, _, _, refs := typemap.CollectJSONFields(t, reflectFieldAdapter(d), false)
 			return typemap.Object{Fields: fields, Refinements: refs}
@@ -315,31 +380,15 @@ func (d *reflectDefs) container(t reflect.Type) typemap.Type {
 		return d.shape(t.Elem())
 	}
 	if t.Kind() == reflect.Map {
-		return typemap.Record{Key: d.tree(t.Key()), Value: d.tree(t.Elem())}
+		return typemap.Record{Key: d.keyTree(t.Key()), Value: d.tree(t.Elem())}
 	}
 	if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
 		return typemap.Prim{Name: "string"}
 	}
+	if t.Kind() == reflect.Slice {
+		return typemap.Array{Elem: d.elementTree(t.Elem())}
+	}
 	return typemap.Array{Elem: d.tree(t.Elem())}
-}
-
-// Well-known reflect types are compared by identity rather than by package
-// path and name: since Go 1.27 json.RawMessage is an alias of jsontext.Value,
-// so its reflect.Type reports the jsontext package. Identity comparison is
-// correct on every toolchain and also covers direct jsontext.Value usage.
-var (
-	rawMessageType = reflect.TypeFor[json.RawMessage]()
-	jsonNumberType = reflect.TypeFor[json.Number]()
-)
-
-func reflectWellKnownTS(t reflect.Type) string {
-	if t == rawMessageType {
-		return "unknown"
-	}
-	if t == jsonNumberType {
-		return "number"
-	}
-	return ""
 }
 
 // resolveStructDefTS registers a struct type as a TypeScript interface definition.
@@ -433,6 +482,10 @@ func resolveDisplayNames(defs *reflectDefs) map[string]string {
 // This mirrors typemap.goKind (which uses go/types) but works with reflect.Type.
 // SYNC: when adding well-known types here, update typemap.goKind too.
 func reflectGoKind(t reflect.Type) string {
+	form := typemap.ReflectForm(t, false)
+	if form.Kind != "" {
+		return form.Kind
+	}
 	seen := make(map[reflect.Type]bool)
 	for t.Kind() == reflect.Pointer {
 		if seen[t] {
@@ -442,17 +495,15 @@ func reflectGoKind(t reflect.Type) string {
 		t = t.Elem()
 	}
 
-	// Well-known types.
-	if t.PkgPath() == "time" && t.Name() == "Time" {
-		return "time.Time"
+	if kind := typemap.ReflectWellKnownKind(t); kind != "" && form.ByKind() {
+		return kind
 	}
-	if t == rawMessageType {
-		return "json.RawMessage"
-	}
-	if t == jsonNumberType {
-		return "json.Number"
-	}
+	return reflectBasicKind(t)
+}
 
+// reflectBasicKind returns the kind of a type that is no pointer, whatever
+// its methods are.
+func reflectBasicKind(t reflect.Type) string {
 	if kind := reflectKindNames[t.Kind()]; kind != "" {
 		return kind
 	}
@@ -554,20 +605,26 @@ func (d *reflectDefs) goInfo(t reflect.Type, tree typemap.Type) typemap.GoInfo {
 		t = t.Elem()
 	}
 	info.GoType = t.String()
+	if info.GoKind == typemap.KindText || info.GoKind == typemap.KindJSON {
+		return info // Nothing outside its methods knows what it holds.
+	}
 	if t.Kind() == reflect.Array {
 		n := int64(t.Len())
 		info.ArrayLen = &n
+		info.UnknownZero = typemap.ReflectUnknownZero(t.Elem(), reflectFieldAdapter(nil))
 	}
-	if _, named := tree.(typemap.Ref); named && !closed && !d.describing[t] {
+	if _, named := typemap.Validated(tree).(typemap.Ref); named && !closed && !d.describing[t] {
 		d.describing[t] = true
 		defer delete(d.describing, t)
 		switch t.Kind() {
 		case reflect.Map:
-			info.Key = d.tree(t.Key())
+			info.Key = d.keyTree(t.Key())
 			info.Element = d.tree(t.Elem())
-		case reflect.Array, reflect.Slice:
+		case reflect.Array:
+			info.Element = d.tree(t.Elem())
+		case reflect.Slice:
 			if info.GoKind != "[]byte" {
-				info.Element = d.tree(t.Elem())
+				info.Element = d.elementTree(t.Elem())
 			}
 		}
 	}

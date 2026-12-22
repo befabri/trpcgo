@@ -252,7 +252,10 @@ func zodMergePredicate(field typemap.Field, value, previous string, depth int) s
 		switch n := t.(type) {
 		case typemap.Array:
 			child := typemap.Field{Tree: n.Elem}
-			if info.ArrayLen != nil {
+			if info.UnknownZero {
+				merge := zodMergePredicate(child, item, "undefined", depth+1)
+				expression = "$goMergeArray($goFirst(" + value + ", " + strconv.FormatInt(*info.ArrayLen, 10) + "), " + typemap.ZodParameters([]string{item}, merge) + " => " + merge + ")"
+			} else if info.ArrayLen != nil {
 				merge := zodMergePredicate(child, item, prior, depth+1)
 				decode := typemap.ZodParameters([]string{item, prior}, merge) + " => " + merge
 				expression = "$goMergeFixedArray(" + value + ", " + previous + ", " + strconv.FormatInt(*info.ArrayLen, 10) + ", () => " + zodZeroValue(child) + ", " + decode + ")"

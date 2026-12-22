@@ -36,6 +36,8 @@ type equalityAdapter[T comparable] struct {
 	length        func(T) int64
 	comparable    func(T) bool
 	emptySentinel func(T) bool
+	// holdsPointer reports whether a value of a type holds a pointer in place.
+	holdsPointer func(T) bool
 }
 
 func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityType {
@@ -72,6 +74,12 @@ func describeGoEquality[T comparable](root T, a equalityAdapter[T]) *GoEqualityT
 			d.Error = "noncomparable Go values panic in validator unique"
 		}
 		switch d.Kind {
+		case KindText:
+			// Two spellings of one value count as two. A pointer in the value
+			// makes Go compare identities.
+			if a.holdsPointer(t) {
+				d.Error = nested
+			}
 		case "string", "bool", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32", "float64":
 		case "array":
 			d.Length = a.length(t)
@@ -164,6 +172,7 @@ func DescribeTypesEquality(t types.Type) *GoEqualityType {
 		element:       func(t types.Type) types.Type { return t.Underlying().(*types.Array).Elem() },
 		length:        func(t types.Type) int64 { return t.Underlying().(*types.Array).Len() },
 		emptySentinel: func(t types.Type) bool { s, ok := types.Unalias(t).(*types.Struct); return ok && s.NumFields() == 0 },
+		holdsPointer:  typesHoldsPointer,
 	}
 	a.fields = FieldAdapter[types.Type]{
 		Fields: func(t types.Type) []EmbeddedField[types.Type] {
@@ -201,15 +210,16 @@ func DescribeReflectEquality(t reflect.Type) *GoEqualityType {
 			for t.Kind() == reflect.Pointer {
 				t = t.Elem()
 			}
-			if t.PkgPath() == "time" && t.Name() == "Time" {
-				return "time.Time"
+			if form := ReflectForm(t, false); form.Kind != "" {
+				return form.Kind
 			}
-			if t.PkgPath() == "encoding/json" && t.Name() == "Number" {
-				return "json.Number"
+			if kind := ReflectWellKnownKind(t); kind == "time.Time" || kind == "json.Number" {
+				return kind
 			}
 			return t.Kind().String()
 		},
 		deref: deref, comparable: func(t reflect.Type) bool { return t.Comparable() }, element: func(t reflect.Type) reflect.Type { return t.Elem() }, length: func(t reflect.Type) int64 { return int64(t.Len()) }, emptySentinel: func(t reflect.Type) bool { return t == reflect.TypeFor[struct{}]() },
+		holdsPointer: reflectHoldsPointer,
 	}
 	a.fields = FieldAdapter[reflect.Type]{
 		Fields: func(t reflect.Type) []EmbeddedField[reflect.Type] {

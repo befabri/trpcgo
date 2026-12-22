@@ -218,7 +218,7 @@ func TestInvalidZodRules(t *testing.T) {
 			{Tag: "min", Param: "1); evil()"},
 			{Tag: "max", Param: "0x10"},
 		}
-		got := InvalidZodRules(rules, "int")
+		got := InvalidZodRules(rules, GoInfo{GoKind: "int"})
 		if len(got) != 1 {
 			t.Fatalf("expected 1 invalid rule, got %d: %v", len(got), got)
 		}
@@ -229,7 +229,7 @@ func TestInvalidZodRules(t *testing.T) {
 
 	t.Run("integer constraints use validator base zero parsing", func(t *testing.T) {
 		rules := []ValidateRule{{Tag: "min", Param: "0x10"}, {Tag: "max", Param: "1e3"}}
-		got := InvalidZodRules(rules, "int")
+		got := InvalidZodRules(rules, GoInfo{GoKind: "int"})
 		if len(got) != 1 || got[0].Param != "1e3" {
 			t.Fatalf("expected only exponent int param to be invalid, got %v", got)
 		}
@@ -237,36 +237,36 @@ func TestInvalidZodRules(t *testing.T) {
 
 	t.Run("invalid numeric oneof returned for numeric fields only", func(t *testing.T) {
 		rules := []ValidateRule{{Tag: "oneof", Param: "1 2); evil()"}}
-		got := InvalidZodRules(rules, "int")
+		got := InvalidZodRules(rules, GoInfo{GoKind: "int"})
 		if len(got) != 1 || got[0].Tag != "oneof" {
 			t.Fatalf("numeric oneof should be invalid, got %v", got)
 		}
-		if got := InvalidZodRules(rules, "string"); len(got) != 0 {
+		if got := InvalidZodRules(rules, GoInfo{GoKind: "string"}); len(got) != 0 {
 			t.Fatalf("string oneof should not be invalid, got %v", got)
 		}
 	})
 
 	t.Run("numeric oneof uses canonical server values", func(t *testing.T) {
 		rules := []ValidateRule{{Tag: "oneof", Param: "01 2"}}
-		got := InvalidZodRules(rules, "int")
+		got := InvalidZodRules(rules, GoInfo{GoKind: "int"})
 		if len(got) != 1 || got[0].Tag != "oneof" {
 			t.Fatalf("non-canonical int oneof should be invalid, got %v", got)
 		}
-		if got := InvalidZodRules([]ValidateRule{{Tag: "oneof", Param: "0.5"}}, "float64"); len(got) != 1 {
+		if got := InvalidZodRules([]ValidateRule{{Tag: "oneof", Param: "0.5"}}, GoInfo{GoKind: "float64"}); len(got) != 1 {
 			t.Fatalf("float oneof should be invalid, got %v", got)
 		}
 	})
 
 	t.Run("unsupported tags are not duplicated as invalid", func(t *testing.T) {
 		rules := []ValidateRule{{Tag: "custom", Param: "1); evil()"}}
-		if got := InvalidZodRules(rules, "int"); len(got) != 0 {
+		if got := InvalidZodRules(rules, GoInfo{GoKind: "int"}); len(got) != 0 {
 			t.Fatalf("unsupported tag should not be invalid too: %v", got)
 		}
 	})
 
 	t.Run("missing required params are invalid", func(t *testing.T) {
 		rules := []ValidateRule{{Tag: "min"}, {Tag: "oneof"}}
-		got := InvalidZodRules(rules, "int")
+		got := InvalidZodRules(rules, GoInfo{GoKind: "int"})
 		if len(got) != 2 {
 			t.Fatalf("expected missing params to be invalid, got %v", got)
 		}
@@ -274,7 +274,7 @@ func TestInvalidZodRules(t *testing.T) {
 
 	t.Run("len on unsupported primitive kind is invalid", func(t *testing.T) {
 		rules := []ValidateRule{{Tag: "len", Param: "1"}}
-		got := InvalidZodRules(rules, "bool")
+		got := InvalidZodRules(rules, GoInfo{GoKind: "bool"})
 		if len(got) != 1 || got[0].Tag != "len" {
 			t.Fatalf("bool len should be invalid, got %v", got)
 		}
@@ -282,7 +282,7 @@ func TestInvalidZodRules(t *testing.T) {
 
 	t.Run("min on unsupported primitive kind is invalid", func(t *testing.T) {
 		rules := []ValidateRule{{Tag: "min", Param: "1"}}
-		got := InvalidZodRules(rules, "bool")
+		got := InvalidZodRules(rules, GoInfo{GoKind: "bool"})
 		if len(got) != 1 || got[0].Tag != "min" {
 			t.Fatalf("bool min should be invalid, got %v", got)
 		}
@@ -341,7 +341,7 @@ func TestZodStringLengthComparisonRejectsInvalidParam(t *testing.T) {
 	if got := ZodType(f, ZodStandard); got != "z.string()" {
 		t.Errorf("ZodType = %q, want bare z.string() for unsafe param", got)
 	}
-	if invalid := InvalidZodRules(f.Validate, "string"); len(invalid) != 1 || invalid[0].Tag != "gt" {
+	if invalid := InvalidZodRules(f.Validate, GoInfo{GoKind: "string"}); len(invalid) != 1 || invalid[0].Tag != "gt" {
 		t.Errorf("InvalidZodRules = %+v, want the gt rule flagged", invalid)
 	}
 }

@@ -10,6 +10,9 @@ type GoInfo struct {
 	ArrayLen      *int64
 	Equality      *GoEqualityType
 	EnumValues    []string
+	// UnknownZero reports that the elements of a fixed array have a Go zero
+	// that holds a string only the methods of its type can write.
+	UnknownZero bool
 
 	// Element, Key and Inline are the children dive validates. Arrays,
 	// records and objects hold them as nodes, and an alias in the type it
