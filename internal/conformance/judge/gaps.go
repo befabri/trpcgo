@@ -1,7 +1,7 @@
 package judge
 
-// Gap is something the generators are known to get wrong. Random types and
-// their values leave it out while it is in Open, so that they still find what
+// Gap is something the generators are known to get wrong. Random types leave
+// it out while it is in Open, so that they still find what
 // nobody knows about. A type in the package inputs shows each one.
 type Gap string
 
@@ -16,12 +16,4 @@ const (
 var Open = map[Gap]int{
 	PointerBases:  37,
 	ShadowedRules: 38, AliasElements: 42,
-}
-
-// leaveOut is Open in a program of random types, and empty otherwise.
-var leaveOut map[Gap]int
-
-func leftOut(g Gap) bool {
-	_, ok := leaveOut[g]
-	return ok
 }

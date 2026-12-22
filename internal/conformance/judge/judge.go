@@ -122,12 +122,11 @@ func Answer(types []Type, questions []Question) []Case {
 	return cases
 }
 
-// Main is the main function of a program that holds random types, which leave
-// out what is in Open. Given a directory, it writes what [Run] returns there,
+// Main is the main function of a program that holds random types. Given a
+// directory, it writes what [Run] returns there,
 // to reports.json. Given "answer" and a directory, it answers questions.json
 // there in answers.json.
 func Main(types ...Type) {
-	leaveOut = Open
 	if err := run(types, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
