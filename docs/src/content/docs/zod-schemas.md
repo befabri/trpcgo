@@ -109,7 +109,7 @@ export const CreateUserFormSchema = CreateUserInputSchema.safeExtend({
 
 Reuse a generated field schema, such as `CreateUserInputSchema.shape.email`, rather than a Zod built-in such as `z.email()`. The built-in rejects addresses the server accepts, such as `josé@example.com`.
 
-Use [`.safeExtend()`](https://zod.dev/api#safeextend) to keep refinements from the generated schema. Generated object schemas are plain Zod objects, so `.shape`, `.pick()`, and `z.toJSONSchema()` work too. Zod refuses `.pick()` and `.omit()` on an object with a cross-field rule.
+Use [`.safeExtend()`](https://zod.dev/api#safeextend) to keep refinements from the generated schema. Generated object schemas are plain Zod objects, so `.shape`, `.pick()`, and `z.toJSONSchema()` work too. Zod refuses `.pick()` and `.omit()` on an object with a check of its own, such as a cross-field rule.
 
 Remove form-only fields before sending the request, since strict input decoding rejects unknown fields:
 
