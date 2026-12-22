@@ -564,3 +564,99 @@ func TestRunGenerateExportTypesWithProcedures(t *testing.T) {
 		t.Errorf("zod missing UserSchema for an exported output type:\n%s", zod)
 	}
 }
+
+// A type that marshals itself has a declaration that says what Go sends and a
+// schema that checks what Go reads, whichever of the two its methods do.
+func TestExportTypesThatMarshalThemselves(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"go.mod": "module example.test/own\n\ngo 1.26\n",
+		"own.go": `package own
+
+import "errors"
+
+type State int
+
+const (
+	Off State = iota
+	On
+)
+
+func (State) MarshalText() ([]byte, error) { return []byte("on"), nil }
+
+type Log struct {
+	Name string ` + "`json:\"name\" validate:\"min=1\"`" + `
+}
+
+func (Log) MarshalJSON() ([]byte, error) { return []byte("1"), nil }
+
+type ID struct{ v string }
+
+func (i *ID) MarshalText() ([]byte, error) { return []byte(i.v), nil }
+func (i *ID) UnmarshalText(b []byte) error { i.v = string(b); return nil }
+
+type Port int
+
+func (*Port) UnmarshalText([]byte) error { return errors.New("no port") }
+
+type Mode string
+
+const Dark Mode = "dark"
+
+func (Mode) MarshalJSON() ([]byte, error)  { return []byte("\"x\""), nil }
+func (*Mode) UnmarshalJSON(b []byte) error { return nil }
+
+type Key int
+
+func (Key) MarshalJSON() ([]byte, error)  { return []byte("\"x\""), nil }
+func (*Key) UnmarshalJSON(b []byte) error { return nil }
+
+type Stock[K comparable] struct {
+	By map[K]int ` + "`json:\"by\" tstype:\"Map<K, number>\"`" + `
+}
+
+type Holder struct {
+	Stock Stock[Key] ` + "`json:\"stock\"`" + `
+	ID    ID         ` + "`json:\"id\"`" + `
+	To    *ID        ` + "`json:\"to,omitempty\"`" + `
+}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	var stdout, stderr bytes.Buffer
+	args := []string{"generate", "--export-types", "--dir", dir, "-o", filepath.Join(dir, "trpc.ts"), "--zod", filepath.Join(dir, "zod.ts"), "--enums", filepath.Join(dir, "enums.ts")}
+	if err := run(args, &stdout, &stderr); err != nil {
+		t.Fatalf("%v\n%s", err, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "no TypeScript declaration") {
+		t.Errorf("an exported type has no declaration:\n%s", stderr.String())
+	}
+	tstest.Run(t, map[string]string{"trpc.ts": read("trpc.ts"), "zod.ts": read("zod.ts"), "enums.ts": read("enums.ts"), "main.ts": `
+import type { Holder, ID, Key, Log, Mode, Port, State } from './trpc';
+import { IDSchema, KeySchema, LogSchema, ModeSchema, PortSchema, StateSchema } from './zod';
+import { ModeEnum } from './enums';
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
+const sent: [Same<State, string>, Same<Log, unknown>, Same<ID, unknown>, Same<Port, number>, Same<Mode, unknown>, Same<Key, unknown>] = [true, true, true, true, true, true];
+const to: Same<Holder['to'], string | undefined> = true;
+void sent; void to;
+for (const [name, schema, reads, rejects] of [
+  ['State', StateSchema, 1, 'on'], ['Log', LogSchema, { name: 'a' }, { name: '' }], ['ID', IDSchema, 'a', 1],
+  ['Port', PortSchema, '80', 80], ['Mode', ModeSchema, 1, undefined], ['Key', KeySchema, 'x', undefined],
+] as const) {
+  if (!schema.safeParse(reads).success) throw new Error(name + ' rejects what Go reads');
+  if (rejects !== undefined && schema.safeParse(rejects).success) throw new Error(name + ' accepts what Go does not read');
+}
+if (ModeEnum.dark !== 'dark') throw new Error('the constants were lost');
+`}, "main.ts")
+}

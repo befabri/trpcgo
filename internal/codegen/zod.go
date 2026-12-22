@@ -485,14 +485,14 @@ func (e zodSchemaEmitter) publicType(f typemap.Field) string {
 // type does not have: the schema accepts any JSON there.
 func zodTaggedUnknown(f typemap.Field) bool {
 	tag, tagged := f.Tree.(typemap.Opaque)
-	return tagged && tag.Source != "unknown" && !f.ZodOmit && !f.JSONString && (f.Primitive() == "unknown" || f.Go().GoKind == typemap.KindJSON)
+	return tagged && !tag.Sent && tag.Source != "unknown" && !f.ZodOmit && !f.JSONString && (f.Primitive() == "unknown" || f.Go().GoKind == typemap.KindJSON)
 }
 
 // zodTaggedCollection reports whether a tstype tag gives f, a list or a map, a
 // type its schema cannot return: elements that accept any JSON, or a null.
 func zodTaggedCollection(f typemap.Field) bool {
 	tag, tagged := f.Tree.(typemap.Opaque)
-	if !tagged || tag.Source == "unknown" || f.ZodOmit || f.JSONString || typemap.ByMethod(f.Go().GoKind) {
+	if !tagged || tag.Sent || tag.Source == "unknown" || f.ZodOmit || f.JSONString || typemap.ByMethod(f.Go().GoKind) {
 		return false
 	}
 	for element := f.Go().Element; element != nil; {

@@ -83,6 +83,9 @@ type Opaque struct {
 	// Arguments holds what the free type parameters of the tag are bound
 	// to where the tag was declared, each as tagArgument writes it.
 	Arguments map[string]Type
+	// Sent marks the type that methods of the Go type write, where no tag
+	// says anything. Source names a primitive then.
+	Sent bool
 }
 
 // References returns the type names a tag still needs from the enclosing

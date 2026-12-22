@@ -47,6 +47,24 @@ type TypeDef struct {
 	// for, by [Ref.Instance], for those a tstype tag names as an argument:
 	// the tag holds the reference alone.
 	Expansions map[string]Ref
+
+	// Written is what TypeScript has in place of the declaration, and Read
+	// what a schema has, where methods of the Go type write or read the JSON.
+	// Nil means that Go goes by the kind, which the rest of TypeDef describes.
+	Written, Read Type
+}
+
+// Client returns d as TypeScript declares it: as what Go sends.
+func (d TypeDef) Client() TypeDef { return d.standingFor(d.Written) }
+
+// Schema returns d as a schema declares it: as what Go reads.
+func (d TypeDef) Schema() TypeDef { return d.standingFor(d.Read) }
+
+func (d TypeDef) standingFor(t Type) TypeDef {
+	if t == nil {
+		return d
+	}
+	return TypeDef{ID: d.ID, PkgPath: d.PkgPath, PkgName: d.PkgName, Name: d.Name, Comment: d.Comment, Kind: TypeDefAlias, Alias: t, Instance: d.Instance, Specializations: d.Specializations}
 }
 
 // IsStringUnion reports whether this is a non-empty string-literal union.
@@ -572,7 +590,7 @@ func (m *Mapper) kindShape(t types.Type, written bool) Type {
 		return Array{Elem: child(t.Elem())}
 	case *types.Map:
 		record := Record{Key: m.keyTree(t.Key(), written), Value: child(t.Elem())}
-		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[TypeID(named.Obj())].ConstValues) > 0 && typesKeyForm(named).ByKind() && typesForm(named, false).Kind == "" {
+		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[TypeID(named.Obj())].ConstValues) > 0 && typesKeyForm(named).ByKind() && typesForm(named, false).ByKind() {
 			record.Partial = true // The declaration of the key lists its constants.
 		}
 		return record
@@ -1033,7 +1051,9 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends 
 	adapter := structFields()
 	adapter.Declared = func(t types.Type) bool {
 		_, anonymous := types.Unalias(t).(*types.Struct)
-		return !anonymous
+		// What embeds a type with methods and does not get them goes by its
+		// fields, which the declaration of the type does not show.
+		return !anonymous && typesForm(t, false).ByKind()
 	}
 	adapter.Base = m.Tree
 	adapter.Rules = m.validation.TagRules

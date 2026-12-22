@@ -31,7 +31,10 @@ func init() {
 		judge.OneWay[UUIDPointerInput](), judge.OneWay[AppendedInput](), judge.OneWay[EmbedsTwoTextsInput](),
 		judge.Of[SameUUIDInput](`{"a":"f47ac10b-58cc-4372-a567-0e02b2c3d479","b":"00000000-0000-0000-0000-000000000000"}`),
 		judge.Of[LaterSeverityInput](`{"from":"s3","to":"s0"}`, `{"from":"s0","to":"s3"}`),
-		judge.Of[TaggedListsInput](), judge.Of[TaggedRingInput](),
+		judge.Of[TaggedListsInput](), judge.Of[TaggedRingInput](), 
+		judge.OneWay[SettingsKeysInput](), judge.OneWay[QueryInput](`"a=1"`), judge.OneWay[ReadOnlyBoxesInput](), judge.OneWay[PairsOfPointersInput](),
+		judge.OneWay[TwoReadBasesInput](`{"both":{"a":"","b":"abc","x":1}}`, `{"both":{"a":"abc","b":"abc","x":1}}`), 
+		judge.OneWay[Token](`"a"`), judge.OneWay[Logged](`{"name":"a"}`),
 		judge.Of[UniquePillsInput](), judge.Of[UniqueShadesInput](), judge.Of[UniqueBoxesInput](),
 	)
 }
@@ -323,3 +326,69 @@ type TaggedRingInput struct {
 	List []Pill           `json:"list" tstype:"string[]"`
 	Next *TaggedRingInput `json:"next,omitempty"`
 }
+
+// Place is read as a key, and Go cannot write it as one.
+type Place struct{ X, Y int }
+
+func (p *Place) UnmarshalText(text []byte) error { return decode(text, &p.X) }
+
+type SettingsKeysInput struct {
+	By map[Place]string `json:"by,omitempty"`
+	At Place            `json:"at"`
+}
+
+// QueryInput is written by its fields and read as text.
+type QueryInput struct {
+	Raw string `json:"raw"`
+}
+
+func (q *QueryInput) UnmarshalText(text []byte) error { q.Raw = string(text); return nil }
+
+// ReadOnlyBox is generic and read as text.
+type ReadOnlyBox[T any] struct {
+	V T   `json:"v"`
+	L []T `json:"l"`
+}
+
+func (*ReadOnlyBox[T]) UnmarshalText([]byte) error { return nil }
+
+type ReadOnlyBoxesInput struct {
+	Pointers ReadOnlyBox[*int]   `json:"pointers"`
+	Bytes    ReadOnlyBox[byte]   `json:"bytes"`
+	Strings  ReadOnlyBox[string] `json:"strings"`
+}
+
+type PairsOfPointersInput struct {
+	Sent [2]*Status `json:"sent"`
+	Read [2]*Port   `json:"read"`
+}
+
+type ReadBaseA struct {
+	A string `json:"a" validate:"min=1"`
+}
+
+func (*ReadBaseA) UnmarshalText([]byte) error { return nil }
+
+type ReadBaseB struct {
+	B string `json:"b" validate:"min=2"`
+}
+
+func (*ReadBaseB) UnmarshalText([]byte) error { return nil }
+
+// TwoReadBases gets neither method, so Go reads its fields.
+type TwoReadBases struct {
+	ReadBaseA `tstype:",extends"`
+	ReadBaseB `tstype:",extends"`
+	X         int `json:"x"`
+}
+
+type TwoReadBasesInput struct {
+	Both TwoReadBases `json:"both"`
+}
+
+// Logged is written by a method and read by its fields.
+type Logged struct {
+	Name string `json:"name" validate:"min=1"`
+}
+
+func (Logged) MarshalJSON() ([]byte, error) { return []byte("1"), nil }

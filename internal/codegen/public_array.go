@@ -15,7 +15,7 @@ func publicGoArrayTypes(procs []ProcEntry, defs []typemap.TypeDef) ([]ProcEntry,
 	plan := newGoArrayPlan(defs)
 	out := make([]typemap.TypeDef, 0, len(defs))
 	for _, def := range defs {
-		out = append(out, plan.definition(def, false))
+		out = append(out, plan.definition(def.Client(), false))
 	}
 	procs = slices.Clone(procs)
 	for i, p := range procs {
@@ -75,9 +75,9 @@ func newGoArrayPlan(defs []typemap.TypeDef) *goArrayPlan {
 		aliases:  make(map[string]typemap.Ref),
 	}
 	for _, def := range defs {
-		p.byName[def.Name] = def
+		p.byName[def.Name] = def.Client()
 		for _, instance := range def.Specializations {
-			p.byName[instance.Name] = instance
+			p.byName[instance.Name] = instance.Client()
 		}
 		maps.Copy(p.aliases, def.Expansions)
 	}
@@ -248,6 +248,9 @@ func (p *goArrayPlan) instantiates(origin typemap.TypeDef, instance typemap.Ref,
 	arguments := make(map[string]typemap.Type, len(instance.Args))
 	for i, name := range origin.TypeParams {
 		arguments[name] = instance.Args[i]
+		if i < len(origin.Bounds) && origin.Bounds[i] != nil && p.unknown(instance.Args[i]) {
+			return false // It breaks the constraint of the parameter.
+		}
 	}
 	generic := p.definition(origin, context)
 	for i, f := range generic.Fields {
@@ -258,6 +261,21 @@ func (p *goArrayPlan) instantiates(origin typemap.TypeDef, instance typemap.Ref,
 		generic.Bases[i].Base = instantiate(base.Base, arguments)
 	}
 	return writtenDeclaration(generic) == writtenDeclaration(p.definition(concrete, context))
+}
+
+// unknown reports whether t is unknown, by itself or as what it names.
+func (p *goArrayPlan) unknown(t typemap.Type) bool {
+	for {
+		ref, ok := t.(typemap.Ref)
+		if !ok {
+			return typemap.Print(t) == "unknown"
+		}
+		def, declared := p.byName[ref.DisplayName()]
+		if !declared || def.Kind != typemap.TypeDefAlias {
+			return false
+		}
+		t = def.Alias
+	}
 }
 
 // writtenDeclaration returns what a declaration says after its name: what it
@@ -419,7 +437,7 @@ func orNull(t typemap.Type) typemap.Type {
 }
 
 func (p *goArrayPlan) scopedType(t typemap.Type, scope typemap.ValidationScope, context bool) (typemap.Type, bool) {
-	if tag, override := t.(typemap.Opaque); override {
+	if tag, override := t.(typemap.Opaque); override && !tag.Sent {
 		changed := false
 		for name, argument := range tag.Arguments {
 			// A tag is not a position Go decodes into: its argument is
@@ -435,7 +453,7 @@ func (p *goArrayPlan) scopedType(t typemap.Type, scope typemap.ValidationScope, 
 	}
 	result, changed := p.shape(t, scope, context)
 	if context && goArrayNilEligible(typemap.Info(t)) {
-		if prim, ok := result.(typemap.Prim); !ok || prim.Name != "unknown" {
+		if typemap.Print(result) != "unknown" {
 			return orNull(result), true
 		}
 	}

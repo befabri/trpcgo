@@ -50,21 +50,35 @@ func (f JSONForm) Tree(byKind func() Type) Type {
 	default:
 		t = byKind()
 	}
-	if f.WrittenByKind {
-		written := byKind()
-		if ref, ok := written.(Ref); ok {
-			ref.Zod = t
-			return ref
+	switch {
+	case f.WrittenByKind:
+		written := "unknown"
+		if prim, ok := byKind().(Prim); ok {
+			written = prim.Name
 		}
-		if prim, ok := written.(Prim); ok {
-			return Opaque{Source: prim.Name, Actual: t}
-		}
-		return Opaque{Source: "unknown", Actual: t}
-	}
-	if f.Written != "" {
-		return Opaque{Source: f.Written, Actual: t}
+		return Opaque{Source: written, Actual: t, Sent: true}
+	case f.Written != "":
+		return Opaque{Source: f.Written, Actual: t, Sent: true}
 	}
 	return t
+}
+
+// Declare adds the sides of form f to the declaration d of a type, which
+// describes its kind. facts returns t with the Go facts of the type.
+func (f JSONForm) Declare(d *TypeDef, facts func(t Type) Type) {
+	switch f.Kind {
+	case KindText:
+		d.Read = facts(Prim{Name: "string"})
+	case KindJSON:
+		d.Read = facts(Prim{Name: "unknown"})
+	}
+	switch {
+	case f.WrittenByKind:
+	case f.Written != "":
+		d.Written = Prim{Name: f.Written}
+	default:
+		d.Written = d.Read
+	}
 }
 
 // ValueForm returns the form of a value whose type has methods. isString
@@ -273,21 +287,24 @@ func pointed(t types.Type) types.Type {
 // describes a plain value. The same type can have another form as a map key, as
 // the element of a slice or behind a pointer, and is written out there.
 func (m *Mapper) formed(t types.Type, form JSONForm, written bool) Type {
-	plain := typesForm(t, false)
-	if form == plain {
+	if form == typesForm(t, false) {
 		return m.shape(t, written)
 	}
 	return form.Tree(func() Type {
 		t := types.Unalias(t)
-		if plain.Kind == "" && !isWellKnown(t) {
-			return m.kindShape(t, written) // The declaration goes by the kind as well.
-		}
 		if m.stopsAt(t) {
 			return Prim{Name: "unknown"} // Nothing declares what t holds.
 		}
 		m.describing.Set(t, true)
 		defer m.describing.Delete(t)
-		return m.kindShape(t.Underlying(), written)
+		tree := m.kindShape(t.Underlying(), written)
+		named, ok := t.(*types.Named)
+		if !ok || named.TypeArgs().Len() == 0 {
+			return expandedFrom(tree, nil)
+		}
+		// The tags name the parameters of the generic declaration.
+		origin := m.kindShape(named.Origin().Underlying(), false)
+		return expandedFrom(m.bindTypeArguments(tree, origin, named.Origin().TypeParams(), named.TypeArgs(), genericBody(named)), origin)
 	})
 }
 
@@ -302,34 +319,50 @@ func (m *Mapper) target(t types.Type, written bool) Type {
 	return m.formed(t, JSONForm{}, written)
 }
 
-func isWellKnown(t types.Type) bool {
-	named, ok := types.Unalias(t).(*types.Named)
-	return ok && wellKnownTSTypes[TypeID(named.Obj())] != ""
-}
-
-// ownShape returns the type of t, which has the form given. It has a
-// declaration where a type of its kind without the methods has one.
+// ownShape returns the type of t, which has the form given. A named type has a
+// declaration, as a type of its kind without the methods has.
 func (m *Mapper) ownShape(t types.Type, form JSONForm, written bool) Type {
 	target := pointed(t)
 	if t != target || form != typesForm(t, false) {
 		return m.formed(target, form, written)
 	}
 	named, ok := target.(*types.Named)
-	tree := form.Tree(func() Type { return m.kindShape(target, written) })
-	if !ok || form.Written != "" || form.WrittenByKind || named.TypeArgs().Len() > 0 || named.TypeParams().Len() > 0 {
-		return tree
+	if !ok || named.TypeArgs().Len()+named.TypeParams().Len() > 0 && !form.WrittenByKind {
+		return form.Tree(func() Type { return m.kindShape(target, written) })
 	}
 	id, name := TypeID(named.Obj()), named.Obj().Name()
 	meta, known := m.metas[id]
-	if _, basic := named.Underlying().(*types.Basic); basic && !known {
-		return tree
+	_, basic := named.Underlying().(*types.Basic)
+	if basic && !known {
+		return form.Tree(func() Type { return m.kindShape(target, written) })
 	}
-	if !m.seen[id] {
-		m.seen[id] = true
-		m.defs[id] = TypeDef{ID: id, PkgPath: pkgPath(named.Obj()), PkgName: pkgName(named.Obj()), Name: name, Kind: TypeDefAlias,
-			Alias: WithGo(tree, m.goInfo(named, tree)), Comment: meta.Comment}
+	facts := func(t Type) Type { return WithGo(t, m.goInfo(named, t)) }
+	if form.Kind != "" && !form.WrittenByKind && !(basic && len(meta.ConstValues) > 0) {
+		// Nothing shows what the type holds, so nothing below it is mapped.
+		if !m.seen[id] {
+			m.seen[id] = true
+			def := TypeDef{ID: id, PkgPath: pkgPath(named.Obj()), PkgName: pkgName(named.Obj()), Name: name, Kind: TypeDefAlias, Comment: meta.Comment}
+			form.Declare(&def, facts)
+			def.Alias = def.Read
+			m.defs[id] = def
+		}
+		return m.ref(id, name)
 	}
-	return m.ref(id, name)
+	tree := m.kindShape(named, written)
+	ref, ok := tree.(Ref)
+	if !ok {
+		return form.Tree(func() Type { return tree })
+	}
+	// A type in progress gets its sides where it was first asked for.
+	if def, done := m.defs[id]; done && def.Written == nil && def.Read == nil {
+		form.Declare(&def, facts)
+		m.defs[id] = def
+	}
+	if instance, ok := m.specializations[instanceID(named)]; ok && instance.args != nil && instance.Read == nil {
+		form.Declare(&instance.TypeDef, facts)
+		m.specializations[instanceID(named)] = instance
+	}
+	return ref
 }
 
 // elementTree returns the tree of t as the element of a slice, whose pointer
@@ -348,6 +381,9 @@ func (m *Mapper) elementTree(t types.Type, written bool) Type {
 // keyTree returns the tree of t as the key of a map.
 func (m *Mapper) keyTree(t types.Type, written bool) Type {
 	form := typesKeyForm(t)
+	if form.WrittenByKind && !scalarKey(t) {
+		form = JSONForm{Kind: KindText} // Go reads such a key and cannot write it.
+	}
 	if form == typesForm(t, false) || wellKnownKey(t) {
 		if written {
 			return m.argument(t)
@@ -373,6 +409,11 @@ func (m *Mapper) formedTree(t types.Type, form JSONForm, kind string, written bo
 		return Public(tree)
 	}
 	return tree
+}
+
+func scalarKey(t types.Type) bool {
+	_, basic := t.Underlying().(*types.Basic)
+	return basic
 }
 
 // wellKnownKey reports whether t is time.Time, whose text the schema knows.

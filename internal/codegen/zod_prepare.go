@@ -15,9 +15,14 @@ import (
 // Concrete references already identify their schemas. Specializations
 // carry bound tags and declare no type parameters of their own.
 func schemaDefinitions(defs []typemap.TypeDef) []typemap.TypeDef {
-	out := slices.Clone(defs)
+	out := make([]typemap.TypeDef, 0, len(defs))
 	for _, def := range defs {
-		out = append(out, def.Specializations...)
+		out = append(out, def.Schema())
+	}
+	for _, def := range defs {
+		for _, instance := range def.Specializations {
+			out = append(out, instance.Schema())
+		}
 	}
 	return out
 }

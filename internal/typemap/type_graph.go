@@ -66,6 +66,7 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	d.Alias = ResolveType(d.Alias, display)
 	d.Instance = ResolveType(d.Instance, display)
 	d.Underlying = ResolveType(d.Underlying, display)
+	d.Written, d.Read = ResolveType(d.Written, display), ResolveType(d.Read, display)
 	d.Specializations = slices.Clone(d.Specializations)
 	for i := range d.Specializations {
 		d.Specializations[i] = ResolveTypeDef(d.Specializations[i], display)

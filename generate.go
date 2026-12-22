@@ -238,14 +238,10 @@ func (d *reflectDefs) shape(t reflect.Type) typemap.Type {
 // generator: a declaration describes a plain value, and a type that has another
 // form where it stands is written out.
 func (d *reflectDefs) formed(t reflect.Type, form typemap.JSONForm) typemap.Type {
-	plain := typemap.ReflectForm(t, false)
-	if form == plain {
+	if form == typemap.ReflectForm(t, false) {
 		return d.shape(t)
 	}
 	return form.Tree(func() typemap.Type {
-		if plain.Kind == "" && typemap.ReflectWellKnownTS(t) == "" {
-			return d.kindShape(t) // The declaration goes by the kind as well.
-		}
 		if d.describing[t] {
 			return typemap.Prim{Name: "unknown"} // Nothing declares what t holds.
 		}
@@ -262,8 +258,8 @@ func (d *reflectDefs) formed(t reflect.Type, form typemap.JSONForm) typemap.Type
 	})
 }
 
-// ownShape returns the type of t, which has a JSON form of its own. It has a
-// declaration where a type of its kind without the methods has one.
+// ownShape returns the type of t, which has a JSON form of its own. A named type
+// has a declaration, as a type of its kind without the methods has.
 func (d *reflectDefs) ownShape(t reflect.Type, form typemap.JSONForm) typemap.Type {
 	if t.Kind() == reflect.Pointer || form != typemap.ReflectForm(t, false) {
 		for t.Kind() == reflect.Pointer {
@@ -271,20 +267,27 @@ func (d *reflectDefs) ownShape(t reflect.Type, form typemap.JSONForm) typemap.Ty
 		}
 		return d.formed(t, form)
 	}
-	tree := form.Tree(func() typemap.Type { return d.kindShape(t) })
-	switch t.Kind() {
-	case reflect.Struct, reflect.Map, reflect.Slice, reflect.Array:
-	default:
-		return tree
-	}
-	if form.Written != "" || form.WrittenByKind || t.Name() == "" || strings.Contains(t.Name(), "[") {
-		return tree
+	composite := slices.Contains([]reflect.Kind{reflect.Struct, reflect.Map, reflect.Slice, reflect.Array}, t.Kind())
+	if !composite || t.Name() == "" || strings.Contains(t.Name(), "[") && !form.WrittenByKind {
+		return form.Tree(func() typemap.Type { return d.kindShape(t) })
 	}
 	key := t.PkgPath() + "." + t.Name()
-	if d.byKey[key] == nil {
-		d.byKey[key] = &typemap.TypeDef{ID: key, Name: t.Name(), PkgPath: reflectPkgPath(t), Kind: typemap.TypeDefAlias, Alias: typemap.WithGo(tree, d.goInfo(t, tree))}
+	facts := func(tree typemap.Type) typemap.Type { return typemap.WithGo(tree, d.goInfo(t, tree)) }
+	if form.Kind != "" && !form.WrittenByKind {
+		// Nothing shows what the type holds, so nothing below it is mapped.
+		if d.byKey[key] == nil {
+			def := &typemap.TypeDef{ID: key, Name: t.Name(), PkgPath: reflectPkgPath(t), Kind: typemap.TypeDefAlias}
+			form.Declare(def, facts)
+			def.Alias = def.Read
+			d.byKey[key] = def
+		}
+		return typemap.Ref{ID: key}
 	}
-	return typemap.Ref{ID: key}
+	tree := d.kindShape(t)
+	if def := d.byKey[key]; def != nil && def.Written == nil && def.Read == nil {
+		form.Declare(def, facts)
+	}
+	return tree
 }
 
 // elementTree returns the tree of t as the element of a slice, whose pointer
@@ -300,6 +303,9 @@ func (d *reflectDefs) elementTree(t reflect.Type) typemap.Type {
 // keyTree returns the tree of t as the key of a map.
 func (d *reflectDefs) keyTree(t reflect.Type) typemap.Type {
 	form := typemap.ReflectKeyForm(t)
+	if form.WrittenByKind && reflectKindTS[t.Kind()] == "" {
+		form = typemap.JSONForm{Kind: typemap.KindText} // Go reads such a key and cannot write it.
+	}
 	if form == typemap.ReflectForm(t, false) || typemap.ReflectWellKnownKind(t) == "time.Time" {
 		return d.tree(t)
 	}
@@ -456,7 +462,7 @@ func reflectFieldAdapter(defs *reflectDefs) typemap.FieldAdapter[reflect.Type] {
 			}
 			return t, t.Kind() == reflect.Struct, pointer
 		},
-		Declared: func(t reflect.Type) bool { return t.Name() != "" },
+		Declared: func(t reflect.Type) bool { return t.Name() != "" && typemap.ReflectForm(t, false).ByKind() },
 		Base:     defs.tree,
 		Lookup:   func(t reflect.Type, name string) ([]int, bool) { f, ok := t.FieldByName(name); return f.Index, ok },
 		Describe: func(t reflect.Type, index int) typemap.Field {
