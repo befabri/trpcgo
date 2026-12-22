@@ -15,7 +15,8 @@ const (
 )
 
 // Methods are the methods of a type that encoding/json calls instead of
-// going by the kind of a value.
+// going by the kind of a value. MarshalText stands for AppendText as well where
+// [AppendsText] holds.
 type Methods struct {
 	MarshalJSON, MarshalText     Receiver
 	UnmarshalJSON, UnmarshalText Receiver
@@ -42,7 +43,9 @@ func ReflectMethods(t reflect.Type) Methods {
 		MarshalJSON: receiver(func(t reflect.Type) bool {
 			return t.Implements(jsonMarshaler) || hasJSONTextMethod(t, "MarshalJSONTo", "Encoder")
 		}),
-		MarshalText: receiver(implements(textMarshaler)),
+		MarshalText: receiver(func(t reflect.Type) bool {
+			return t.Implements(textMarshaler) || AppendsText && t.Implements(textAppender)
+		}),
 		UnmarshalJSON: receiver(func(t reflect.Type) bool {
 			return t.Implements(jsonUnmarshaler) || hasJSONTextMethod(t, "UnmarshalJSONFrom", "Decoder")
 		}),

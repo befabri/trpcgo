@@ -148,9 +148,13 @@ func typesMethods(t types.Type) gojson.Methods {
 		}
 		return gojson.NoMethod
 	}
+	text := receiver("MarshalText", marshals)
+	if gojson.AppendsText {
+		text = max(text, receiver("AppendText", appends))
+	}
 	return gojson.Methods{
 		MarshalJSON:   max(receiver("MarshalJSON", marshals), receiver("MarshalJSONTo", takesJSONText("Encoder"))),
-		MarshalText:   receiver("MarshalText", marshals),
+		MarshalText:   text,
 		UnmarshalJSON: max(receiver("UnmarshalJSON", unmarshals), receiver("UnmarshalJSONFrom", takesJSONText("Decoder"))),
 		UnmarshalText: receiver("UnmarshalText", unmarshals),
 	}
@@ -165,6 +169,11 @@ func isError(t types.Type) bool { return types.Identical(t, types.Universe.Looku
 // marshals reports whether s is func() ([]byte, error).
 func marshals(s *types.Signature) bool {
 	return s.Params().Len() == 0 && s.Results().Len() == 2 && isByteSlice(s.Results().At(0).Type()) && isError(s.Results().At(1).Type())
+}
+
+// appends reports whether s is func([]byte) ([]byte, error).
+func appends(s *types.Signature) bool {
+	return !s.Variadic() && s.Params().Len() == 1 && s.Results().Len() == 2 && isByteSlice(s.Params().At(0).Type()) && isByteSlice(s.Results().At(0).Type()) && isError(s.Results().At(1).Type())
 }
 
 // unmarshals reports whether s is func([]byte) error.

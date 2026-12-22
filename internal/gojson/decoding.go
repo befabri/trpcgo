@@ -67,6 +67,13 @@ var (
 		F struct{ acceptsAnything }
 	}](`{"F":1}`)
 
+	// AppendsText reports that the encoder calls AppendText, on a value or on
+	// a map key, as it calls MarshalText. Otherwise it ignores the method.
+	AppendsText = func() bool {
+		data, err := json.Marshal(appendsText{})
+		return err == nil && string(data) == `"text"`
+	}()
+
 	// CaseStrictOption reports that the json tag option case:strict makes a
 	// field match only a key equal to its name. Otherwise the option is
 	// ignored and a key that folds to the name matches too.
@@ -111,6 +118,10 @@ type embeddedValue struct {
 type acceptsAnything struct{}
 
 func (*acceptsAnything) UnmarshalJSON([]byte) error { return nil }
+
+type appendsText struct{}
+
+func (appendsText) AppendText(b []byte) ([]byte, error) { return append(b, "text"...), nil }
 
 type caseStrictProbe struct {
 	V int `json:"v,case:strict"`

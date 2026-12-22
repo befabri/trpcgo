@@ -2,8 +2,10 @@ package inputs
 
 import (
 	"encoding/json"
+	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/befabri/trpcgo/internal/conformance/judge"
 	"github.com/google/uuid"
@@ -26,7 +28,7 @@ func init() {
 		judge.Of[Stamp3Input](), judge.Of[SeverityInput](), judge.Of[SeveritiesInput](), judge.Of[GradesInput](), judge.OneWay[SentBytesInput](),
 		judge.Of[TokenInput](), judge.Of[TokenPointersInput](),
 		judge.Of[MixedInput](`{"list":["a"],"one":"a"}`), judge.Of[MixedFirstInput](`{"list":["a"],"one":"a"}`),
-		judge.OneWay[UUIDPointerInput](),
+		judge.OneWay[UUIDPointerInput](), judge.OneWay[AppendedInput](), judge.OneWay[EmbedsTwoTextsInput](),
 	)
 }
 
@@ -234,4 +236,31 @@ type UUIDPointer *uuid.UUID
 type UUIDPointerInput struct {
 	Pointer UUIDPointer `json:"pointer,omitempty"`
 	Plain   uuid.UUID   `json:"plain"`
+}
+
+// Appended has the method that Go 1.27 calls before MarshalText.
+type Appended struct{ Text string }
+
+func (a Appended) AppendText(b []byte) ([]byte, error) { return append(b, a.Text...), nil }
+
+type AppendedInput struct {
+	One  Appended   `json:"one"`
+	List []Appended `json:"list"`
+}
+
+// EmbedsTwoTexts promotes neither MarshalText.
+type EmbedsTwoTexts struct {
+	uuid.UUID
+	netip.Addr
+	Name string `json:"name"`
+}
+
+type EmbedsTwoTextsInput struct {
+	Both EmbedsTwoTexts `json:"both"`
+	At   EmbedsTimeAddr `json:"at"`
+}
+
+type EmbedsTimeAddr struct {
+	time.Time
+	netip.Addr
 }
