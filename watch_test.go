@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -180,6 +181,39 @@ func TestConfigureWatchScopeUsesPackageScopedPatterns(t *testing.T) {
 	}
 	if handleDirCreate == nil {
 		t.Fatal("handleDirCreate is nil")
+	}
+}
+
+// A warning about a package gives its import path, so that has to be watched as
+// a directory is. What cannot be watched is logged.
+func TestConfigureWatchScopeFollowsImportPaths(t *testing.T) {
+	logs := captureLog(t)
+	dir := writeWatchAnalysisModule(t, "package watched\n")
+	deep := filepath.Join(dir, "internal", "deep")
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = watcher.Close() }()
+
+	r := NewRouter(WithWatchPackages("example.com/watched/internal/...", "example.com/watched/later", "./missing", "github.com/befabri/trpcgo"))
+	if _, _, err := r.configureWatchScope(watcher, dir); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(watcher.WatchList(), deep) {
+		t.Errorf("watching %v, want %s among them", watcher.WatchList(), deep)
+	}
+	for _, want := range []string{
+		"trpcgo: watcher: github.com/befabri/trpcgo is not in the main module, so its edits are not watched\n",
+		"trpcgo: watcher: " + filepath.Join(dir, "later") + " does not exist, so nothing is watched there yet\n",
+		"trpcgo: watcher: " + filepath.Join(dir, "missing") + " does not exist, so nothing is watched there yet\n",
+	} {
+		if strings.Count(logs.String(), want) != 1 {
+			t.Errorf("logs do not have %q once:\n%s", want, logs.String())
+		}
 	}
 }
 

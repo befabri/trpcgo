@@ -34,7 +34,10 @@ func TestPatternRoots(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := PatternRoots(tc.patterns, dir)
+			got, unrooted := PatternRoots(tc.patterns, dir)
+			if len(unrooted) > 0 {
+				t.Errorf("no root for %v", unrooted)
+			}
 			slices.Sort(got)
 			want := append([]string(nil), tc.want...)
 			slices.Sort(want)
@@ -45,6 +48,56 @@ func TestPatternRoots(t *testing.T) {
 				if got[i] != want[i] {
 					t.Errorf("[%d] got %q, want %q", i, got[i], want[i])
 				}
+			}
+		})
+	}
+}
+
+func TestPatternRootsOfImportPaths(t *testing.T) {
+	t.Setenv("GOWORK", "")
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"go.work":       "go 1.26\n\nuse (\n\t./app\n\t./lib\n\t./nested\n)\n",
+		"app/go.mod":    "module example.com/app\n\ngo 1.26\n",
+		"lib/go.mod":    "module example.com/lib\n\ngo 1.26\n",
+		"nested/go.mod": "module example.com/app/nested\n\ngo 1.26\n",
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		pattern string
+		want    []string // below dir
+	}{
+		{"example.com/app", []string{"app"}},
+		{"example.com/app/internal/api", []string{"app/internal/api"}},
+		{"example.com/app/internal/...", []string{"app/internal"}},
+		{"example.com/app/internal/.../api", []string{"app/internal"}},
+		{"example.com/app/...", []string{"app", "nested"}},
+		{"example.com/app/nested/x", []string{"nested/x"}},
+		{"example.com/lib/deep", []string{"lib/deep"}},
+		{"example.com/...", []string{"app", "lib", "nested"}},
+		{"all", []string{"app", "lib", "nested"}},
+		{"example.com/application", nil},
+		{"golang.org/x/tools/go/packages", nil},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			var want, unwanted []string
+			for _, name := range tc.want {
+				want = append(want, filepath.Join(dir, filepath.FromSlash(name)))
+			}
+			if want == nil {
+				unwanted = []string{tc.pattern}
+			}
+			roots, unrooted := PatternRoots([]string{tc.pattern}, filepath.Join(dir, "app"))
+			slices.Sort(roots)
+			if !slices.Equal(roots, want) || !slices.Equal(unrooted, unwanted) {
+				t.Errorf("roots = %v and none for %v, want %v and none for %v", roots, unrooted, want, unwanted)
 			}
 		})
 	}

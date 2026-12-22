@@ -2,11 +2,14 @@ package fsutil
 
 import (
 	"fmt"
+	"go/build"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/fsnotify/fsnotify"
 	"golang.org/x/tools/go/packages"
@@ -88,13 +91,32 @@ type WatchAdder interface {
 
 // PatternRoots converts Go package patterns to the filesystem directories
 // they root into. Recursive patterns ending in /... or standalone ... are
-// reduced to their directory portion. Paths are resolved relative to dir.
+// reduced to their directory portion. Paths are resolved relative to dir, and
+// import paths in the main modules. An import path of no main module, whose
+// source nobody edits, has no root and is returned in unrooted.
 // Duplicates are removed.
-func PatternRoots(patterns []string, dir string) []string {
+func PatternRoots(patterns []string, dir string) (roots, unrooted []string) {
 	dir = filepath.Clean(dir)
 	seen := map[string]bool{}
-	roots := make([]string, 0, len(patterns))
+	add := func(root string) {
+		root = filepath.Clean(root)
+		if !seen[root] {
+			seen[root] = true
+			roots = append(roots, root)
+		}
+	}
+	modules := sync.OnceValue(func() []mainModule { return mainModules(dir) })
 	for _, p := range patterns {
+		if p != "..." && !build.IsLocalImport(p) && !filepath.IsAbs(p) {
+			found := importPathRoots(p, modules())
+			if len(found) == 0 {
+				unrooted = append(unrooted, p)
+			}
+			for _, root := range found {
+				add(root)
+			}
+			continue
+		}
 		p = strings.TrimSuffix(p, "/...")
 		if p == "..." {
 			p = "."
@@ -103,11 +125,56 @@ func PatternRoots(patterns []string, dir string) []string {
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(dir, p)
 		}
-		p = filepath.Clean(p)
-		if !seen[p] {
-			seen[p] = true
-			roots = append(roots, p)
+		add(p)
+	}
+	return roots, unrooted
+}
+
+type mainModule struct{ path, dir string }
+
+// mainModules returns the main module of dir, or the modules of its workspace.
+// It returns none where the go command fails, which then fails to load the
+// packages too.
+func mainModules(dir string) []mainModule {
+	cmd := exec.Command("go", "list", "-m", "-f", "{{.Path}}\t{{.Dir}}")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var modules []mainModule
+	for line := range strings.Lines(string(out)) {
+		if path, dir, ok := strings.Cut(strings.TrimRight(line, "\r\n"), "\t"); ok && dir != "" {
+			modules = append(modules, mainModule{path, dir})
 		}
+	}
+	return modules
+}
+
+// importPathRoots returns the directories below which the packages of modules
+// that pattern matches are, whether they exist yet or not.
+func importPathRoots(pattern string, modules []mainModule) []string {
+	within := func(path, base string) bool { return base == "" || path == base || strings.HasPrefix(path, base+"/") }
+	base := pattern
+	wildcard := strings.Index(pattern, "...")
+	if pattern == "all" {
+		wildcard = 0
+	}
+	if wildcard >= 0 {
+		base = pattern[:max(0, strings.LastIndex(pattern[:wildcard], "/"))]
+	}
+	var home mainModule
+	var roots []string
+	for _, m := range modules {
+		if within(base, m.path) && len(m.path) > len(home.path) {
+			home = m
+		}
+		if wildcard >= 0 && m.path != base && within(m.path, base) {
+			roots = append(roots, m.dir)
+		}
+	}
+	if home.dir != "" {
+		roots = append(roots, filepath.Join(home.dir, filepath.FromSlash(strings.TrimPrefix(base, home.path))))
 	}
 	return roots
 }

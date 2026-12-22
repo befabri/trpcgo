@@ -90,7 +90,16 @@ func (r *Router) configureWatchScope(watcher *fsnotify.Watcher, cwd string) ([]s
 	usingPackageScope := false
 	var patternRoots []string
 	if len(r.opts.watchPackages) > 0 {
-		patternRoots = fsutil.PatternRoots(r.opts.watchPackages, cwd)
+		var unrooted []string
+		patternRoots, unrooted = fsutil.PatternRoots(r.opts.watchPackages, cwd)
+		for _, pattern := range unrooted {
+			log.Printf("trpcgo: watcher: %s is not in the main module, so its edits are not watched", pattern)
+		}
+		for _, root := range patternRoots {
+			if _, err := os.Stat(root); os.IsNotExist(err) {
+				log.Printf("trpcgo: watcher: %s does not exist, so nothing is watched there yet", root)
+			}
+		}
 		if err := fsutil.WatchScopedRecursive(watcher, patternRoots, cwd); err != nil {
 			log.Printf("trpcgo: watcher: failed to watch package-scoped dirs, falling back to full watch: %v", err)
 		} else {
