@@ -65,6 +65,10 @@ func NewRouter(opts ...Option) *Router {
 	for _, opt := range opts {
 		opt(&r.opts)
 	}
+	// The program may change its directory before the watcher starts.
+	for _, path := range []*string{&r.opts.typeOutput, &r.opts.zodOutput, &r.opts.enumsOutput} {
+		*path = absPath(*path)
+	}
 	return r
 }
 

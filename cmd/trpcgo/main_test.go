@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -155,71 +154,72 @@ func TestRunGenerateEnumsWithoutStringEnumsWritesHeaderOnly(t *testing.T) {
 	}
 }
 
-type errorWriter struct {
-	err error
-}
-
-func (w errorWriter) Write([]byte) (int, error) {
-	return 0, w.err
-}
-
-func TestGenerateReturnsAtomicOutputErrors(t *testing.T) {
-	origWriteOutputFile := writeOutputFile
-	t.Cleanup(func() {
-		writeOutputFile = origWriteOutputFile
-	})
-
-	writeErr := errors.New("atomic output failed")
-	writeOutputFile = func(_ string, _ fs.FileMode, write func(io.Writer) error) error {
-		return write(errorWriter{err: writeErr})
-	}
-	tests := []struct {
-		name    string
-		opts    generateOptions
-		wantMsg string
-	}{
-		{
-			name: "types",
-			opts: generateOptions{
-				patterns: []string{"."},
-				dir:      analysisFixtureDir(t, "basic"),
-				output:   "router.ts",
-			},
-			wantMsg: "writing output file",
-		},
-		{
-			name: "zod",
-			opts: generateOptions{
-				patterns: []string{"."},
-				dir:      analysisFixtureDir(t, "basic"),
-				zod:      "schemas.ts",
-			},
-			wantMsg: "writing zod schemas",
-		},
-		{
-			name: "enums",
-			opts: generateOptions{
-				patterns: []string{"."},
-				dir:      analysisFixtureDir(t, "crosspkg"),
-				enums:    "enums.ts",
-			},
-			wantMsg: "writing enum values",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tt.opts.stdout = new(bytes.Buffer)
-			tt.opts.stderr = new(bytes.Buffer)
-
-			err := generate(tt.opts)
-			if !errors.Is(err, writeErr) {
-				t.Fatalf("generate error = %v, want wrapping %v", err, writeErr)
+// Types beside the schemas of another run type-check an app that validates
+// with stale rules.
+func TestGenerateWritesAllFilesOrNone(t *testing.T) {
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, name) }
+	outputs := []string{path("types.ts"), path("zod.ts"), path("enums.ts")}
+	for blocked, output := range outputs {
+		t.Run(filepath.Base(output), func(t *testing.T) {
+			for i, other := range outputs {
+				err := os.RemoveAll(other)
+				if i == blocked {
+					err = errors.Join(err, os.Mkdir(other, 0o755))
+				} else {
+					err = errors.Join(err, os.WriteFile(other, []byte("previous"), 0o644))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
-			if !strings.Contains(err.Error(), tt.wantMsg) {
-				t.Fatalf("generate error = %q, want %q", err.Error(), tt.wantMsg)
+			var stdout, stderr bytes.Buffer
+			err := run([]string{"generate", "--dir", analysisFixtureDir(t, "crosspkg"), "-o", outputs[0], "--zod", outputs[1], "--enums", outputs[2]}, &stdout, &stderr)
+			if err == nil || !strings.Contains(err.Error(), "writing output files: ") || !strings.Contains(err.Error(), output) {
+				t.Errorf("error = %v, want one that names %s", err, output)
+			}
+			for i, other := range outputs {
+				if i == blocked {
+					continue
+				}
+				if data, err := os.ReadFile(other); err != nil || string(data) != "previous" {
+					t.Errorf("%s = %q, %v, want the previous content", other, data, err)
+				}
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != len(outputs) {
+				t.Errorf("files = %v, %v, want no temporary ones", entries, err)
 			}
 		})
+	}
+}
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space left") }
+
+// Without -o the client is one of the outputs, too.
+func TestRunGenerateLeavesTheFilesWhenStdoutFails(t *testing.T) {
+	enums := filepath.Join(t.TempDir(), "enums.ts")
+	if err := os.WriteFile(enums, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := run([]string{"generate", "--dir", analysisFixtureDir(t, "enhanced"), "--enums", enums}, fullDisk{}, new(bytes.Buffer))
+	if err == nil || !strings.Contains(err.Error(), "no space left") {
+		t.Errorf("error = %v, want the one of stdout", err)
+	}
+	if got, err := os.ReadFile(enums); err != nil || string(got) != "old" {
+		t.Errorf("enums = %q, %v, want the old file", got, err)
+	}
+}
+
+func TestRunGenerateRefusesOnePathForTwoFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.ts")
+	err := run([]string{"generate", "--dir", analysisFixtureDir(t, "enhanced"), "-o", path, "--zod", path}, new(bytes.Buffer), new(bytes.Buffer))
+	if err == nil || !strings.Contains(err.Error(), "are the path of two files") {
+		t.Errorf("error = %v, want one about the path", err)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("a file was written")
 	}
 }
 

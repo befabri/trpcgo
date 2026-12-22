@@ -66,7 +66,7 @@ router := trpcgo.NewRouter(
 defer router.Close()
 ```
 
-With `WithDev(true)` and `WithTypeOutput` set, constructing `trpc.NewHandler` starts the watcher. It generates once from source, then regenerates when a `.go` file changes. If source analysis fails, for example because the Go code is temporarily broken, the reason is logged and the previous generated files are preserved. `router.Close()` stops the watcher, and nothing is written after it returns.
+With `WithDev(true)` and `WithTypeOutput` set, constructing `trpc.NewHandler` starts the watcher. It generates once from source, then regenerates when a `.go` file changes. If source analysis fails, for example because the Go code is temporarily broken, the reason is logged and the previous generated files are preserved. If one file cannot be written, none of them changes. `router.Close()` stops the watcher, and nothing is written after it returns.
 
 The watcher writes what the CLI writes. By default, it analyzes `.`. If registrations live in other packages, name them with `WithWatchPackages`, which takes the same patterns as the CLI:
 

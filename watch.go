@@ -3,7 +3,6 @@ package trpcgo
 import (
 	"bytes"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -53,6 +52,12 @@ func (r *Router) startWatcher() {
 		log.Printf("trpcgo: watcher: failed to get working directory: %v", err)
 		return
 	}
+	for _, path := range []string{r.opts.typeOutput, r.opts.zodOutput, r.opts.enumsOutput} {
+		if path != "" && !filepath.IsAbs(path) {
+			log.Printf("trpcgo: watcher: the working directory was gone when the router was made, so %q leads nowhere", path)
+			return
+		}
+	}
 	patterns := r.opts.watchPackages
 	if len(patterns) == 0 {
 		patterns = []string{"."}
@@ -80,9 +85,9 @@ func (r *Router) watchOpts(dir string, patterns []string) watchOpts {
 	return watchOpts{
 		dir:                   dir,
 		patterns:              patterns,
-		output:                absPath(r.opts.typeOutput),
-		zodOutput:             absPath(r.opts.zodOutput),
-		enumsOutput:           absPath(r.opts.enumsOutput),
+		output:                r.opts.typeOutput,
+		zodOutput:             r.opts.zodOutput,
+		enumsOutput:           r.opts.enumsOutput,
 		zodStyle:              r.zodStyle(),
 		zodValidation:         r.opts.zodValidation.Clone(),
 		zodAllowUnknownFields: !r.opts.strictInput,
@@ -112,18 +117,14 @@ func (w *devWatcher) close() error {
 	return w.source.Close()
 }
 
-// absPath returns p as an absolute path, keeping an empty p empty.
+// absPath returns p as an absolute path, keeping an empty p empty. It is still
+// relative if the working directory is gone. A write says what else is wrong
+// with the path, as that may change until then.
 func absPath(p string) string {
 	if p == "" {
 		return ""
 	}
-	if filepath.IsAbs(p) {
-		return p
-	}
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		return p
-	}
+	abs, _ := fsutil.AbsPath(p)
 	return abs
 }
 
@@ -162,21 +163,55 @@ func (w *devWatcher) regenerate() {
 		log.Printf("trpcgo: codegen failed, keeping previous generated files: %v", err)
 		return
 	}
-	// Write nothing until every render has succeeded.
-	writeIfChanged(w.output, files.types.Bytes(), "types")
-	if w.zodOutput != "" {
-		if files.zod.Len() == 0 {
-			if removed, err := fsutil.RemoveIfExists(w.zodOutput); err != nil {
-				log.Printf("trpcgo: removing stale %s failed: %v", w.zodOutput, err)
-			} else if removed {
-				log.Printf("trpcgo: removed %s (no typed inputs)", w.zodOutput)
-			}
-		} else {
-			writeIfChanged(w.zodOutput, files.zod.Bytes(), "zod schemas")
+	w.write(files)
+}
+
+// write replaces the files that differ from the ones on disk, as writing the
+// others would trigger Vite HMR.
+func (w *devWatcher) write(files *generatedFiles) {
+	labels := make(map[string]string)
+	var all, changed []fsutil.File
+	for _, output := range []struct {
+		path, label string
+		data        *bytes.Buffer
+	}{
+		{w.output, "types", &files.types}, {w.zodOutput, "zod schemas", &files.zod}, {w.enumsOutput, "enum values", &files.enums},
+	} {
+		if output.path == "" {
+			continue
+		}
+		path, err := fsutil.AbsPath(output.path)
+		if err != nil {
+			log.Printf("trpcgo: failed to write the generated files: %v", err)
+			return
+		}
+		file := fsutil.File{Path: path, Data: output.data.Bytes()}
+		all = append(all, file)
+		if file.IsCurrent() {
+			continue
+		}
+		labels[file.Path] = output.label
+		changed = append(changed, file)
+	}
+	err := fsutil.CheckPaths(all)
+	for _, file := range changed {
+		if err == nil {
+			err = os.MkdirAll(filepath.Dir(file.Path), 0o755)
 		}
 	}
-	if w.enumsOutput != "" {
-		writeIfChanged(w.enumsOutput, files.enums.Bytes(), "enum values")
+	if err == nil {
+		err = fsutil.ReplaceFiles(changed)
+	}
+	if err != nil {
+		log.Printf("trpcgo: failed to write the generated files: %v", err)
+		return
+	}
+	for _, file := range changed {
+		if len(file.Data) == 0 {
+			log.Printf("trpcgo: removed %s (no typed inputs)", file.Path)
+		} else {
+			log.Printf("trpcgo: %s regenerated → %s", labels[file.Path], file.Path)
+		}
 	}
 }
 
@@ -208,28 +243,4 @@ func renderFiles(gen *codegen.GenerateResult, program *typemap.ValidationProgram
 		}
 	}
 	return files, nil
-}
-
-// writeIfChanged writes data to path only if it differs from the existing
-// file contents. This avoids unnecessary writes that would trigger Vite HMR.
-func writeIfChanged(path string, data []byte, label string) {
-	existing, _ := os.ReadFile(path)
-	if bytes.Equal(existing, data) {
-		return
-	}
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		log.Printf("trpcgo: failed to create output directory: %v", err)
-		return
-	}
-
-	if err := fsutil.AtomicWriteFile(path, 0o644, func(w io.Writer) error {
-		_, err := w.Write(data)
-		return err
-	}); err != nil {
-		log.Printf("trpcgo: failed to write %s: %v", label, err)
-		return
-	}
-
-	log.Printf("trpcgo: %s regenerated → %s", label, path)
 }

@@ -256,6 +256,92 @@ func TestRouterWithoutTypeOutputStartsNoWatcher(t *testing.T) {
 	}
 }
 
+// A pass whose types did not change writes the schemas alone, and there the path
+// is one that it does not know of any other file.
+func TestWatcherRefusesOnePathForTwoFiles(t *testing.T) {
+	logs := captureLog(t)
+	path := filepath.Join(t.TempDir(), "out.ts")
+	writeFile(t, path, "old")
+	opts := watchOpts{dir: watchAnalysisFixtureDir(t, "enhanced"), patterns: []string{"."}, output: path, zodOutput: path}
+	for range 2 {
+		regenerateFromSource(opts)
+		if got := generatedFile(t, path); got != "old" {
+			t.Errorf("wrote:\n%s", got)
+		}
+		if !strings.Contains(logs.String(), "are the path of two files") {
+			t.Errorf("logs lack the reason:\n%s", logs)
+		}
+	}
+}
+
+// The path means a file beside the directory that the link leads to, also while
+// the directories at its end are missing.
+func TestWatcherOutputBesideALinkedDirectory(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "releases", "current", "x"), "")
+	writeFile(t, filepath.Join(dir, "generated", "client.ts"), "of another program")
+	if err := os.Symlink(filepath.Join("releases", "current"), filepath.Join(dir, "current")); err != nil {
+		t.Skip(err)
+	}
+	r := NewRouter(WithTypeOutput(dir + "/current/../generated/client.ts"))
+	opts := r.watchOpts(watchAnalysisFixtureDir(t, "enhanced"), []string{"."})
+	regenerateFromSource(opts)
+	if got := generatedFile(t, filepath.Join(dir, "generated", "client.ts")); got != "of another program" {
+		t.Errorf("wrote over another file:\n%s", got)
+	}
+	if got := generatedFile(t, filepath.Join(dir, "releases", "generated", "client.ts")); !strings.Contains(got, "AppRouter") {
+		t.Errorf("wrote no client beside the linked directory: %q", got)
+	}
+}
+
+// The directory that the path goes through may be made later, and the program may
+// have changed its own directory until then.
+func TestWatcherOutputThroughADirectoryMadeLater(t *testing.T) {
+	fixture, dir, other := watchAnalysisFixtureDir(t, "enhanced"), t.TempDir(), t.TempDir()
+	t.Chdir(dir)
+	r := NewRouter(WithTypeOutput("web/src/../client.ts"))
+	writeFile(t, filepath.Join(other, "web", "src", "x"), "")
+	writeFile(t, filepath.Join(other, "web", "client.ts"), "of another program")
+	t.Chdir(other)
+	opts := r.watchOpts(fixture, []string{"."})
+	regenerateFromSource(opts)
+	if _, err := os.Stat(filepath.Join(dir, "web")); !os.IsNotExist(err) {
+		t.Errorf("made a directory for a path that does not lead anywhere: %v", err)
+	}
+	writeFile(t, filepath.Join(dir, "web", "src", "x"), "")
+	regenerateFromSource(opts)
+	if got := generatedFile(t, filepath.Join(dir, "web", "client.ts")); !strings.Contains(got, "AppRouter") {
+		t.Errorf("wrote no client: %q", got)
+	}
+	if got := generatedFile(t, filepath.Join(other, "web", "client.ts")); got != "of another program" {
+		t.Errorf("wrote over another file:\n%s", got)
+	}
+}
+
+// A relative path would lead to wherever the program goes next.
+func TestWatcherWithoutAWorkingDirectory(t *testing.T) {
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(gone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(gone)
+	if err := os.Remove(gone); err != nil {
+		t.Skip(err)
+	}
+	if _, err := os.Getwd(); err == nil {
+		t.Skip("the working directory still has a name")
+	}
+	r := NewRouter(WithDev(true), WithTypeOutput("client.ts"))
+	t.Chdir(t.TempDir())
+	r.startWatcher()
+	if r.watcher != nil {
+		t.Error("the watcher runs")
+	}
+	if err := r.Close(); err != nil {
+		t.Error(err)
+	}
+}
+
 // Closing one router leaves the watcher of another alone.
 func TestWatchersOfTwoRouters(t *testing.T) {
 	logs := captureLog(t)
@@ -297,6 +383,53 @@ func TestWatcherAfterManyEdits(t *testing.T) {
 		writeFile(t, filepath.Join(dir, name, name+".go"), registration(name, name))
 	}
 	waitUntil(t, logs, "client of every package", func() bool { return strings.Count(generatedFile(t, output), ": $Query<") == 201 })
+}
+
+// Types beside the schemas of another pass type-check an app that validates
+// with stale rules.
+func TestWatcherWritesAllFilesOrNone(t *testing.T) {
+	logs := captureLog(t)
+	source := registration("watched", "get")
+	dir, out := writeWatchAnalysisModule(t, source), t.TempDir()
+	opts := watchOpts{
+		dir: dir, patterns: []string{"."},
+		output: filepath.Join(out, "types", "router.ts"), zodOutput: filepath.Join(out, "schemas", "zod.ts"), enumsOutput: filepath.Join(out, "enums", "enums.ts"),
+	}
+	read := func() []string {
+		return []string{generatedFile(t, opts.output), generatedFile(t, opts.zodOutput), generatedFile(t, opts.enumsOutput)}
+	}
+	regenerateFromSource(opts)
+	good := read()
+	if slices.Contains(good, "") {
+		t.Fatalf("files are missing: %q, logs:\n%s", good, logs)
+	}
+	writeFile(t, filepath.Join(dir, "router.go"), strings.NewReplacer("Role Role\n", "Name Role\n", `"admin"`, `"member"`).Replace(source))
+	// A directory in the place of the schemas cannot be replaced.
+	if err := os.Rename(opts.zodOutput, opts.zodOutput+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(opts.zodOutput, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	regenerateFromSource(opts)
+	if err := errors.Join(os.Remove(opts.zodOutput), os.Rename(opts.zodOutput+".old", opts.zodOutput)); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); !slices.Equal(got, good) {
+		t.Errorf("files of two passes: %q, want %q", got, good)
+	}
+	if !strings.Contains(logs.String(), "trpcgo: failed to write the generated files: ") || !strings.Contains(logs.String(), opts.zodOutput) {
+		t.Errorf("logs do not name the file that cannot be written:\n%s", logs)
+	}
+	regenerateFromSource(opts)
+	for i, content := range read() {
+		if content == good[i] || content == "" {
+			t.Errorf("file %d was not written once it could be:\n%s", i, content)
+		}
+	}
+	if left, err := filepath.Glob(filepath.Join(out, "*", ".*")); err != nil || len(left) > 0 {
+		t.Errorf("temporary files are left: %v, %v", left, err)
+	}
 }
 
 // Rewriting a file with what it holds would trigger Vite HMR.

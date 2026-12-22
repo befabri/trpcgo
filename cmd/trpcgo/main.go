@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/befabri/trpcgo/internal/analysis"
@@ -34,8 +35,6 @@ type generateOptions struct {
 	stdout                io.Writer
 	stderr                io.Writer
 }
-
-var writeOutputFile = fsutil.AtomicWriteFile
 
 var (
 	errUsage = errors.New("usage")
@@ -222,35 +221,19 @@ func generate(opts generateOptions) error {
 	}
 	// Write nothing until every artifact has rendered, so a broken
 	// configuration or rule leaves every output file as it was.
-	writeTypes := func(w io.Writer) error { _, err := w.Write(typesOutput.Bytes()); return err }
-	if opts.output != "" {
-		if err := writeOutputFile(opts.output, 0o644, writeTypes); err != nil {
-			return fmt.Errorf("writing output file: %w", err)
+	zod := fsutil.File{Path: opts.zod, Data: zodOutput.Bytes()}
+	outputs := []fsutil.File{{Path: opts.output, Data: typesOutput.Bytes()}, zod, {Path: opts.enums, Data: enumsOutput.Bytes()}}
+	stale := len(zod.Data) == 0 && !zod.IsCurrent()
+	if opts.output == "" {
+		if _, err := opts.stdout.Write(typesOutput.Bytes()); err != nil {
+			return fmt.Errorf("writing TypeScript output: %w", err)
 		}
-	} else if err := writeTypes(opts.stdout); err != nil {
-		return fmt.Errorf("writing TypeScript output: %w", err)
 	}
-	for _, artifact := range []struct {
-		path, label string
-		data        []byte
-	}{
-		{opts.zod, "zod schemas", zodOutput.Bytes()}, {opts.enums, "enum values", enumsOutput.Bytes()},
-	} {
-		if artifact.path == "" {
-			continue
-		}
-		// An empty render removes the stale file, as the watcher does.
-		if len(artifact.data) == 0 {
-			if removed, err := fsutil.RemoveIfExists(artifact.path); err != nil {
-				return fmt.Errorf("removing stale %s: %w", artifact.label, err)
-			} else if removed {
-				fmt.Fprintf(opts.stderr, "Removed %s (no typed inputs)\n", artifact.path)
-			}
-			continue
-		}
-		if err := writeOutputFile(artifact.path, 0o644, func(w io.Writer) error { _, err := w.Write(artifact.data); return err }); err != nil {
-			return fmt.Errorf("writing %s: %w", artifact.label, err)
-		}
+	if err := fsutil.ReplaceFiles(slices.DeleteFunc(outputs, func(file fsutil.File) bool { return file.Path == "" })); err != nil {
+		return fmt.Errorf("writing output files: %w", err)
+	}
+	if stale {
+		fmt.Fprintf(opts.stderr, "Removed %s (no typed inputs)\n", zod.Path)
 	}
 	return nil
 }

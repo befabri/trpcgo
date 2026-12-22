@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -759,22 +761,302 @@ func TestIsDirSyncUnsupported(t *testing.T) {
 	}
 }
 
-func TestRemoveIfExists(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "schemas.ts")
-	if removed, err := RemoveIfExists(path); err != nil || removed {
-		t.Fatalf("RemoveIfExists(missing) = %t, %v; want false, nil", removed, err)
+// readFiles returns what the files hold, and "missing" for one that is not there.
+func readFiles(t *testing.T, paths ...string) []string {
+	t.Helper()
+	var contents []string
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			data = []byte("missing")
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		contents = append(contents, string(data))
 	}
-	if err := os.WriteFile(path, []byte("stale"), 0o644); err != nil {
+	return contents
+}
+
+func TestReplaceFiles(t *testing.T) {
+	dir := t.TempDir()
+	kept, target, link, created, stale := filepath.Join(dir, "kept.ts"), filepath.Join(dir, "target.ts"), filepath.Join(dir, "link.ts"), filepath.Join(dir, "created.ts"), filepath.Join(dir, "stale.ts")
+	writeTree(t, dir, map[string]string{"kept.ts": "old", "target.ts": "old", "stale.ts": "old"})
+	if err := os.Chmod(kept, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := RemoveIfExists(path); err != nil || !removed {
-		t.Fatalf("RemoveIfExists(existing) = %t, %v; want true, nil", removed, err)
+	mode := fileMode(t, kept)
+	if err := os.Symlink("target.ts", link); err != nil {
+		t.Skip(err)
 	}
-	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("stat after removal = %v, want fs.ErrNotExist", err)
+	files := []File{{kept, []byte("new")}, {link, []byte("new")}, {created, []byte("new")}, {stale, nil}, {filepath.Join(dir, "none.ts"), nil}}
+	for _, file := range files[:4] {
+		if file.IsCurrent() {
+			t.Errorf("%s is current before it is written", file.Path)
+		}
 	}
-	inaccessible := filepath.Join(path, "child.ts")
-	if removed, err := RemoveIfExists(inaccessible); err != nil || removed {
-		t.Fatalf("RemoveIfExists(under missing directory) = %t, %v; want false, nil", removed, err)
+	if err := ReplaceFiles(files); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readFiles(t, kept, target, created, stale), []string{"new", "new", "new", "missing"}; !slices.Equal(got, want) {
+		t.Errorf("files = %q, want %q", got, want)
+	}
+	if got := fileMode(t, kept); got != mode {
+		t.Errorf("permissions = %o, want %o", got, mode)
+	}
+	requireSymlink(t, link)
+	requireNoAtomicTemps(t, kept)
+	for _, file := range files {
+		if !file.IsCurrent() {
+			t.Errorf("%s is not current after it was written", file.Path)
+		}
+	}
+}
+
+// Files of two passes side by side would type-check an app against rules it
+// does not validate with.
+func TestReplaceFilesChangesAllOrNone(t *testing.T) {
+	failure := errors.New("replace failed")
+	for _, tc := range []struct {
+		name  string
+		block func(t *testing.T, dir string)
+		stale bool // whether the last file is to be removed
+		ops   atomicWriteOps
+		want  string // the error
+	}{
+		{name: "destination is a directory", block: func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, "last.ts"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "not a regular file"},
+		{name: "missing directory", block: func(t *testing.T, dir string) {
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "creating temporary file"},
+		{name: "rename", ops: atomicWriteOps{replace: func(from, to string) error {
+			if filepath.Base(to) == "last.ts" {
+				return failure
+			}
+			return os.Rename(from, to)
+		}}, want: "replace failed"},
+		{name: "removal of a directory", stale: true, block: func(t *testing.T, dir string) {
+			if err := os.Mkdir(filepath.Join(dir, "last.ts"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "not a regular file"},
+		{name: "removal", stale: true, block: func(t *testing.T, dir string) {
+			writeTree(t, dir, map[string]string{"last.ts": "old"})
+		}, ops: atomicWriteOps{replace: func(from, to string) error {
+			if filepath.Base(from) == "last.ts" {
+				return failure
+			}
+			return os.Rename(from, to)
+		}}, want: "replace failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, lastDir := t.TempDir(), t.TempDir()
+			first, created, stale := filepath.Join(dir, "first.ts"), filepath.Join(dir, "created.ts"), filepath.Join(dir, "stale.ts")
+			writeTree(t, dir, map[string]string{"first.ts": "old", "stale.ts": "old"})
+			if err := os.Chmod(first, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mode := fileMode(t, first)
+			if tc.block != nil {
+				tc.block(t, lastDir)
+			}
+			last := File{Path: filepath.Join(lastDir, "last.ts"), Data: []byte("new")}
+			if tc.stale {
+				last.Data = nil
+			}
+			ops := atomicWriteOps{replace: os.Rename, syncDirectory: syncDirectory}
+			if tc.ops.replace != nil {
+				ops.replace = tc.ops.replace
+			}
+			err := replaceFiles([]File{{first, []byte("new")}, {created, []byte("new")}, {stale, nil}, last}, ops)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %v, want one with %q", err, tc.want)
+			}
+			if got, want := readFiles(t, first, created, stale), []string{"old", "missing", "old"}; !slices.Equal(got, want) {
+				t.Errorf("files = %q, want %q", got, want)
+			}
+			if got := fileMode(t, first); got != mode {
+				t.Errorf("permissions = %o, want %o", got, mode)
+			}
+			requireNoAtomicTemps(t, first)
+			requireNoAtomicTemps(t, created)
+		})
+	}
+}
+
+// What a failure could not put back is not replaced.
+func TestReplaceFilesKeepsWhatItCannotRead(t *testing.T) {
+	dir := t.TempDir()
+	first, last := filepath.Join(dir, "first.ts"), filepath.Join(dir, "last.ts")
+	writeTree(t, dir, map[string]string{"first.ts": "old", "last.ts": "old"})
+	for _, path := range []string{first, last} {
+		if err := os.Chmod(path, 0o200); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.ReadFile(first); err == nil {
+		t.Skip("this user reads every file")
+	}
+	if err := ReplaceFiles([]File{{first, []byte("new")}, {last, []byte("new")}}); err == nil {
+		t.Error("no error")
+	}
+	if err := ReplaceFiles([]File{{last, []byte("new")}}); err != nil {
+		t.Errorf("a file alone: %v", err)
+	}
+	for _, path := range []string{first, last} {
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := readFiles(t, first, last), []string{"old", "new"}; !slices.Equal(got, want) {
+		t.Errorf("files = %q, want %q", got, want)
+	}
+	requireNoAtomicTemps(t, first)
+}
+
+// Reading a pipe waits for a writer, and none may come.
+func TestFileIsCurrentReadsNoPipe(t *testing.T) {
+	pipe := filepath.Join(t.TempDir(), "pipe.ts")
+	if err := exec.Command("mkfifo", pipe).Run(); err != nil {
+		t.Skip(err)
+	}
+	current := make(chan bool, 1)
+	go func() { current <- File{pipe, []byte("new")}.IsCurrent() }()
+	select {
+	case got := <-current:
+		if got {
+			t.Error("a pipe is current")
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("still reading the pipe")
+	}
+}
+
+func TestReplaceFilesRefusesADirectory(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"keep": "old", "real/x": ""})
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink("real", link); err != nil {
+		t.Skip(err)
+	}
+	for _, file := range []File{
+		{filepath.Join(dir, "keep") + string(filepath.Separator), []byte("new")},
+		{link, []byte("new")},
+		{link, nil},
+	} {
+		if err := ReplaceFiles([]File{file}); err == nil {
+			t.Errorf("no error for %s", file.Path)
+		}
+	}
+	if got := readFiles(t, filepath.Join(dir, "keep")); got[0] != "old" {
+		t.Errorf("content = %q, want the old one", got[0])
+	}
+	requireSymlink(t, link)
+}
+
+// A path relative to a working directory that a link leads to is that of a file
+// named in full.
+func TestPathsInALinkedWorkingDirectory(t *testing.T) {
+	dir, link := t.TempDir(), filepath.Join(t.TempDir(), "link")
+	writeTree(t, dir, map[string]string{"real/deep/x": "", "client.ts": "old"})
+	if err := errors.Join(os.Symlink(dir, link), os.Symlink(filepath.Join("real", "deep"), filepath.Join(dir, "middle"))); err != nil {
+		t.Skip(err)
+	}
+	t.Chdir(link)
+	if err := CheckPaths([]File{{"client.ts", nil}, {filepath.Join(link, "client.ts"), nil}}); err == nil {
+		t.Error("no error for one file named in two ways")
+	}
+	for path, want := range map[string]string{
+		"client.ts":                filepath.Join(link, "client.ts"),
+		"./real/../client.ts":      filepath.Join(link, "client.ts"),
+		"middle/../client.ts":      filepath.Join(dir, "real", "client.ts"),
+		filepath.Join(dir, "x.ts"): filepath.Join(dir, "x.ts"),
+	} {
+		got, err := AbsPath(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved, err := filepath.EvalSymlinks(filepath.Dir(want)); err == nil && got != want && got != filepath.Join(resolved, filepath.Base(want)) {
+			t.Errorf("AbsPath(%q) = %s, want %s", path, got, want)
+		}
+	}
+	// The directories at the end may be missing, and none before "..".
+	real, err := filepath.EvalSymlinks(filepath.Join(dir, "real"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := AbsPath("middle/../new/deep/client.ts"); err != nil || got != filepath.Join(real, "new", "deep", "client.ts") {
+		t.Errorf("AbsPath = %s, %v, want a file below %s", got, err, real)
+	}
+	for _, path := range []string{"gone/../client.ts", "gone/../new/client.ts", "middle/../gone/../client.ts"} {
+		if got, err := AbsPath(path); err == nil {
+			t.Errorf("AbsPath(%q) = %s, want an error", path, got)
+		}
+	}
+}
+
+func TestReplaceFilesTakesAPathOnce(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"out.ts": "old"})
+	out, link := filepath.Join(dir, "out.ts"), filepath.Join(dir, "link.ts")
+	view := filepath.Join(t.TempDir(), "view")
+	if err := errors.Join(os.Symlink("out.ts", link), os.Symlink(dir, view)); err != nil {
+		t.Skip(err)
+	}
+	for _, files := range [][]File{
+		{{out, []byte("types")}, {filepath.Join(view, "out.ts"), nil}},
+		{{out, []byte("types")}, {out, nil}},
+		{{out, []byte("types")}, {link, []byte("schemas")}},
+	} {
+		if err := ReplaceFiles(files); err == nil || !strings.Contains(err.Error(), "two files") {
+			t.Errorf("error = %v, want one about two files", err)
+		}
+		if got := readFiles(t, out); got[0] != "old" {
+			t.Errorf("content = %q, want the old one", got[0])
+		}
+	}
+}
+
+// Without the symlinks in it, middle/../out.ts is a file elsewhere.
+func TestAtomicWriteFileThroughALinkedDirectory(t *testing.T) {
+	dir := t.TempDir()
+	writeTree(t, dir, map[string]string{"real/deep/x": "", "real/out.ts": "old", "out.ts": "of another program"})
+	for name, target := range map[string]string{
+		"middle": filepath.Join("real", "deep"), "link.ts": "middle/../out.ts",
+		"real/link.ts": "linked.ts", "lost.ts": "gone/../out.ts",
+	} {
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Skip(err)
+		}
+	}
+	if err := ReplaceFiles([]File{{filepath.Join(dir, "link.ts"), []byte("new")}}); err != nil {
+		t.Fatal(err)
+	}
+	middle := filepath.Join(dir, "middle") + string(filepath.Separator)
+	if err := ReplaceFiles([]File{{middle + "../link.ts", []byte("new")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReplaceFiles([]File{{filepath.Join(dir, "lost.ts"), []byte("new")}}); err == nil {
+		t.Error("no error for a link through a directory that is not there")
+	}
+	got := readFiles(t, filepath.Join(dir, "real", "out.ts"), filepath.Join(dir, "real", "linked.ts"), filepath.Join(dir, "out.ts"), filepath.Join(dir, "linked.ts"))
+	if want := []string{"new", "new", "of another program", "missing"}; !slices.Equal(got, want) {
+		t.Errorf("files = %q, want %q", got, want)
+	}
+}
+
+func TestReplaceFilesReportsADirectoryItCannotSync(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "generated.ts")
+	syncErr := errors.New("directory sync failed")
+	err := replaceFiles([]File{{path, []byte("new")}}, atomicWriteOps{replace: os.Rename, syncDirectory: func(string) error { return syncErr }})
+	if !errors.Is(err, syncErr) || !strings.Contains(err.Error(), "replaced") {
+		t.Errorf("error = %v, want %v for a replaced file", err, syncErr)
+	}
+	if got := readFiles(t, path); got[0] != "new" {
+		t.Errorf("content = %q, want the completed replacement", got[0])
 	}
 }
