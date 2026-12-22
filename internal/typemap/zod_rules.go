@@ -209,6 +209,9 @@ func OmissionZodTag(tag string) bool {
 // so only the zero instant spelled with the Z designator is omitted.
 func zodOmittedValue(f Field, tag string) (skip, zero string) {
 	info := f.Go()
+	if info.GoKind == "interface" {
+		return "value == null", ""
+	}
 	switch tag {
 	case "omitempty":
 		if info.IsPointer || info.GoKind == "[]byte" {
@@ -365,8 +368,20 @@ func zodRuleWithoutCheck(f Field, rule ValidateRule) bool {
 	case "numeric", "number":
 		return isNumericField(f)
 	case "required":
+		if info.IsPointer && acceptsAnyJSON(info.GoKind) {
+			return false // Its schema accepts the null of a nil pointer.
+		}
 		// A decoded []byte is never nil, so required only tests presence.
 		return info.IsPointer || ownKind(info.GoKind) || info.GoKind == "slice" || info.GoKind == "map" || info.GoKind == "[]byte"
+	}
+	return false
+}
+
+// acceptsAnyJSON reports whether the schema of kind accepts every value.
+func acceptsAnyJSON(kind string) bool {
+	switch kind {
+	case "interface", "json.RawMessage", "unknown", KindJSON:
+		return true
 	}
 	return false
 }
@@ -711,8 +726,12 @@ func ZodRulePredicate(f Field, rule ValidateRule, value string) (string, bool) {
 	param := ZodStringLiteral(rule.Param)
 	switch rule.Tag {
 	case "required":
-		if info.IsPointer || info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte" {
+		if info.IsPointer || info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte" || info.GoKind == "interface" {
 			return value + " != null", true
+		}
+		if info.GoKind == "json.RawMessage" {
+			// It keeps a null as the text it is.
+			return value + " !== undefined", true
 		}
 		if isStr {
 			return value + `.length > 0`, true

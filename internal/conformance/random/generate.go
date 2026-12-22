@@ -389,7 +389,7 @@ func (g *generator) rules(e Expr, before []Field) []string {
 	if k == array && holdsRaw(e, nil) {
 		return nil
 	}
-	if k == param || k == other || rawMessage(e) && open(judge.RequiredAny) {
+	if k == param || k == other {
 		return nil
 	}
 	if k == pointer {
@@ -443,12 +443,6 @@ func (g *generator) rules(e Expr, before []Field) []string {
 		}
 	}
 	return rules
-}
-
-// rawMessage reports whether e is any or json.RawMessage.
-func rawMessage(e Expr) bool {
-	n, ok := follow(target(e)).(Name)
-	return ok && (n.Text == "any" || n.Text == "json.RawMessage")
 }
 
 // holdsRaw reports whether a value of e holds JSON that the generator cannot

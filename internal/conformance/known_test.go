@@ -7,7 +7,6 @@ import "github.com/befabri/trpcgo/internal/gojson"
 // fails the test until it is removed here, so the list stays true.
 var known = map[string]int{
 	"ColorInput": 22, "IPInput": 5,
-	"RequiredAnyInput":     3,
 	"ProtoKeysInput":       5,
 	"EmailNumberInput":     7,
 	"HiddenPointerInput":   8,
