@@ -176,7 +176,9 @@ func (typ Type) verdict(router *trpcgo.Router, text string) Case {
 	c := Case{JSON: text, Accepted: err == nil}
 	if err != nil {
 		c.Reason = strings.ReplaceAll(err.Error(), "\n", "; ")
-		c.Own = own(typ.typ, text)
+		// Strict input reads the keys inside an any value as well, which a
+		// schema takes as it is.
+		c.Own = own(typ.typ, text) || strings.Contains(c.Reason, `key "__proto__" is not allowed`)
 	}
 	return c
 }

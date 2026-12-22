@@ -71,7 +71,7 @@ func TestStrictInputKeysMatchJSONv2(t *testing.T) {
 					t.Fatalf("strict input error = %v, json/v2 error = %v; want only json/v2 to reject %s", strictErr, v2Err, tt.raw)
 				}
 				return
-			case jsonv2AcceptsNumberSpelling:
+			case jsonv2AcceptsNumberSpelling, jsonv2AcceptsProtoKey:
 				if strictErr == nil || v2Err != nil {
 					t.Fatalf("strict input error = %v, json/v2 error = %v; want only strict input to reject %s", strictErr, v2Err, tt.raw)
 				}

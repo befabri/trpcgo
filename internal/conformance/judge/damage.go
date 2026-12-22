@@ -154,9 +154,6 @@ func damage(text string) []string {
 				extra = n.list[0]
 			}
 			for _, key := range []string{"extra", "7", "__proto__"} {
-				if _, open := Open[ProtoKeys]; open && key == "__proto__" {
-					continue
-				}
 				if !slices.Contains(n.keys, key) {
 					swap(node{open: '{', keys: append(slices.Clone(n.keys), key), list: append(slices.Clone(n.list), extra)})
 				}

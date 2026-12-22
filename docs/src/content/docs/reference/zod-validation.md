@@ -147,4 +147,4 @@ Schemas follow the Go toolchain that generates them: its Unicode tables and its 
 - Values of a recursive type nested a few thousand levels deep can exceed the JavaScript stack, although Go decodes up to 10,000 levels.
 - Objects reject unknown keys by default, matching strict input. `WithStrictInput(false)` or `--zod-allow-unknown-fields` generates objects that keep them unvalidated, including a key that differs from a field only in case, which Go's decoder assigns to the field.
 - Nullability, coercion, defaults, and transformations are not inferred.
-- A field whose JSON key is `__proto__` fails generation, `zod_omit` included. Zod skips that key, so no schema can check it or keep its value.
+- A field whose JSON key is `__proto__` fails generation, `zod_omit` included. Zod skips that key, so no schema can check it or keep its value. In a map, the schema leaves the key out of the parsed value, and strict input rejects it. Inside an `any` value the schema keeps the key, and strict input rejects it there as well.

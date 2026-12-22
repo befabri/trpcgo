@@ -16,7 +16,9 @@ import (
 // a key repeated in one object, whose last copy wins in Go but not in every
 // parser, and a key that selects a struct field only because Go ignores its
 // case, which a JavaScript layer in front of the server reads as a different
-// key. A number map key must be spelled as JavaScript writes the number, so
+// key. The key __proto__ replaces the prototype of an object that JavaScript
+// copies the members into, so only a struct field can have that name. A
+// number map key must be spelled as JavaScript writes the number, so
 // "01" never names entry 1. A proxy or gateway that inspects the body would
 // otherwise judge a different input from the one the handler receives.
 //
@@ -297,6 +299,9 @@ func (w *keyWalker) member(f *keyFrame) (*keyPlan, error) {
 	}
 	plan := f.plan
 	member := plan.elem
+	if _, declared := plan.fields[string(key)]; !declared && string(key) == "__proto__" {
+		return nil, NewError(CodeBadRequest, `key "__proto__" is not allowed in input`)
+	}
 	switch plan.kind {
 	case planAny:
 		member = plan

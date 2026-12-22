@@ -55,6 +55,9 @@ type (
 		Name     string     `json:"name"`
 		Children []keysTree `json:"children"`
 	}
+	keysProto struct {
+		Proto int `json:"__proto__"`
+	}
 	keysCursor struct {
 		Cursor *string `json:"cursor"`
 	}
@@ -120,6 +123,8 @@ const (
 	// jsonv2ChecksMethodValues: json/v2 also checks the names inside a value
 	// a method decodes, which strict input leaves to the method.
 	jsonv2ChecksMethodValues
+	// jsonv2AcceptsProtoKey: __proto__ is a key like any other to Go.
+	jsonv2AcceptsProtoKey
 )
 
 var strictKeyCases = []strictKeyCase{
@@ -185,6 +190,11 @@ var strictKeyCases = []strictKeyCase{
 	{"repeated key past a fixed array of scalars", reflect.TypeFor[keysArrays](), `{"numbers":[1,2,[{"a":1,"a":2}]]}`, nil, `duplicate key "a" in input`, sameAsJSONv2},
 	{"zero-length array", reflect.TypeFor[keysArrays](), `{"empty":[{"ROLE":"a"}]}`, nil, "", sameAsJSONv2},
 	{"pointer type that reaches itself", reflect.TypeFor[keysCycleHost](), `{"Value":null}`, nil, "", sameAsJSONv2},
+	{"prototype map key", reflect.TypeFor[map[string]int](), `{"a":1,"__proto__":2}`, nil, `key "__proto__" is not allowed in input`, jsonv2AcceptsProtoKey},
+	{"escaped prototype map key", reflect.TypeFor[keysNested](), `{"counts":{"\u005f_proto__":2}}`, nil, `key "__proto__" is not allowed in input`, jsonv2AcceptsProtoKey},
+	{"prototype key in an interface", reflect.TypeFor[keysNested](), `{"any":[{"__proto__":{"admin":true}}]}`, nil, `key "__proto__" is not allowed in input`, jsonv2AcceptsProtoKey},
+	{"prototype key of a key decoded by a method", reflect.TypeFor[map[keysTextKey]int](), `{"__proto__":1}`, nil, `key "__proto__" is not allowed in input`, jsonv2AcceptsProtoKey},
+	{"field named as the prototype", reflect.TypeFor[keysProto](), `{"__proto__":1}`, nil, "", sameAsJSONv2},
 	{"unexported embedded struct without methods", reflect.TypeFor[keysHidden](), `{"plain":{"role":"a","ROLE":"b"}}`, nil, `key "ROLE" must be spelled "role"`, sameAsJSONv2},
 }
 
