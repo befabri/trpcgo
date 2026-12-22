@@ -225,9 +225,9 @@ func (m *Mapper) element(t types.Type) Type {
 	return expandedFrom(m.bindTypeArguments(elem(t), origin, named.Origin().TypeParams(), named.TypeArgs(), genericBody(named)), origin)
 }
 
-// containsTypeParameter reports whether t refers to a type parameter, as an
+// ContainsTypeParameter reports whether t refers to a type parameter, as an
 // instantiation inside a generic declaration's body may.
-func containsTypeParameter(t types.Type) bool { return holdsTypeParameter(t, nil) }
+func ContainsTypeParameter(t types.Type) bool { return holdsTypeParameter(t, nil) }
 
 // holdsTypeParameter reports whether the Go type t stands for refers to
 // param, or to any type parameter if param is nil. An alias inside t can name
@@ -250,6 +250,10 @@ func refersToParameter(t types.Type, param *types.TypeParam, seen map[types.Type
 			if refersToParameter(arg, param, seen) {
 				return true
 			}
+		}
+		// A type declared inside a function may use the function's parameters.
+		if obj := t.Obj(); obj.Pkg() != nil && obj.Parent() != obj.Pkg().Scope() {
+			return refersToParameter(t.Underlying(), param, seen)
 		}
 	case *types.Pointer:
 		return refersToParameter(t.Elem(), param, seen)
@@ -457,7 +461,7 @@ func (m *Mapper) instanceTree(t *types.Named) Type {
 	switch {
 	case basicInstance(t):
 		ref.Zod = Ref{ID: originID}
-	case !containsTypeParameter(t):
+	case !ContainsTypeParameter(t):
 		m.resolveSpecialization(t, ref, name)
 		id := instanceID(t)
 		ref.Zod = Ref{ID: id}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -444,6 +445,67 @@ func TestRegenerateFromSourcePreservesFilesOnAnalysisError(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "source has errors, keeping previous generated files: loading packages: ") {
 		t.Fatalf("preserved files and the reason were not logged, logs:\n%s", logs.String())
+	}
+}
+
+// A client without the procedure would compile, so the watcher keeps the last
+// complete one and says which registration it cannot read.
+func TestRegenerateFromSourceKeepsFilesWhenARegistrationIsUnread(t *testing.T) {
+	logs := captureLog(t)
+	source := func(path string) string {
+		return `package watched
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+type Input struct{ ID string }
+
+func Setup(r *trpcgo.Router, name string) {
+	get := func(context.Context, Input) (string, error) { return "", nil }
+	trpcgo.MustQuery(r, "user.get", get)
+	trpcgo.MustQuery(r, ` + path + `, get)
+}
+`
+	}
+	moduleDir := writeWatchAnalysisModule(t, source(`"user.list"`))
+	dir := t.TempDir()
+	opts := watchOpts{
+		dir:         moduleDir,
+		patterns:    []string{"."},
+		output:      filepath.Join(dir, "router.ts"),
+		zodOutput:   filepath.Join(dir, "schemas.ts"),
+		enumsOutput: filepath.Join(dir, "enums.ts"),
+	}
+	regenerateFromSource(opts)
+	read := func() map[string]string {
+		files := make(map[string]string)
+		for _, path := range []string{opts.output, opts.zodOutput, opts.enumsOutput} {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("%v, logs:\n%s", err, logs.String())
+			}
+			files[path] = string(data)
+		}
+		return files
+	}
+	good := read()
+	if !strings.Contains(good[opts.output], "list: $Query<Input, string>") {
+		t.Fatalf("the first pass generated no user.list:\n%s", good[opts.output])
+	}
+
+	if err := os.WriteFile(filepath.Join(moduleDir, "router.go"), []byte(source("name")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logs.Reset()
+	regenerateFromSource(opts)
+	if got := read(); !maps.Equal(got, good) {
+		t.Errorf("the previous files changed: %v", got)
+	}
+	if want := filepath.Join(moduleDir, "router.go") + ":14:22: the path is not a constant string: name"; !strings.Contains(logs.String(), want) {
+		t.Errorf("logs do not contain %q:\n%s", want, logs.String())
 	}
 }
 

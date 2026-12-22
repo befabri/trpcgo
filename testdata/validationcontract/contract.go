@@ -63,6 +63,7 @@ func inputFixture[T any]() fixture {
 		name:      name,
 		construct: func() any { return new(T) },
 		register: func(r *trpcgo.Router) {
+			//trpcgo:skip
 			trpcgo.MustQuery(r, name, func(context.Context, T) (bool, error) { return true, nil })
 		},
 	}

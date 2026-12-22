@@ -78,7 +78,7 @@ router := trpcgo.NewRouter(
 defer router.Close()
 ```
 
-With `WithDev(true)` and `WithTypeOutput` set, constructing `trpc.NewHandler` starts the watcher. It generates once from source, then regenerates on `.go` file create/write events. If source analysis fails because the Go code is temporarily broken, previous generated files are preserved. `router.Close()` stops the watcher.
+With `WithDev(true)` and `WithTypeOutput` set, constructing `trpc.NewHandler` starts the watcher. It generates once from source, then regenerates on `.go` file create/write events. If source analysis fails, for example because the Go code is temporarily broken, the reason is logged and the previous generated files are preserved. `router.Close()` stops the watcher.
 
 The watcher uses the same static analysis as the CLI, including const unions and runtime enum objects. `GenerateTS` and `GenerateZod` use reflection, which cannot read Go const declarations. To generate enum objects, use `WithEnumsOutput` with the watcher or `--enums` with the CLI.
 
@@ -185,10 +185,10 @@ Static generation discovers calls to the top-level registration functions such a
 
 Important limits:
 
-- Procedure paths must be constant strings for static analysis.
+- Procedure paths must be constant strings. Generation stops with an error at a registration it cannot read. Put `//trpcgo:skip` on the call to leave the procedure out. See [Detection Rules](/reference/cli/#detection-rules).
 - Packages must load and type-check successfully.
 - Only packages matched by the supplied patterns are scanned for registrations. Include subpackages with `./...` when needed.
-- Custom wrapper functions are only detected if the analyzer can see the underlying top-level registration call with a constant path.
+- A wrapper function that passes its path parameter to a registration is an error. Call the registration function directly.
 - Zod generation targets procedure input types and their dependencies, not output-only types, unless `--export-types` or `WithExportTypes(true)` adds them.
 - Reflection generation cannot emit source comments, const unions, or the runtime enum value objects derived from them. These need source analysis — the CLI or the dev watcher.
 

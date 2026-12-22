@@ -1,8 +1,11 @@
 package analysis_test
 
 import (
+	"fmt"
 	"go/types"
+	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -663,6 +666,286 @@ func TestAnalyzeConstantPaths(t *testing.T) {
 	}
 	if len(got) > 0 {
 		t.Errorf("procedures nothing registers: %v", got)
+	}
+}
+
+// writeModule writes a module that uses trpcgo to a temporary directory.
+func writeModule(t *testing.T, files map[string]string) string {
+	t.Helper()
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name, content string) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.test/api\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => "+filepath.ToSlash(root)+"\n")
+	for name, content := range files {
+		write(name, content)
+	}
+	return dir
+}
+
+// apiHeader starts the main file of a module whose package registers get.
+const apiHeader = `package api
+
+import (
+	"context"
+	"errors"
+
+	"github.com/befabri/trpcgo"
+	"example.test/api/other"
+)
+
+type Input struct {
+	ID string
+}
+
+func get(ctx context.Context, in Input) (Input, error) { return in, nil }
+
+func every(r *trpcgo.Router) (*trpcgo.Router, string, func(context.Context, Input) (Input, error)) {
+	return r, "every.get", get
+}
+
+var _ = errors.Join
+var _ = other.Register
+`
+
+const otherPackage = `package other
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+func Register(r *trpcgo.Router, name string) {
+	trpcgo.MustVoidQuery(r, name, func(context.Context) (string, error) { return name, nil }) // want: the path is not a constant string: name
+}
+`
+
+// A line of the sources with a want comment has to be reported, and no other.
+func TestAnalyzeReportsEveryRegistrationItCannotGenerate(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"api.go": apiHeader + `
+func paths(r *trpcgo.Router, name string) error {
+	path := "user.get"
+	trpcgo.MustQuery(r, path, get) // want: the path is not a constant string: path
+	trpcgo.MustQuery(
+		r,
+		name+".get", // want: the path is not a constant string: name + ".get"
+		get,
+	)
+	for _, n := range []string{"a", "b"} {
+		if err := trpcgo.Query(r, n, get); err != nil { // want: the path is not a constant string: n
+			return err
+		}
+	}
+	trpcgo.MustQuery(r, "user.constant", get)
+	return trpcgo.Query(every(r)) // want: the path is not a constant string: trpcgo.Query(every(r))
+}
+
+func values(r *trpcgo.Router) {
+	register := trpcgo.MustQuery[Input, Input] // want: trpcgo.MustQuery is used as a value, which hides the paths it registers
+	register(r, "value.get", get)
+}
+
+type Page[T any] struct{ Items []T }
+
+type Service[T any] struct{}
+
+func (Service[T]) get(ctx context.Context, in Input) (Page[T], error) { return Page[T]{}, nil }
+
+func (s Service[T]) Register(r *trpcgo.Router) {
+	trpcgo.MustQuery(r, "service.get", s.get) // want: the types of "service.get" depend on a type parameter
+}
+
+func generic[T any](r *trpcgo.Router) {
+	type Local struct{ Value T }
+	trpcgo.MustVoidQuery(r, "generic.local", func(context.Context) (Local, error) { return Local{}, nil }) // want: the types of "generic.local" depend on a type parameter
+	trpcgo.MustQuery(r, "generic.known", get)
+}
+`,
+		"second.go": `package api
+
+import "github.com/befabri/trpcgo"
+
+func second(r *trpcgo.Router, path string) {
+	trpcgo.MustQuery(r, path, get) // want: the path is not a constant string: path
+}
+`,
+		"api_test.go": `package api
+
+import (
+	"testing"
+
+	"github.com/befabri/trpcgo"
+)
+
+func TestAPI(t *testing.T) {
+	path := "test.get"
+	trpcgo.MustQuery(trpcgo.NewRouter(), path, get)
+}
+`,
+		"other/other.go": otherPackage,
+	}
+	dir := writeModule(t, files)
+	for _, tt := range []struct {
+		pattern string
+		files   []string
+	}{
+		{".", []string{"api.go", "second.go"}},
+		{"./...", []string{"api.go", "other/other.go", "second.go"}},
+	} {
+		t.Run(tt.pattern, func(t *testing.T) {
+			t.Parallel()
+			var want []string
+			for _, name := range tt.files {
+				for i, line := range strings.Split(files[name], "\n") {
+					if _, message, ok := strings.Cut(line, "// want: "); ok {
+						want = append(want, fmt.Sprintf("%s:%d: %s", name, i+1, message))
+					}
+				}
+			}
+			_, err := analysis.Analyze([]string{tt.pattern}, dir, analysis.Options{})
+			if err == nil {
+				t.Fatal("no error")
+			}
+			var got []string
+			position := regexp.MustCompile(`(?m)^\s*(\S+\.go):(\d+):\d+: (.*)$`)
+			for _, match := range position.FindAllStringSubmatch(err.Error(), -1) {
+				name, err := filepath.Rel(dir, match[1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, fmt.Sprintf("%s:%s: %s", filepath.ToSlash(name), match[2], match[3]))
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("reported\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+			if !strings.Contains(err.Error(), "//trpcgo:skip") {
+				t.Errorf("the error does not say how to leave a procedure out:\n%v", err)
+			}
+		})
+	}
+}
+
+func TestAnalyzeSkipsMarkedRegistrations(t *testing.T) {
+	t.Parallel()
+	dir := writeModule(t, map[string]string{
+		"api.go": apiHeader + `
+func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) (T, error)) error {
+	//trpcgo:skip
+	trpcgo.MustQuery(r, name, get)
+	trpcgo.MustQuery(r, "kept.above", get)
+
+	trpcgo.MustQuery(r, name, get) //trpcgo:skip
+	trpcgo.MustQuery(r, "kept.trailing", get)
+
+	// Only the operators call it.
+	//
+	//trpcgo:skip not for the client
+	trpcgo.MustQuery(r, "skip.constant", get)
+
+	trpcgo.MustQuery(
+		r,
+		name, //trpcgo:skip
+		get,
+	)
+	trpcgo.MustQuery(r, name, func(ctx context.Context, in Input) (Input, error) {
+		return in, nil
+	}) //trpcgo:skip
+	trpcgo.MustQuery(r, "kept.closure", get)
+
+	//trpcgo:skip
+	trpcgo.MustQuery(r, "skip.generic", fn)
+
+	//trpcgo:skip
+	value := trpcgo.MustQuery[Input, Input]
+	value(r, name, get)
+
+	//trpcgo:skip
+	if err := trpcgo.Query(r, name, get); err != nil {
+		return err
+	}
+	return errors.Join(
+		//trpcgo:skip
+		trpcgo.Query(r, name, get),
+		trpcgo.Query(r, "kept.joined", get),
+	)
+}
+`,
+		"other/other.go": otherPackage,
+	})
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range result.Procedures {
+		got = append(got, p.Path)
+	}
+	if want := []string{"kept.above", "kept.trailing", "kept.closure", "kept.joined"}; !slices.Equal(got, want) {
+		t.Errorf("procedures = %v, want %v", got, want)
+	}
+}
+
+// A comment that skips nothing leaves a procedure in the client that its author
+// took out, or was meant for the wrapper of a registration.
+func TestAnalyzeReportsMisplacedSkip(t *testing.T) {
+	t.Parallel()
+	dir := writeModule(t, map[string]string{
+		"api.go": `package api
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+func get(context.Context) (string, error) { return "", nil }
+
+func wrap(string) {}
+
+//trpcgo:skip
+func Register(r *trpcgo.Router) {
+	wrap("a") //trpcgo:skip
+	trpcgo.MustVoidQuery(r, "user.get", get)
+	for { //trpcgo:skip
+		trpcgo.MustVoidQuery(r, "user.list", get)
+	}
+}
+`,
+	})
+	_, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	for _, line := range []string{"api.go:13:1: ", "api.go:15:12: ", "api.go:17:8: "} {
+		if want := line + "//trpcgo:skip is not on a registration"; !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not contain %q:\n%v", want, err)
+		}
+	}
+}
+
+// The Must functions of trpcgo hand their path on, which is no registration of
+// the module that loads it.
+func TestAnalyzeTrpcgoItself(t *testing.T) {
+	t.Parallel()
+	result, err := analysis.Analyze([]string{"."}, filepath.Join("..", ".."), analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Procedures) > 0 {
+		t.Errorf("procedures = %v, want none", result.Procedures)
 	}
 }
 

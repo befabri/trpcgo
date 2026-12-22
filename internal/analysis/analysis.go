@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -48,7 +49,9 @@ type Options struct {
 }
 
 // Analyze loads the given Go package patterns and finds all tRPC procedure registrations,
-// along with type metadata (const groups, type aliases, comments).
+// along with type metadata (const groups, type aliases, comments). It fails when
+// the patterns match a registration it cannot read and that no //trpcgo:skip
+// comment leaves out.
 func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedTypes | packages.NeedSyntax |
@@ -69,6 +72,7 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	}
 
 	var procedures []Procedure
+	var problems []problem
 	var exported []ExportedType
 	metas := make(map[string]typemap.TypeMeta)
 
@@ -76,22 +80,19 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 		if opts.ExportedTypes {
 			exported = append(exported, exportedTypes(pkg)...)
 		}
-		varDefs := buildVarDefs(pkg.Syntax, pkg.TypesInfo)
-		for _, file := range pkg.Syntax {
-			ast.Inspect(file, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if proc, ok := extractProcedure(call, pkg.TypesInfo, varDefs); ok {
-					procedures = append(procedures, proc)
-				}
-				return true
-			})
+		// The Must functions of trpcgo itself register the path they are given.
+		if pkg.PkgPath != trpcgoPkgPath {
+			found, unread := registrations(pkg)
+			procedures = append(procedures, found...)
+			problems = append(problems, unread...)
 		}
 
 		extractConstGroups(pkg, metas)
 		extractTypeInfo(pkg, metas)
+	}
+
+	if len(problems) > 0 {
+		return nil, problemsError(problems)
 	}
 
 	extractImportedTypeInfo(pkgs, metas)
@@ -294,27 +295,153 @@ var registrationFuncs = map[string]string{
 	"MustVoidSubscribeWithFinal": "subscription",
 }
 
-func extractProcedure(call *ast.CallExpr, info *types.Info, varDefs map[types.Object]ast.Expr) (Procedure, bool) {
-	funcName, pkgPath := resolveFuncCall(call.Fun, info)
-	procType := registrationFuncs[funcName]
-	if pkgPath != trpcgoPkgPath || procType == "" || len(call.Args) < 3 {
-		return Procedure{}, false
-	}
-	path := info.Types[call.Args[1]].Value
-	if path == nil {
-		return Procedure{}, false
-	}
+// problem is why a registration cannot be generated. A client that lacks a
+// procedure compiles until something calls it, so none is left out silently.
+type problem struct {
+	pos     token.Position
+	message string
+}
 
-	proc := Procedure{Path: constant.StringVal(path), Type: procType}
+func problemsError(problems []problem) error {
+	slices.SortFunc(problems, func(a, b problem) int {
+		return cmp.Or(cmp.Compare(a.pos.Filename, b.pos.Filename), cmp.Compare(a.pos.Offset, b.pos.Offset))
+	})
+	var text strings.Builder
+	text.WriteString("cannot generate every registered procedure:\n")
+	for _, p := range problems {
+		fmt.Fprintf(&text, "\t%s: %s\n", p.pos, p.message)
+	}
+	text.WriteString("call the registration function with a constant path where the types are known, or put //trpcgo:skip on the call to leave the procedure out of the generated client")
+	return errors.New(text.String())
+}
+
+// registrations returns the procedures pkg registers, except those a skip
+// comment leaves out, and what keeps it from reading the others.
+func registrations(pkg *packages.Package) ([]Procedure, []problem) {
+	var procedures []Procedure
+	var problems []problem
+	report := func(pos token.Pos, format string, args ...any) {
+		problems = append(problems, problem{pkg.Fset.Position(pos), fmt.Sprintf(format, args...)})
+	}
+	varDefs := buildVarDefs(pkg.Syntax, pkg.TypesInfo)
+	for _, file := range pkg.Syntax {
+		uses := registrationUses(file, pkg.TypesInfo)
+		skipped, misplaced := skippedUses(file, pkg.Fset, uses)
+		for _, pos := range misplaced {
+			report(pos, "//trpcgo:skip is not on a registration")
+		}
+		for _, use := range uses {
+			call, called := use.(*ast.CallExpr)
+			switch {
+			case skipped[use]:
+				continue
+			case !called:
+				report(use.Pos(), "trpcgo.%s is used as a value, which hides the paths it registers", use.(*ast.Ident).Name)
+				continue
+			case len(call.Args) < 3: // f(g()), where g returns every argument
+				report(call.Pos(), "the path is not a constant string: %s", types.ExprString(call))
+				continue
+			}
+			path := pkg.TypesInfo.Types[call.Args[1]].Value
+			if path == nil {
+				report(call.Args[1].Pos(), "the path is not a constant string: %s", types.ExprString(call.Args[1]))
+				continue
+			}
+			proc := readProcedure(call, constant.StringVal(path), pkg.TypesInfo, varDefs)
+			if proc.InputType != nil && typemap.ContainsTypeParameter(proc.InputType) || typemap.ContainsTypeParameter(proc.OutputType) {
+				report(call.Pos(), "the types of %q depend on a type parameter", proc.Path)
+				continue
+			}
+			procedures = append(procedures, proc)
+		}
+	}
+	return procedures, problems
+}
+
+// registrationUses returns the calls of registration functions in file, and the
+// identifier of each such function that is used without a call.
+func registrationUses(file *ast.File, info *types.Info) []ast.Node {
+	var uses []ast.Node
+	called := make(map[*ast.Ident]bool)
+	registers := func(id *ast.Ident) bool {
+		name, pkgPath := resolveFuncCall(id, info)
+		return pkgPath == trpcgoPkgPath && registrationFuncs[name] != ""
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			// Inspect reaches the call before the name of its function.
+			if id := funcIdent(n.Fun); id != nil && registers(id) {
+				called[id] = true
+				uses = append(uses, n)
+			}
+		case *ast.Ident:
+			if !called[n] && registers(n) {
+				uses = append(uses, n)
+			}
+		}
+		return true
+	})
+	return uses
+}
+
+// skippedUses returns the uses that a //trpcgo:skip comment leaves out, and the
+// position of each such comment that is on none of them. A comment is on the
+// registration it shares a line with, or, when it stands alone, on the one that
+// starts on the next line.
+func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node) (skipped map[ast.Node]bool, misplaced []token.Pos) {
+	line := func(pos token.Pos) int { return fset.PositionFor(pos, false).Line }
+	matching := func(on func(start, end int) bool) []ast.Node {
+		return slices.DeleteFunc(slices.Clone(uses), func(use ast.Node) bool { return !on(line(use.Pos()), line(use.End())) })
+	}
+	skipped = make(map[ast.Node]bool)
+	for _, group := range file.Comments {
+		for _, comment := range group.List {
+			directive, ok := ast.ParseDirective(comment.Pos(), comment.Text)
+			if !ok || directive.Tool != "trpcgo" || directive.Name != "skip" {
+				continue
+			}
+			at := line(comment.Pos())
+			on := matching(func(start, end int) bool { return start <= at && at <= end })
+			if len(on) == 0 && !hasCode(file, line, at) {
+				next := line(group.End()) + 1
+				on = matching(func(start, _ int) bool { return start == next })
+			}
+			if len(on) == 0 {
+				misplaced = append(misplaced, comment.Pos())
+			}
+			for _, use := range on {
+				skipped[use] = true
+			}
+		}
+	}
+	return skipped, misplaced
+}
+
+// hasCode reports whether anything but a comment starts or ends on the line at.
+func hasCode(file *ast.File, line func(token.Pos) int, at int) bool {
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n.(type) {
+		case nil, *ast.Comment, *ast.CommentGroup:
+		default:
+			found = found || line(n.Pos()) == at || line(n.End()) == at
+		}
+		return !found
+	})
+	return found
+}
+
+// readProcedure returns the procedure that call registers at path.
+func readProcedure(call *ast.CallExpr, path string, info *types.Info, varDefs map[types.Object]ast.Expr) Procedure {
+	id := funcIdent(call.Fun)
+	proc := Procedure{Path: path, Type: registrationFuncs[id.Name]}
 	// The handler's own type may be a named one or an alias, and nil has none.
 	// What the call instantiates is the same however the handler is written.
-	switch args := info.Instances[funcIdent(call.Fun)].TypeArgs; args.Len() {
-	case 1:
-		proc.OutputType = args.At(0)
-	case 2:
-		proc.InputType, proc.OutputType = args.At(0), args.At(1)
-	default:
-		return Procedure{}, false
+	args := info.Instances[id].TypeArgs
+	proc.OutputType = args.At(args.Len() - 1)
+	if args.Len() == 2 {
+		proc.InputType = args.At(0)
 	}
 
 	parserInfo := extractOutputParserInfo(call.Args[3:], info, varDefs)
@@ -325,7 +452,7 @@ func extractProcedure(call *ast.CallExpr, info *types.Info, varDefs map[types.Ob
 			proc.OutputType = parserInfo.lastTypedOverride
 		}
 	}
-	return proc, true
+	return proc
 }
 
 type outputParserInfo struct {

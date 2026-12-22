@@ -14,6 +14,7 @@ var registrations = map[string]func(*trpcgo.Router){}
 func define[T any]() {
 	name := reflect.TypeFor[T]().Name()
 	registrations[name] = func(r *trpcgo.Router) {
+		//trpcgo:skip
 		trpcgo.MustQuery(r, name, func(context.Context, T) (string, error) { return "", nil })
 	}
 }

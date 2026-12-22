@@ -486,6 +486,49 @@ func Setup() *trpcgo.Router {
 	}
 }
 
+func TestRunGenerateRefusesPathItCannotRead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	source := `package api
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+func Setup(r *trpcgo.Router, path string) {
+	get := func(context.Context) (string, error) { return "", nil }
+	trpcgo.MustVoidQuery(r, "user.get", get)
+	trpcgo.MustVoidQuery(r, path, get)
+	trpcgo.MustVoidQuery(r, path+".get", get)
+}
+`
+	gomod := "module example.test/api\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(testRepoRoot(t)) + "\n"
+	output := filepath.Join(dir, "trpc.ts")
+	for path, content := range map[string]string{
+		filepath.Join(dir, "go.mod"): gomod,
+		filepath.Join(dir, "api.go"): source,
+		output:                       "previous types",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := run([]string{"generate", "--dir", dir, "-o", output}, io.Discard, io.Discard)
+	if err == nil {
+		t.Fatal("generation succeeded without the procedures")
+	}
+	for _, want := range []string{"api.go:12:26: ", "api.go:13:26: ", "//trpcgo:skip"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not contain %q: %v", want, err)
+		}
+	}
+	if got, err := os.ReadFile(output); err != nil || string(got) != "previous types" {
+		t.Errorf("output = %q, %v, want it untouched", got, err)
+	}
+}
+
 func TestRunGenerateExportTypesWithoutProcedures(t *testing.T) {
 	dir := t.TempDir()
 	typesOut := filepath.Join(dir, "protocol.ts")

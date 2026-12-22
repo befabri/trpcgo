@@ -71,15 +71,30 @@ The static analyzer detects calls to trpcgo registration functions:
 - `SubscribeWithFinal`, `VoidSubscribeWithFinal`.
 - All `Must*` variants.
 
-Procedure paths must be constant strings: a literal, a named constant of any package, or a concatenation of constants. Variables are not detected, even when their value is a fixed string.
+Procedure paths must be constant strings: a literal, a named constant of any package, or a concatenation of constants. Generation stops with an error that lists every registration it cannot read:
+
+- The path is not constant, such as a variable, a loop value or the parameter of a helper function.
+- The registration function is used as a value instead of being called.
+- The input or output type depends on a type parameter of the enclosing function.
 
 ```go
 const users = "user."
-trpcgo.MustQuery(router, users+"get", getUser) // detected
+trpcgo.MustQuery(router, users+"get", getUser) // generated
 
 path := "user.get"
-trpcgo.MustQuery(router, path, getUser) // not detected by static generation
+trpcgo.MustQuery(router, path, getUser) // error
 ```
+
+Register each procedure where its path and types are known, and share options with [`Procedure()`](/procedures/#base-procedures) instead of a helper that registers.
+
+To leave a procedure out of the generated client, put `//trpcgo:skip` on the line above the call or at the end of it:
+
+```go
+//trpcgo:skip
+trpcgo.MustQuery(router, debugPath, getDebugInfo)
+```
+
+A `//trpcgo:skip` that is on no registration is an error. Test files and packages the patterns do not match are not read.
 
 ## Output Paths
 
