@@ -284,8 +284,9 @@ func MergeRouters(routers ...*Router) (*Router, error) {
 	return merged, nil
 }
 
-// Close stops the dev watcher. One that has not started never does. Safe to
-// call multiple times.
+// Close stops the dev watcher. Once it returns, no generated file is written
+// any more, even if a pass was running, and a watcher that has not started
+// never starts. Safe to call multiple times.
 func (r *Router) Close() error {
 	r.watcherMu.Lock()
 	defer r.watcherMu.Unlock()
@@ -293,7 +294,7 @@ func (r *Router) Close() error {
 	if r.watcher == nil {
 		return nil
 	}
-	return r.watcher.source.Close()
+	return r.watcher.close()
 }
 
 func applyOutputHooks(output any, outputValidator func(any) error, outputParser func(any) (any, error)) (any, error) {

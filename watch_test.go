@@ -205,6 +205,37 @@ func TestWatcherFollowsItsPatterns(t *testing.T) {
 	}
 }
 
+func TestWatcherWritesNothingAfterClose(t *testing.T) {
+	logs := captureLog(t)
+	dir := writeWatchAnalysisModule(t, registration("watched", "get"))
+	for _, duringPass := range []bool{false, true} {
+		t.Run(fmt.Sprintf("during a pass %t", duringPass), func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "router.ts")
+			r := startDevWatcher(t, logs, dir, WithTypeOutput(output))
+			for running := !duringPass; !running; running = goroutineIn("analysis.Analyze") {
+				if generatedFile(t, output) != "" { // The pass was over before it was seen.
+					if err := errors.Join(r.Close(), os.Remove(output)); err != nil {
+						t.Fatal(err)
+					}
+					r = startDevWatcher(t, logs, dir, WithTypeOutput(output))
+				}
+			}
+			if err := r.Close(); err != nil {
+				t.Fatal(err)
+			}
+			logs.Reset()
+			writeFile(t, output, "of the next server")
+			waitUntil(t, logs, "end of the watcher", func() bool { return !watcherRuns() })
+			if got := generatedFile(t, output); got != "of the next server" {
+				t.Errorf("a closed watcher wrote:\n%s", got)
+			}
+			if logs.String() != "" {
+				t.Errorf("a closed watcher logged:\n%s", logs)
+			}
+		})
+	}
+}
+
 // A handler may be made after its router is closed.
 func TestClosedRouterStartsNoWatcher(t *testing.T) {
 	r := NewRouter(WithDev(true), WithTypeOutput(filepath.Join(t.TempDir(), "router.ts")))

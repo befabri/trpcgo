@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
@@ -35,6 +36,10 @@ type watchOpts struct {
 type devWatcher struct {
 	watchOpts
 	source *fsutil.SourceWatcher
+
+	mu     sync.Mutex // held by a pass once it has read the source
+	closed bool
+
 	warned []string // the warnings of the last pass
 }
 
@@ -98,6 +103,15 @@ func (w *devWatcher) run() {
 	}
 }
 
+// close ends the watcher. A pass that is reading the source at this moment
+// ends without writing.
+func (w *devWatcher) close() error {
+	w.mu.Lock()
+	w.closed = true
+	w.mu.Unlock()
+	return w.source.Close()
+}
+
 // absPath returns p as an absolute path, keeping an empty p empty.
 func absPath(p string) string {
 	if p == "" {
@@ -122,6 +136,12 @@ func (w *devWatcher) regenerate() {
 		return
 	}
 	result, err := analysis.Analyze(w.patterns, w.dir, analysis.Options{ExportedTypes: w.exportTypes})
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
 	if err != nil {
 		log.Printf("trpcgo: cannot generate from source, keeping previous generated files: %v", err)
 		return
