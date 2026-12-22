@@ -185,10 +185,10 @@ Static generation discovers calls to the top-level registration functions such a
 
 Important limits:
 
-- Procedure paths must be string literals for static analysis.
+- Procedure paths must be constant strings for static analysis.
 - Packages must load and type-check successfully.
 - Only packages matched by the supplied patterns are scanned for registrations. Include subpackages with `./...` when needed.
-- Custom wrapper functions are only detected if the analyzer can see the underlying top-level registration call with a literal path.
+- Custom wrapper functions are only detected if the analyzer can see the underlying top-level registration call with a constant path.
 - Zod generation targets procedure input types and their dependencies, not output-only types, unless `--export-types` or `WithExportTypes(true)` adds them.
 - Reflection generation cannot emit source comments, const unions, or the runtime enum value objects derived from them. These need source analysis — the CLI or the dev watcher.
 

@@ -629,6 +629,43 @@ func TestAnalyzeMustVariants(t *testing.T) {
 	}
 }
 
+func TestAnalyzeConstantPaths(t *testing.T) {
+	t.Parallel()
+	result, err := analysis.Analyze([]string{"."}, testdataDir("constantpaths"), analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]string)
+	for _, p := range result.Procedures {
+		got[p.Path] = p.Type + " " + shortTypeName(p.InputType) + " " + shortTypeName(p.OutputType)
+	}
+	want := map[string]string{
+		"item.local":         "query Input Item",
+		"item.joined":        "query Input Item",
+		"item.imported":      "query Input Item",
+		"item.typed":         "query Input Item",
+		"item.parenthesized": "query Input Item",
+		"item.escaped":       "query Input Item",
+		"item.raw":           "query Input Item",
+	}
+	for path := range want {
+		if got[path] != want[path] {
+			t.Errorf("%s = %q, want %q", path, got[path], want[path])
+		}
+		delete(got, path)
+	}
+	if len(got) > 0 {
+		t.Errorf("procedures nothing registers: %v", got)
+	}
+}
+
+func shortTypeName(t types.Type) string {
+	if t == nil {
+		return "void"
+	}
+	return types.TypeString(t, func(*types.Package) string { return "" })
+}
+
 func TestAnalyzeExportedTypes(t *testing.T) {
 	t.Parallel()
 	dir := testdataDir("protocol")

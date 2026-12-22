@@ -313,12 +313,10 @@ func extractProcedure(call *ast.CallExpr, info *types.Info, varDefs map[types.Ob
 		return Procedure{}, false
 	}
 
-	pathLit, ok := call.Args[1].(*ast.BasicLit)
-	if !ok {
+	path := info.Types[call.Args[1]].Value
+	if path == nil {
 		return Procedure{}, false
 	}
-	path := pathLit.Value
-	path = path[1 : len(path)-1]
 
 	fnType := exprType(info, call.Args[2])
 	if fnType == nil {
@@ -372,7 +370,7 @@ func extractProcedure(call *ast.CallExpr, info *types.Info, varDefs map[types.Ob
 	}
 
 	return Procedure{
-		Path:       path,
+		Path:       constant.StringVal(path),
 		Type:       fi.procType,
 		InputType:  inputType,
 		OutputType: outputType,

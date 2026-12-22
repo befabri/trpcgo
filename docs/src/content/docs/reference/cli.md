@@ -71,10 +71,11 @@ The static analyzer detects calls to trpcgo registration functions:
 - `SubscribeWithFinal`, `VoidSubscribeWithFinal`.
 - All `Must*` variants.
 
-Procedure paths must be string literals. Variables and named constants are not detected, even when their value is a fixed string.
+Procedure paths must be constant strings: a literal, a named constant of any package, or a concatenation of constants. Variables are not detected, even when their value is a fixed string.
 
 ```go
-trpcgo.MustQuery(router, "user.get", getUser) // detected
+const users = "user."
+trpcgo.MustQuery(router, users+"get", getUser) // detected
 
 path := "user.get"
 trpcgo.MustQuery(router, path, getUser) // not detected by static generation
