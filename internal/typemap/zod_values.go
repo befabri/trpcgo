@@ -273,6 +273,11 @@ func zodUniqueType(f Field, param string) (*GoEqualityType, *GoEqualityField, er
 	}
 	// The backend ignores the parameter on map values.
 	if param != "" && info.GoKind != "map" {
+		if ByMethod(d.Kind) && element.ValidatorKind == "struct" {
+			hidden := *d
+			hidden.ByMethod = true // The JSON does not show the field.
+			return &hidden, nil, nil
+		}
 		if d.Kind != "struct" {
 			return nil, nil, fmt.Errorf("field selection requires Go struct elements")
 		}

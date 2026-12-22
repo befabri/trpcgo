@@ -33,7 +33,7 @@ func init() {
 		judge.Of[LaterSeverityInput](`{"from":"s3","to":"s0"}`, `{"from":"s0","to":"s3"}`),
 		judge.Of[TaggedListsInput](), judge.Of[TaggedRingInput](), 
 		judge.OneWay[SettingsKeysInput](), judge.OneWay[QueryInput](`"a=1"`), judge.OneWay[ReadOnlyBoxesInput](), judge.OneWay[PairsOfPointersInput](),
-		judge.OneWay[TwoReadBasesInput](`{"both":{"a":"","b":"abc","x":1}}`, `{"both":{"a":"abc","b":"abc","x":1}}`), 
+		judge.OneWay[TwoReadBasesInput](`{"both":{"a":"","b":"abc","x":1}}`, `{"both":{"a":"abc","b":"abc","x":1}}`), judge.Of[UniqueFieldInput](), 
 		judge.OneWay[Token](`"a"`), judge.OneWay[Logged](`{"name":"a"}`),
 		judge.Of[UniquePillsInput](), judge.Of[UniqueShadesInput](), judge.Of[UniqueBoxesInput](),
 	)
@@ -384,6 +384,10 @@ type TwoReadBases struct {
 
 type TwoReadBasesInput struct {
 	Both TwoReadBases `json:"both"`
+}
+
+type UniqueFieldInput struct {
+	List []Amount `json:"list" validate:"unique=Value"`
 }
 
 // Logged is written by a method and read by its fields.
