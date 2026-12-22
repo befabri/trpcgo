@@ -233,24 +233,48 @@ func ContainsTypeParameter(t types.Type) bool { return holdsTypeParameter(t, nil
 // parameter of the function that uses t. It does so for an argument of an
 // alias that only a tstype tag names, and not for a field JSON never reads.
 func WritesTypeParameter(t types.Type) bool {
-	return refersToParameter(t, nil, true, make(map[types.Type]bool))
+	return refersTo(t, func(t types.Type) bool { _, ok := t.(*types.TypeParam); return ok }, true, make(map[types.Type]bool))
+}
+
+// WritesTagArgument reports whether the client type for t names an argument of
+// an alias that only a tstype tag names. types.Identical does not compare such
+// arguments, as the Go type does not hold them.
+func WritesTagArgument(t types.Type) bool {
+	return refersTo(t, func(t types.Type) bool {
+		alias, ok := t.(*types.Alias)
+		if !ok {
+			return false
+		}
+		origin := alias.Origin()
+		for param := range origin.TypeParams().TypeParams() {
+			if !holdsTypeParameter(origin.Rhs(), param) {
+				return true
+			}
+		}
+		return false
+	}, true, make(map[types.Type]bool))
 }
 
 // holdsTypeParameter reports whether the Go type t stands for refers to
 // param, or to any type parameter if param is nil. An alias inside t can name
 // a parameter that its own type does not hold.
 func holdsTypeParameter(t types.Type, param *types.TypeParam) bool {
-	return refersToParameter(t, param, false, make(map[types.Type]bool))
+	return refersTo(t, func(t types.Type) bool { p, ok := t.(*types.TypeParam); return ok && (param == nil || p == param) }, false, make(map[types.Type]bool))
 }
 
-func refersToParameter(t types.Type, param *types.TypeParam, written bool, seen map[types.Type]bool) bool {
+// refersTo reports whether match holds for t or a type it refers to. written
+// follows the client type for t in place of the Go type.
+func refersTo(t types.Type, match func(types.Type) bool, written bool, seen map[types.Type]bool) bool {
+	if match(t) {
+		return true
+	}
 	if alias, ok := t.(*types.Alias); ok && written {
 		for arg := range alias.TypeArgs().Types() {
-			if refersToParameter(arg, param, written, seen) {
+			if refersTo(arg, match, written, seen) {
 				return true
 			}
 		}
-		return refersToParameter(alias.Rhs(), param, written, seen)
+		return refersTo(alias.Rhs(), match, written, seen)
 	}
 	t = types.Unalias(t)
 	if seen[t] {
@@ -258,33 +282,31 @@ func refersToParameter(t types.Type, param *types.TypeParam, written bool, seen 
 	}
 	seen[t] = true
 	switch t := t.(type) {
-	case *types.TypeParam:
-		return param == nil || t == param
 	case *types.Named:
 		for arg := range t.TypeArgs().Types() {
-			if refersToParameter(arg, param, written, seen) {
+			if refersTo(arg, match, written, seen) {
 				return true
 			}
 		}
 		// A type declared inside a function may use the function's parameters.
 		if obj := t.Obj(); obj.Pkg() != nil && obj.Parent() != obj.Pkg().Scope() {
-			return refersToParameter(t.Underlying(), param, written, seen)
+			return refersTo(t.Underlying(), match, written, seen)
 		}
 	case *types.Pointer:
-		return refersToParameter(t.Elem(), param, written, seen)
+		return refersTo(t.Elem(), match, written, seen)
 	case *types.Slice:
-		return refersToParameter(t.Elem(), param, written, seen)
+		return refersTo(t.Elem(), match, written, seen)
 	case *types.Array:
-		return refersToParameter(t.Elem(), param, written, seen)
+		return refersTo(t.Elem(), match, written, seen)
 	case *types.Map:
-		return refersToParameter(t.Key(), param, written, seen) || refersToParameter(t.Elem(), param, written, seen)
+		return refersTo(t.Key(), match, written, seen) || refersTo(t.Elem(), match, written, seen)
 	case *types.Struct:
 		for i := 0; i < t.NumFields(); i++ {
 			_, _, skip := ParseJSONTag(t.Tag(i))
 			if written && (skip || !t.Field(i).Exported() && !t.Field(i).Embedded()) {
 				continue
 			}
-			if refersToParameter(t.Field(i).Type(), param, written, seen) {
+			if refersTo(t.Field(i).Type(), match, written, seen) {
 				return true
 			}
 		}

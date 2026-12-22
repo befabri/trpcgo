@@ -25,6 +25,7 @@ type Procedure struct {
 	Type       string     // "query", "mutation", "subscription"
 	InputType  types.Type // nil for void input
 	OutputType types.Type
+	Pos        token.Position // of the registration
 }
 
 // ExportedType is an exported named type declared in a matched package.
@@ -52,7 +53,7 @@ type Options struct {
 // Analyze loads the given Go package patterns and finds all tRPC procedure registrations,
 // along with type metadata (const groups, type aliases, comments). It fails when
 // the patterns match a registration it cannot read and that no //trpcgo:skip
-// comment leaves out.
+// comment leaves out, or two of one path that need different clients.
 func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedTypes | packages.NeedSyntax |
@@ -90,7 +91,8 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 		extractTypeInfo(pkg, metas)
 	}
 
-	if len(problems) > 0 {
+	procedures, conflicts := onePerPath(procedures)
+	if problems = append(problems, conflicts...); len(problems) > 0 {
 		return nil, problemsError(problems)
 	}
 
@@ -317,9 +319,7 @@ type problem struct {
 }
 
 func problemsError(problems []problem) error {
-	slices.SortFunc(problems, func(a, b problem) int {
-		return cmp.Or(cmp.Compare(a.pos.Filename, b.pos.Filename), cmp.Compare(a.pos.Offset, b.pos.Offset))
-	})
+	slices.SortFunc(problems, func(a, b problem) int { return comparePositions(a.pos, b.pos) })
 	var text strings.Builder
 	text.WriteString("cannot generate every registered procedure:\n")
 	for _, p := range problems {
@@ -327,6 +327,35 @@ func problemsError(problems []problem) error {
 	}
 	text.WriteString("call the registration function with a constant path where the types are known, or put //trpcgo:skip on the call to leave the procedure out of the generated client")
 	return errors.New(text.String())
+}
+
+func comparePositions(a, b token.Position) int {
+	return cmp.Or(cmp.Compare(a.Filename, b.Filename), cmp.Compare(a.Offset, b.Offset))
+}
+
+// onePerPath returns the first procedure of each path, in the order of their
+// positions, and a problem for each later one that needs another client. Two
+// routers, or two branches of a program, may each register a path.
+func onePerPath(procedures []Procedure) ([]Procedure, []problem) {
+	slices.SortFunc(procedures, func(a, b Procedure) int { return comparePositions(a.Pos, b.Pos) })
+	var problems []problem
+	first := make(map[string]Procedure)
+	return slices.DeleteFunc(procedures, func(p Procedure) bool {
+		kept, taken := first[p.Path]
+		if !taken {
+			first[p.Path] = p
+		} else if p.Type != kept.Type || !sameClientType(p.InputType, kept.InputType) || !sameClientType(p.OutputType, kept.OutputType) {
+			problems = append(problems, problem{p.Pos, fmt.Sprintf("%q has another kind or other types at %s: narrow the patterns or skip one of the two", p.Path, kept.Pos)})
+		}
+		return taken
+	}), problems
+}
+
+func sameClientType(a, b types.Type) bool {
+	if typemap.WritesTagArgument(a) || typemap.WritesTagArgument(b) {
+		return types.Identical(a, b) && types.TypeString(a, nil) == types.TypeString(b, nil)
+	}
+	return types.Identical(a, b)
 }
 
 // registrations returns the procedures pkg registers, except those a skip
@@ -360,7 +389,8 @@ func registrations(pkg *packages.Package) ([]Procedure, []problem) {
 				continue
 			}
 			proc := readProcedure(call, constant.StringVal(path), pkg.TypesInfo, varDefs)
-			if proc.InputType != nil && typemap.WritesTypeParameter(proc.InputType) || typemap.WritesTypeParameter(proc.OutputType) {
+			proc.Pos = pkg.Fset.Position(call.Pos())
+			if typemap.WritesTypeParameter(proc.InputType) || typemap.WritesTypeParameter(proc.OutputType) {
 				report(call.Pos(), "the types of %q depend on a type parameter", proc.Path)
 				continue
 			}

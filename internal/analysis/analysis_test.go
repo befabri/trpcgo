@@ -727,6 +727,8 @@ type Input struct {
 	ID string
 }
 
+type Alias = Input
+
 func get(ctx context.Context, in Input) (Input, error) { return in, nil }
 
 func every(r *trpcgo.Router) (*trpcgo.Router, string, func(context.Context, Input) (Input, error)) {
@@ -755,6 +757,8 @@ import (
 
 	"github.com/befabri/trpcgo"
 )
+
+func Constant(r *trpcgo.Router) { trpcgo.MustVoidQuery(r, "twice.packages", func(context.Context) (string, error) { return "", nil }) }
 
 func Register(r *trpcgo.Router, name string) {
 	trpcgo.MustVoidQuery(r, name, func(context.Context) (string, error) { return name, nil }) // want: the path is not a constant string: name
@@ -848,6 +852,37 @@ func TestAPI(t *testing.T) {
 	trpcgo.MustQuery(trpcgo.NewRouter(), path, get)
 }
 `,
+		"twice.go": `package api
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+func number(context.Context) (int, error)             { return 0, nil }
+func text(context.Context) (string, error)            { return "", nil }
+func logout(context.Context) ([]Event[string], error) { return nil, nil }
+func logins(context.Context) ([]Event[Input], error)  { return nil, nil }
+
+func twice(r *trpcgo.Router, dev bool) {
+	if dev {
+		trpcgo.MustQuery(r, "twice.same", get)
+		trpcgo.MustQuery(r, "twice.kind", get)
+		trpcgo.MustVoidQuery(r, "twice.input", func(context.Context) (Input, error) { return Input{}, nil })
+		trpcgo.MustVoidQuery(r, "twice.output", number)
+		trpcgo.MustVoidQuery(r, "twice.tag", logins)
+	} else {
+		trpcgo.MustQuery(r, "twice.same", get)
+		trpcgo.MustMutation(r, "twice.kind", get) // want: "twice.kind" has another kind or other types at twice.go:17:3: narrow the patterns or skip one of the two
+		trpcgo.MustQuery(r, "twice.input", get) // want: "twice.input" has another kind or other types at twice.go:18:3: narrow the patterns or skip one of the two
+		trpcgo.MustVoidQuery(r, "twice.output", text) // want: "twice.output" has another kind or other types at twice.go:19:3: narrow the patterns or skip one of the two
+		// The two events have one Go type, and the client names their arguments.
+		trpcgo.MustVoidQuery(r, "twice.tag", logout) // want: "twice.tag" has another kind or other types at twice.go:20:3: narrow the patterns or skip one of the two
+	}
+	trpcgo.MustQuery(r, "twice.packages", get) // want: "twice.packages" has another kind or other types at other/other.go:9:35: narrow the patterns or skip one of the two
+}
+`,
 		"comments.go": `package api
 
 import (
@@ -932,7 +967,8 @@ func almost(r *trpcgo.Router) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, fmt.Sprintf("%s:%s: %s", filepath.ToSlash(name), match[2], match[3]))
+		message := strings.ReplaceAll(match[3], dir+string(filepath.Separator), "")
+		got = append(got, fmt.Sprintf("%s:%s: %s", filepath.ToSlash(name), match[2], message))
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("reported\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -986,6 +1022,11 @@ func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) 
 		name,
 		get,
 	)
+	// One client is right for both routers.
+	trpcgo.MustQuery(r, "kept.twice", get)
+	trpcgo.MustQuery(trpcgo.NewRouter(), "kept.twice", func(ctx context.Context, in Alias) (Alias, error) { return in, nil })
+	//trpcgo:skip
+	trpcgo.MustMutation(r, "kept.twice", get)
 	trpcgo.MustQuery(r, "kept.around", func(ctx context.Context, in Input) (Input, error) {
 		//trpcgo:skip
 		trpcgo.MustQuery(r, name, get)
@@ -1010,7 +1051,7 @@ func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) 
 	for _, p := range result.Procedures {
 		got = append(got, p.Path)
 	}
-	if want := []string{"kept.above", "kept.trailing", "kept.closure", "kept.around", "kept.joined"}; !slices.Equal(got, want) {
+	if want := []string{"kept.above", "kept.trailing", "kept.closure", "kept.twice", "kept.around", "kept.joined"}; !slices.Equal(got, want) {
 		t.Errorf("procedures = %v, want %v", got, want)
 	}
 

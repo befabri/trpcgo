@@ -71,11 +71,12 @@ The static analyzer detects calls to trpcgo registration functions:
 - `SubscribeWithFinal`, `VoidSubscribeWithFinal`.
 - All `Must*` variants.
 
-Procedure paths must be constant strings: a literal, a named constant of any package, or a concatenation of constants. Generation stops with an error that lists every registration it cannot read:
+Procedure paths must be constant strings: a literal, a named constant of any package, or a concatenation of constants. Generation stops with an error that lists every registration it cannot generate:
 
 - The path is not constant, such as a variable, a loop value or the parameter of a helper function.
 - The registration function is used as a value instead of being called.
 - The input or output type depends on a type parameter of the enclosing function.
+- Another registration has the same path and a different kind, input or output. Two that agree, such as those of two routers, are one procedure.
 
 ```go
 const users = "user."
@@ -85,7 +86,7 @@ path := "user.get"
 trpcgo.MustQuery(router, path, getUser) // error
 ```
 
-Register each procedure where its path and types are known, and share options with [`Procedure()`](/procedures/#base-procedures) instead of a helper that registers.
+Register each procedure where its path and types are known, and share options with [`Procedure()`](/procedures/#base-procedures) instead of a helper that registers. Generate two routers that disagree on a path one at a time, with narrower patterns.
 
 To leave a procedure out of the generated client, put `//trpcgo:skip` on the line above the call or at the end of it:
 
