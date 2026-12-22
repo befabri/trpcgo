@@ -391,7 +391,9 @@ func assertTypeScriptCompiles(t *testing.T, dir string, files ...string) {
 	}, tstest.UnusedFlags...)
 	cmd := exec.CommandContext(t.Context(), typeScriptCompiler(t), append(args, files...)...)
 	cmd.Dir = dir
-	if output, err := cmd.CombinedOutput(); err != nil && len(tstest.Errors(output, dir)) > 0 {
+	output, err := cmd.CombinedOutput()
+	// A compiler that fails without a diagnostic has checked nothing.
+	if err != nil && (len(tstest.Errors(output, dir)) > 0 || !strings.Contains(string(output), "error TS")) {
 		t.Fatalf("generated TypeScript does not compile: %v\n%s", err, output)
 	}
 }
