@@ -761,7 +761,8 @@ func Register(r *trpcgo.Router, name string) {
 }
 `
 
-// A line of the sources with a want comment has to be reported, and no other.
+// A line of the sources with a want comment has to be reported, and one below a
+// next comment, and no other.
 func TestAnalyzeReportsEveryRegistrationItCannotGenerate(t *testing.T) {
 	files := map[string]string{
 		"api.go": apiHeader + `
@@ -858,6 +859,34 @@ func comments(r *trpcgo.Router) {
 }
 
 func join(...error) {}
+
+func almost(r *trpcgo.Router) {
+	// next: "// trpcgo:skip" is not the comment //trpcgo:skip
+	// trpcgo:skip
+	trpcgo.MustQuery(r, "almost.space", get)
+	// next: "//trpcgo:Skip" is not the comment //trpcgo:skip
+	//trpcgo:Skip
+	trpcgo.MustQuery(r, "almost.case", get)
+	// next: "//trpcgo:skip: for operators" is not the comment //trpcgo:skip
+	//trpcgo:skip: for operators
+	trpcgo.MustQuery(r, "almost.colon", get)
+	// next: "/* trpcgo:skip */" is not the comment //trpcgo:skip
+	/* trpcgo:skip */
+	trpcgo.MustQuery(r, "almost.block", get)
+	// next: "//trpcgo:ignore" is not the comment //trpcgo:skip
+	//trpcgo:ignore
+	trpcgo.MustQuery(r, "almost.unknown", get)
+
+	// trpcgo: the client calls these, so none has a //trpcgo:skip comment.
+	// trpcgo:skipping them would break it.
+	trpcgo.MustQuery(r, "prose.line", get)
+	/*
+		//trpcgo:skip
+		trpcgo.MustQuery(r, "prose.disabled", get)
+	*/
+	// //trpcgo:skip
+	trpcgo.MustQuery(r, "prose.commented", get)
+}
 `,
 		"lib/lib.go":     brokenLibrary,
 		"other/other.go": otherPackage,
@@ -868,6 +897,9 @@ func join(...error) {}
 		for i, line := range strings.Split(files[name], "\n") {
 			if _, message, ok := strings.Cut(line, "// want: "); ok {
 				want = append(want, fmt.Sprintf("%s:%d: %s", name, i+1, message))
+			}
+			if _, message, ok := strings.Cut(line, "// next: "); ok {
+				want = append(want, fmt.Sprintf("%s:%d: %s", name, i+2, message))
 			}
 		}
 	}

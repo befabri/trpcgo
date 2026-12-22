@@ -8,6 +8,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -396,6 +397,10 @@ func registrationUses(file *ast.File, info *types.Info) []ast.Node {
 	return uses
 }
 
+// skipLike matches a comment that is, or was meant as, a directive of trpcgo.
+// Prose may start with the name and a colon, and a space follows those.
+var skipLike = regexp.MustCompile(`(?i)^(//|/\*)\s*trpcgo:skip\b|^//trpcgo:\S`)
+
 // skippedUses returns the uses that a //trpcgo:skip comment leaves out, and
 // reports each such comment that is not on exactly one of them. A comment that
 // stands alone is on the use that starts on the next line. Another, and one
@@ -408,8 +413,12 @@ func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node, report fu
 	skipped := make(map[ast.Node]bool)
 	for _, group := range file.Comments {
 		for _, comment := range group.List {
-			directive, ok := ast.ParseDirective(comment.Pos(), comment.Text)
-			if !ok || directive.Tool != "trpcgo" || directive.Name != "skip" {
+			if !skipLike.MatchString(comment.Text) {
+				continue
+			}
+			if directive, ok := ast.ParseDirective(comment.Pos(), comment.Text); !ok || directive.Name != "skip" {
+				text, _, _ := strings.Cut(comment.Text, "\n")
+				report(comment.Pos(), "%q is not the comment //trpcgo:skip", text)
 				continue
 			}
 			at := line(comment.Pos())
