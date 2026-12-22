@@ -1,5 +1,5 @@
-// Package constantpaths registers procedures whose paths are constants of every
-// kind.
+// Package constantpaths registers procedures whose paths are constants and
+// whose handlers have types spelled in every way the compiler takes.
 package constantpaths
 
 import (
@@ -17,9 +17,16 @@ type Item struct {
 	Name string `json:"name"`
 }
 
+type (
+	Handler      func(context.Context, Input) (Item, error)
+	HandlerAlias = func(context.Context, Input) (Item, error)
+	Stream       = <-chan Item
+)
+
 const prefix = "item."
 
 func get(ctx context.Context, in Input) (Item, error) { return Item{}, nil }
+func watch(ctx context.Context) (Stream, error)       { return nil, nil }
 
 func Paths(r *trpcgo.Router) {
 	const local = prefix + "local"
@@ -30,4 +37,12 @@ func Paths(r *trpcgo.Router) {
 	trpcgo.MustQuery(r, ("item.parenthesized"), get)
 	trpcgo.MustQuery(r, "item.esc\x61ped", get)
 	trpcgo.MustQuery(r, `item.raw`, get)
+}
+
+func Handlers(r *trpcgo.Router, named Handler, alias HandlerAlias) {
+	trpcgo.MustQuery(r, "handler.named", named)
+	trpcgo.MustQuery(r, "handler.alias", alias)
+	trpcgo.MustQuery[Input, Item](r, "handler.nil", nil)
+	trpcgo.MustVoidSubscribe(r, "handler.stream", watch)
+	(trpcgo.MustQuery[Input, Item])(r, "handler.parenthesized", get)
 }

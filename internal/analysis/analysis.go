@@ -272,109 +272,60 @@ func constToTSLiteral(c *types.Const) string {
 	return val.ExactString()
 }
 
-// funcInfo describes the procedure a trpcgo registration function registers.
-type funcInfo struct {
-	procType string // "query", "mutation", "subscription"
-	hasInput bool
-	isStream bool
-}
-
-var registrationFuncs = map[string]funcInfo{
-	"Query":                      {procType: "query", hasInput: true},
-	"VoidQuery":                  {procType: "query", hasInput: false},
-	"Mutation":                   {procType: "mutation", hasInput: true},
-	"VoidMutation":               {procType: "mutation", hasInput: false},
-	"Subscribe":                  {procType: "subscription", hasInput: true, isStream: true},
-	"VoidSubscribe":              {procType: "subscription", hasInput: false, isStream: true},
-	"SubscribeWithFinal":         {procType: "subscription", hasInput: true, isStream: true},
-	"VoidSubscribeWithFinal":     {procType: "subscription", hasInput: false, isStream: true},
-	"MustQuery":                  {procType: "query", hasInput: true},
-	"MustVoidQuery":              {procType: "query", hasInput: false},
-	"MustMutation":               {procType: "mutation", hasInput: true},
-	"MustVoidMutation":           {procType: "mutation", hasInput: false},
-	"MustSubscribe":              {procType: "subscription", hasInput: true, isStream: true},
-	"MustVoidSubscribe":          {procType: "subscription", hasInput: false, isStream: true},
-	"MustSubscribeWithFinal":     {procType: "subscription", hasInput: true, isStream: true},
-	"MustVoidSubscribeWithFinal": {procType: "subscription", hasInput: false, isStream: true},
+// registrationFuncs maps each function that registers a procedure to the kind
+// of procedure. Their type parameters are the input, unless the function is a
+// Void variant, and the output.
+var registrationFuncs = map[string]string{
+	"Query":                      "query",
+	"VoidQuery":                  "query",
+	"Mutation":                   "mutation",
+	"VoidMutation":               "mutation",
+	"Subscribe":                  "subscription",
+	"VoidSubscribe":              "subscription",
+	"SubscribeWithFinal":         "subscription",
+	"VoidSubscribeWithFinal":     "subscription",
+	"MustQuery":                  "query",
+	"MustVoidQuery":              "query",
+	"MustMutation":               "mutation",
+	"MustVoidMutation":           "mutation",
+	"MustSubscribe":              "subscription",
+	"MustVoidSubscribe":          "subscription",
+	"MustSubscribeWithFinal":     "subscription",
+	"MustVoidSubscribeWithFinal": "subscription",
 }
 
 func extractProcedure(call *ast.CallExpr, info *types.Info, varDefs map[types.Object]ast.Expr) (Procedure, bool) {
 	funcName, pkgPath := resolveFuncCall(call.Fun, info)
-	if pkgPath != trpcgoPkgPath {
+	procType := registrationFuncs[funcName]
+	if pkgPath != trpcgoPkgPath || procType == "" || len(call.Args) < 3 {
 		return Procedure{}, false
 	}
-
-	fi, ok := registrationFuncs[funcName]
-	if !ok {
-		return Procedure{}, false
-	}
-
-	if len(call.Args) < 3 {
-		return Procedure{}, false
-	}
-
 	path := info.Types[call.Args[1]].Value
 	if path == nil {
 		return Procedure{}, false
 	}
 
-	fnType := exprType(info, call.Args[2])
-	if fnType == nil {
+	proc := Procedure{Path: constant.StringVal(path), Type: procType}
+	// The handler's own type may be a named one or an alias, and nil has none.
+	// What the call instantiates is the same however the handler is written.
+	switch args := info.Instances[funcIdent(call.Fun)].TypeArgs; args.Len() {
+	case 1:
+		proc.OutputType = args.At(0)
+	case 2:
+		proc.InputType, proc.OutputType = args.At(0), args.At(1)
+	default:
 		return Procedure{}, false
-	}
-	sig, ok := fnType.(*types.Signature)
-	if !ok {
-		return Procedure{}, false
-	}
-
-	var inputType, outputType types.Type
-
-	if fi.hasInput {
-		if sig.Params().Len() < 2 || sig.Results().Len() < 1 {
-			return Procedure{}, false
-		}
-		inputType = sig.Params().At(1).Type()
-		resultType := sig.Results().At(0).Type()
-		if fi.isStream {
-			chanType, ok := resultType.(*types.Chan)
-			if !ok {
-				return Procedure{}, false
-			}
-			outputType = chanType.Elem()
-		} else {
-			outputType = resultType
-		}
-	} else {
-		if sig.Results().Len() < 1 {
-			return Procedure{}, false
-		}
-		resultType := sig.Results().At(0).Type()
-		if fi.isStream {
-			chanType, ok := resultType.(*types.Chan)
-			if !ok {
-				return Procedure{}, false
-			}
-			outputType = chanType.Elem()
-		} else {
-			outputType = resultType
-		}
 	}
 
 	parserInfo := extractOutputParserInfo(call.Args[3:], info, varDefs)
 	if parserInfo.active {
 		if parserInfo.lastWasUntyped {
-			outputType = anyType()
+			proc.OutputType = anyType()
 		} else if parserInfo.lastTypedOverride != nil {
-			outputType = parserInfo.lastTypedOverride
+			proc.OutputType = parserInfo.lastTypedOverride
 		}
 	}
-
-	return Procedure{
-		Path:       constant.StringVal(path),
-		Type:       fi.procType,
-		InputType:  inputType,
-		OutputType: outputType,
-	}, true
+	return proc, true
 }
 
 type outputParserInfo struct {
@@ -446,24 +397,7 @@ func extractOutputParserInfo(args []ast.Expr, info *types.Info, varDefs map[type
 // outputParserResultType returns P of an OutputParser[O, P] call, whether its
 // type arguments are explicit or inferred, or nil if it cannot tell.
 func outputParserResultType(call *ast.CallExpr, info *types.Info) types.Type {
-	funExpr := call.Fun
-	switch ie := funExpr.(type) {
-	case *ast.IndexListExpr:
-		funExpr = ie.X
-	case *ast.IndexExpr:
-		funExpr = ie.X
-	}
-	var funcIdent *ast.Ident
-	switch fn := funExpr.(type) {
-	case *ast.SelectorExpr:
-		funcIdent = fn.Sel
-	case *ast.Ident:
-		funcIdent = fn
-	}
-	if funcIdent == nil {
-		return nil
-	}
-	inst, ok := info.Instances[funcIdent]
+	inst, ok := info.Instances[funcIdent(call.Fun)]
 	if !ok || inst.TypeArgs == nil || inst.TypeArgs.Len() < 2 {
 		return nil
 	}
@@ -480,14 +414,7 @@ func scanOptionExpr(expr ast.Expr, info *types.Info, varDefs map[types.Object]as
 	defer state.leaveExpr(expr)
 	switch e := expr.(type) {
 	case *ast.CallExpr:
-		funExpr := e.Fun
-		switch ie := funExpr.(type) {
-		case *ast.IndexListExpr:
-			funExpr = ie.X
-		case *ast.IndexExpr:
-			funExpr = ie.X
-		}
-		name, pkg := resolveFuncCall(funExpr, info)
+		name, pkg := resolveFuncCall(e.Fun, info)
 		if pkg == trpcgoPkgPath {
 			switch name {
 			case "OutputParser":
@@ -653,47 +580,34 @@ func buildVarDefs(files []*ast.File, info *types.Info) map[types.Object]ast.Expr
 	return defs
 }
 
+// resolveFuncCall returns the name and package of the function that expr, the
+// function of a call, stands for. A method or a function value has neither.
 func resolveFuncCall(expr ast.Expr, info *types.Info) (name string, pkgPath string) {
+	fn, ok := info.Uses[funcIdent(expr)].(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Signature().Recv() != nil {
+		return "", ""
+	}
+	return fn.Name(), fn.Pkg().Path()
+}
+
+// funcIdent returns the identifier that names the function of a call, or nil.
+func funcIdent(expr ast.Expr) *ast.Ident {
 	for {
 		switch e := expr.(type) {
+		case *ast.ParenExpr:
+			expr = e.X
 		case *ast.IndexExpr:
 			expr = e.X
-			continue
 		case *ast.IndexListExpr:
 			expr = e.X
-			continue
+		case *ast.SelectorExpr:
+			return e.Sel
+		case *ast.Ident:
+			return e
+		default:
+			return nil
 		}
-		break
 	}
-
-	switch fn := expr.(type) {
-	case *ast.SelectorExpr:
-		ident, ok := fn.X.(*ast.Ident)
-		if !ok {
-			return "", ""
-		}
-		obj := info.ObjectOf(ident)
-		if obj == nil {
-			return "", ""
-		}
-		pkgName, ok := obj.(*types.PkgName)
-		if !ok {
-			return "", ""
-		}
-		return fn.Sel.Name, pkgName.Imported().Path()
-
-	case *ast.Ident:
-		obj := info.ObjectOf(fn)
-		if obj == nil {
-			return "", ""
-		}
-		if obj.Pkg() != nil {
-			return fn.Name, obj.Pkg().Path()
-		}
-		return fn.Name, ""
-	}
-
-	return "", ""
 }
 
 func exprType(info *types.Info, expr ast.Expr) types.Type {

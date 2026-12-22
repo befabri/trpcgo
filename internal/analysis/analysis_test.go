@@ -629,6 +629,8 @@ func TestAnalyzeMustVariants(t *testing.T) {
 	}
 }
 
+// The compiler accepts more than a literal path and a plain function, and so
+// does the analysis. Each procedure here is one the running router serves.
 func TestAnalyzeConstantPaths(t *testing.T) {
 	t.Parallel()
 	result, err := analysis.Analyze([]string{"."}, testdataDir("constantpaths"), analysis.Options{})
@@ -640,13 +642,18 @@ func TestAnalyzeConstantPaths(t *testing.T) {
 		got[p.Path] = p.Type + " " + shortTypeName(p.InputType) + " " + shortTypeName(p.OutputType)
 	}
 	want := map[string]string{
-		"item.local":         "query Input Item",
-		"item.joined":        "query Input Item",
-		"item.imported":      "query Input Item",
-		"item.typed":         "query Input Item",
-		"item.parenthesized": "query Input Item",
-		"item.escaped":       "query Input Item",
-		"item.raw":           "query Input Item",
+		"item.local":            "query Input Item",
+		"item.joined":           "query Input Item",
+		"item.imported":         "query Input Item",
+		"item.typed":            "query Input Item",
+		"item.parenthesized":    "query Input Item",
+		"item.escaped":          "query Input Item",
+		"item.raw":              "query Input Item",
+		"handler.named":         "query Input Item",
+		"handler.alias":         "query Input Item",
+		"handler.nil":           "query Input Item",
+		"handler.stream":        "subscription void Item",
+		"handler.parenthesized": "query Input Item",
 	}
 	for path := range want {
 		if got[path] != want[path] {
