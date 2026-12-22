@@ -950,6 +950,9 @@ func almost(r *trpcgo.Router) {
 	// next: "//trpcgo:skip: for operators" is not the comment //trpcgo:skip
 	//trpcgo:skip: for operators
 	trpcgo.MustQuery(r, "almost.colon", get)
+	// next: "//trpcgo: skip" is not the comment //trpcgo:skip
+	//trpcgo: skip
+	trpcgo.MustQuery(r, "almost.after", get)
 	// next: "/* trpcgo:skip */" is not the comment //trpcgo:skip
 	/* trpcgo:skip */
 	trpcgo.MustQuery(r, "almost.block", get)
@@ -958,7 +961,10 @@ func almost(r *trpcgo.Router) {
 	trpcgo.MustQuery(r, "almost.unknown", get)
 
 	// trpcgo: the client calls these, so none has a //trpcgo:skip comment.
-	// trpcgo:skipping them would break it.
+	// trpcgo:skipping them would break it, and the tags of the image are
+	// trpcgo:skip-list and
+	//	trpcgo:skip-ci
+	//trpcgo: skipped by nobody
 	trpcgo.MustQuery(r, "prose.line", get)
 	/*
 		//trpcgo:skip

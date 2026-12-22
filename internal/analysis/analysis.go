@@ -465,8 +465,9 @@ func registrationUses(file *ast.File, info *types.Info) []ast.Node {
 }
 
 // skipLike matches a comment that is, or was meant as, a directive of trpcgo.
-// Prose may start with the name and a colon, and a space follows those.
-var skipLike = regexp.MustCompile(`(?i)^(//|/\*)\s*trpcgo:skip\b|^//trpcgo:\S`)
+// Prose may start with the name and a colon, and a space follows those. A name
+// such as trpcgo:skip-ci is no attempt at the directive.
+var skipLike = regexp.MustCompile(`(?i)^(//|/\*)\s*trpcgo:skip([^\w-]|$)|^//trpcgo:(\S|\s*skip([^\w-]|$))`)
 
 // skippedUses returns the uses that a //trpcgo:skip comment leaves out, and
 // reports each such comment that is not on exactly one of them. A comment that
