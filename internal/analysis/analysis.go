@@ -99,7 +99,7 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	// between runs.
 	slices.SortFunc(exported, func(a, b ExportedType) int { return cmp.Compare(a.ID, b.ID) })
 
-	return &Result{Procedures: procedures, TypeMetas: TypeMetas(pkgs), ExportedTypes: exported, Warnings: unmatchedWarnings(pkgs, procedures)}, nil
+	return &Result{Procedures: procedures, TypeMetas: TypeMetas(pkgs), ExportedTypes: exported, Warnings: unmatchedWarnings(pkgs, patterns, procedures)}, nil
 }
 
 // sourceError returns the first error of the matched packages and of what they
@@ -432,7 +432,11 @@ func registrations(pkg *packages.Package) ([]Procedure, []problem) {
 // import and that registers a path missing from generated, or one that cannot be
 // read, without being matched. Patterns are how a module with several routers
 // picks one, so this is no error.
-func unmatchedWarnings(matched []*packages.Package, generated []Procedure) []string {
+func unmatchedWarnings(matched []*packages.Package, patterns []string, generated []Procedure) []string {
+	// The go command takes files or packages, not both.
+	files := slices.ContainsFunc(patterns, func(pattern string) bool {
+		return strings.HasSuffix(pattern, ".go") && !strings.HasPrefix(pattern, "file=")
+	})
 	inClient := make(map[string]bool, len(generated))
 	for _, p := range generated {
 		inClient[p.Path] = true
@@ -462,6 +466,8 @@ func unmatchedWarnings(matched []*packages.Package, generated []Procedure) []str
 		switch warning := pkg.PkgPath + " registers procedures that the generated client lacks"; {
 		case lacking && obstacle != "":
 			warnings = append(warnings, warning+" and that cannot be generated: "+obstacle)
+		case lacking && files:
+			warnings = append(warnings, warning)
 		case lacking:
 			warnings = append(warnings, warning+": add it to the package patterns")
 		case hidden:

@@ -1158,6 +1158,18 @@ import (
 		t.Errorf("warnings = %q, want %q", result.Warnings, warnings)
 	}
 
+	// The go command takes files or packages, not both.
+	result, err = analysis.Analyze([]string{"api.go", "imports.go"}, dir, analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, warning := range warnings {
+		warnings[i] = strings.TrimSuffix(warning, ": add it to the package patterns")
+	}
+	if !slices.Equal(result.Warnings, warnings) {
+		t.Errorf("warnings for files = %q, want %q", result.Warnings, warnings)
+	}
+
 	// An import of the module itself that does not compile gives handlers types
 	// that say nothing, while the package that registers them compiles.
 	broken := filepath.Join(dir, "other", "other.go")
