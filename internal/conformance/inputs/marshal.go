@@ -35,7 +35,7 @@ func init() {
 		judge.OneWay[SettingsKeysInput](), judge.OneWay[QueryInput](`"a=1"`), judge.OneWay[ReadOnlyBoxesInput](), judge.OneWay[PairsOfPointersInput](),
 		judge.OneWay[TwoReadBasesInput](`{"both":{"a":"","b":"abc","x":1}}`, `{"both":{"a":"abc","b":"abc","x":1}}`), judge.Of[UniqueFieldInput](), judge.Of[ShortPairInput](`[]`, `[{"id":"s1","name":"a"}]`), judge.Of[ShortFieldInput](`{"pair":[]}`, `{"pair":[{"id":"s1","name":"a"}],"free":[]}`),
 		judge.OneWay[Token](`"a"`), judge.OneWay[Logged](`{"name":"a"}`),
-		judge.Of[UniquePillsInput](), judge.Of[UniqueShadesInput](), judge.Of[UniqueBoxesInput](),
+		judge.Of[UniquePillsInput](), judge.Of[UniqueShadesInput](), judge.Of[UniqueBoxesInput](), judge.Of[UniqueNothingInput](`{"hidden":[{},{}]}`, `{"empty":[{},{}]}`),
 	)
 }
 
@@ -418,4 +418,11 @@ type ShortPairInput [2]Named
 type ShortFieldInput struct {
 	Pair [2]Named `json:"pair" validate:"dive"`
 	Free [2]Named `json:"free"`
+}
+
+// UniqueNothingInput has elements without a field to compare: Go finds two of
+// them equal.
+type UniqueNothingInput struct {
+	Hidden []struct{ a int } `json:"hidden" validate:"unique"`
+	Empty  []struct{}        `json:"empty" validate:"unique"`
 }

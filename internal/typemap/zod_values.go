@@ -390,5 +390,5 @@ func zodEqualityKey(d *GoEqualityType, value, index string, quoted bool) string 
 		}
 		key = "(" + nilCheck + ` ? ["nil"] : ` + key + ")"
 	}
-	return "((value: unknown) => " + key + ")(" + value + ")"
+	return "(" + ZodParameters([]string{"value: unknown"}, key) + " => " + key + ")(" + value + ")"
 }
