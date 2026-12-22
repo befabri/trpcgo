@@ -57,6 +57,9 @@ type Options struct {
 }
 
 // LoadMode is what the generator reads of a package and of those it imports.
+// It leaves out packages.NeedEmbedFiles, which reports a go:embed directive
+// whose files are missing: a frontend is often built after its client is
+// generated, and the server that embeds it cannot be built before.
 const LoadMode = packages.NeedName | packages.NeedTypes | packages.NeedSyntax |
 	packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps |
 	packages.NeedModule
