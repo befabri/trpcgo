@@ -27,6 +27,9 @@ type Procedure struct {
 	InputType  types.Type // nil for void input
 	OutputType types.Type
 	Pos        token.Position // of the registration
+	// Others are the later registrations of Path, which need the same client.
+	// Their types may name aliases that the types of this one do not.
+	Others []Procedure
 }
 
 // ExportedType is an exported named type declared in a matched package.
@@ -339,22 +342,28 @@ func comparePositions(a, b token.Position) int {
 	return cmp.Or(cmp.Compare(a.Filename, b.Filename), cmp.Compare(a.Offset, b.Offset))
 }
 
-// onePerPath returns the first procedure of each path, in the order of their
-// positions, and a problem for each later one that needs another client. Two
-// routers, or two branches of a program, may each register a path.
+// onePerPath returns the first procedure of each path, with the others of the
+// path, in the order of their positions, and a problem for each later one that
+// needs another client. Two routers, or two branches of a program, may each
+// register a path.
 func onePerPath(procedures []Procedure) ([]Procedure, []problem) {
 	slices.SortFunc(procedures, func(a, b Procedure) int { return comparePositions(a.Pos, b.Pos) })
+	var first []Procedure
 	var problems []problem
-	first := make(map[string]Procedure)
-	return slices.DeleteFunc(procedures, func(p Procedure) bool {
-		kept, taken := first[p.Path]
+	index := make(map[string]int)
+	for _, p := range procedures {
+		i, taken := index[p.Path]
 		if !taken {
-			first[p.Path] = p
-		} else if p.Type != kept.Type || !sameClientType(p.InputType, kept.InputType) || !sameClientType(p.OutputType, kept.OutputType) {
+			index[p.Path] = len(first)
+			first = append(first, p)
+			continue
+		}
+		if kept := first[i]; p.Type != kept.Type || !sameClientType(p.InputType, kept.InputType) || !sameClientType(p.OutputType, kept.OutputType) {
 			problems = append(problems, problem{p.Pos, fmt.Sprintf("%q has another kind or other types at %s: narrow the patterns or skip one of the two", p.Path, kept.Pos)})
 		}
-		return taken
-	}), problems
+		first[i].Others = append(first[i].Others, p)
+	}
+	return first, problems
 }
 
 // belowProcedures returns a problem for each path that another is the parent

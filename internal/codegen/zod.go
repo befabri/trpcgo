@@ -69,7 +69,11 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, declarations []typemap.Type
 	}
 	roots := make(map[string]bool)
 	for _, p := range procs {
-		if ref, ok := typemap.Schema(p.Input).(typemap.Ref); ok {
+		for _, input := range append([]typemap.Type{p.Input}, p.OtherInputs...) {
+			ref, ok := typemap.Schema(input).(typemap.Ref)
+			if !ok {
+				continue
+			}
 			if len(ref.Args) > 0 {
 				return fmt.Errorf("zod validation procedure %q input: generic type %s requires concrete Go type metadata", p.Path, typemap.Print(ref))
 			}

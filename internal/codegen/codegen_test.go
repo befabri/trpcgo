@@ -922,6 +922,38 @@ func TestProceduresNestByPath(t *testing.T) {
 	}
 }
 
+// A tag may refer to an alias that only a handler names, also where the call has
+// type arguments or an equal registration comes first.
+func TestAliasesThatHandlersNameAreDeclared(t *testing.T) {
+	t.Parallel()
+	result, err := analysis.Analyze([]string{"."}, testdataDir("aliases"), analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	if len(gen.Procs) != 2 {
+		t.Errorf("got %d procedures, want 2", len(gen.Procs))
+	}
+	var router, schemas bytes.Buffer
+	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"explicit: $Query<ID, Item>;", "twice: $Query<string, Item>;"} {
+		if !containsLine(router.String(), line) {
+			t.Errorf("types lack %q:\n%s", line, router.String())
+		}
+	}
+	for _, schema := range []string{"IDSchema", "SlugSchema"} {
+		if !strings.Contains(schemas.String(), "export const "+schema+" = ") {
+			t.Errorf("schemas lack %s:\n%s", schema, schemas.String())
+		}
+	}
+	tstest.Compile(t, map[string]string{"trpc.ts": router.String(), "zod.ts": schemas.String()}, nil)
+}
+
 func TestZodUnsupportedComment(t *testing.T) {
 	procs := []codegen.ProcEntry{
 		{Path: "create", ProcType: "mutation", Input: typemap.Ref{ID: "RangeInput"}, Output: typemap.Prim{Name: "string"}},

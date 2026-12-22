@@ -17,6 +17,9 @@ type ProcEntry struct {
 	Path          string
 	ProcType      string
 	Input, Output typemap.Type
+	// OtherInputs holds the input as other registrations of Path spell it. A
+	// schema is named after the alias.
+	OtherInputs []typemap.Type
 }
 
 // GenerateResult holds the converted procedures and type definitions of a
@@ -48,19 +51,25 @@ func Prepare(result *analysis.Result, metas map[string]typemap.TypeMeta, validat
 	mapper := typemap.NewMapper(metas)
 	mapper.SetValidation(validation)
 
-	var procs []ProcEntry
-	for _, p := range result.Procedures {
-		var input, output typemap.Type
-		input = typemap.Prim{Name: "void"}
+	entry := func(p analysis.Procedure) ProcEntry {
+		e := ProcEntry{Path: p.Path, ProcType: p.Type, Input: typemap.Prim{Name: "void"}}
 		if p.InputType != nil {
-			input = mapper.Tree(p.InputType)
+			e.Input = mapper.Tree(p.InputType)
 		}
 		if p.Type == "subscription" {
-			output = mapper.SubscriptionOutputTree(p.OutputType)
+			e.Output = mapper.SubscriptionOutputTree(p.OutputType)
 		} else {
-			output = mapper.Tree(p.OutputType)
+			e.Output = mapper.Tree(p.OutputType)
 		}
-		procs = append(procs, ProcEntry{Path: p.Path, ProcType: p.Type, Input: input, Output: output})
+		return e
+	}
+	var procs []ProcEntry
+	for _, p := range result.Procedures {
+		e := entry(p)
+		for _, other := range p.Others {
+			e.OtherInputs = append(e.OtherInputs, entry(other).Input)
+		}
+		procs = append(procs, e)
 	}
 
 	// Exported types convert after the procedures, so the definitions a
@@ -74,6 +83,9 @@ func Prepare(result *analysis.Result, metas map[string]typemap.TypeMeta, validat
 	for i := range procs {
 		p := &procs[i]
 		p.Input, p.Output = mapper.Resolve(p.Input), mapper.Resolve(p.Output)
+		for j, input := range p.OtherInputs {
+			p.OtherInputs[j] = mapper.Resolve(input)
+		}
 	}
 	gen := &GenerateResult{Procs: procs, Defs: mapper.Defs()}
 	declared := make(map[string]typemap.TypeDef, len(gen.Defs))
