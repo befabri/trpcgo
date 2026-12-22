@@ -45,6 +45,37 @@ type embedsTime struct{ time.Time }
 
 type embedsPointer struct{ *textPointer }
 
+// methodsOf returns the methods of t, which is no pointer.
+func methodsOf(t reflect.Type) Methods {
+	if t.Kind() == reflect.Interface {
+		return Methods{} // the value it holds decides
+	}
+	receiver := func(has func(reflect.Type) bool) Receiver {
+		switch {
+		case has(t):
+			return ValueMethod
+		case has(reflect.PointerTo(t)):
+			return PointerMethod
+		}
+		return NoMethod
+	}
+	implements := func(iface reflect.Type) func(reflect.Type) bool {
+		return func(t reflect.Type) bool { return t.Implements(iface) }
+	}
+	return Methods{
+		MarshalJSON: receiver(func(t reflect.Type) bool {
+			return t.Implements(jsonMarshaler) || hasJSONTextMethod(t, "MarshalJSONTo", "Encoder")
+		}),
+		MarshalText: receiver(func(t reflect.Type) bool {
+			return t.Implements(textMarshaler) || AppendsText && t.Implements(textAppender)
+		}),
+		UnmarshalJSON: receiver(func(t reflect.Type) bool {
+			return t.Implements(jsonUnmarshaler) || hasJSONTextMethod(t, "UnmarshalJSONFrom", "Decoder")
+		}),
+		UnmarshalText: receiver(implements(textUnmarshaler)),
+	}
+}
+
 // Go itself says what the forms are: what it writes for a value in a struct
 // and in a slice, and which JSON it reads.
 func TestMethodsMatchEncodingJSON(t *testing.T) {
@@ -54,7 +85,7 @@ func TestMethodsMatchEncodingJSON(t *testing.T) {
 	} {
 		typ := reflect.TypeOf(value)
 		t.Run(typ.String(), func(t *testing.T) {
-			methods := ReflectMethods(typ)
+			methods := methodsOf(typ)
 			form := func(data []byte) Form {
 				switch {
 				case string(data) == "true":
@@ -109,12 +140,12 @@ func TestKeyFormsMatchEncodingJSON(t *testing.T) {
 		m := reflect.MakeMap(reflect.MapOf(typ, reflect.TypeFor[int]()))
 		m.SetMapIndex(reflect.Zero(typ), reflect.ValueOf(1))
 		_, err := json.Marshal(m.Interface())
-		if text := ReflectMethods(typ).SentKey() == AsText; text != (err == nil) {
+		if text := methodsOf(typ).SentKey() == AsText; text != (err == nil) {
 			t.Errorf("%v: text key %v, marshal error %v", typ, text, err)
 		}
 		data := `{` + strconv.Quote("2026-01-02T03:04:05Z") + `:1}`
 		err = json.Unmarshal([]byte(data), reflect.New(m.Type()).Interface())
-		if text := ReflectMethods(typ).ReadKey() == AsText; text != (err == nil) {
+		if text := methodsOf(typ).ReadKey() == AsText; text != (err == nil) {
 			t.Errorf("%v: reads a text key %v, unmarshal error %v", typ, text, err)
 		}
 	}

@@ -128,7 +128,7 @@ func expandZodInheritance(defs map[string]typemap.TypeDef, reachable map[string]
 // zodDives gives a reference that closes a recursion the element and key its
 // dive rules reach.
 //
-// Both mappers stop a recursive collection at its own name: the reference
+// The mapper stops a recursive collection at its own name: the reference
 // holds no children, and the declaration does. A rule after dive applies to
 // those children, so the field's schema writes the collection out from them,
 // one level for each dive. Every consumer of a field reads them from its

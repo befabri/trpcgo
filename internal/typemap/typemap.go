@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"golang.org/x/tools/go/types/typeutil"
 
@@ -882,7 +881,7 @@ func (m *Mapper) registerAlias(id, name string, underlying types.Type, meta Type
 	m.seen[id] = true
 	defer m.definitionScope()()
 	// The underlying type is described on behalf of the named type, so a
-	// recursive occurrence stops at its name, as it does in reflection.
+	// recursive occurrence stops at its name.
 	m.describing.Set(obj.Type(), true)
 	params, bounds := declarationTypeParams(obj, underlying)
 	alias := m.body(underlying)
@@ -1247,25 +1246,9 @@ func basicKind(t types.Type) string {
 	}
 }
 
-// ReflectValidatorKind returns the kind validator sees for t: the reflect
-// kind behind any pointers, or "time.Time" for a struct convertible to it,
-// which validator converts before comparing.
-func ReflectValidatorKind(t reflect.Type) string {
-	seen := make(map[reflect.Type]bool)
-	for t.Kind() == reflect.Pointer {
-		if seen[t] {
-			return "unknown"
-		}
-		seen[t] = true
-		t = t.Elem()
-	}
-	if t.Kind() == reflect.Struct && t.ConvertibleTo(reflect.TypeFor[time.Time]()) {
-		return "time.Time"
-	}
-	return t.Kind().String()
-}
-
-// typesValidatorKind is ReflectValidatorKind for go/types.
+// typesValidatorKind returns the kind validator sees for t: the reflect kind
+// behind any pointers, or "time.Time" for a struct convertible to it, which
+// validator converts before comparing.
 func typesValidatorKind(t types.Type) string {
 	seen := make(map[types.Type]bool)
 	for {

@@ -215,20 +215,10 @@ func scopeFields(scope string, candidates []FieldCandidate) []string {
 	return fields
 }
 
-// DominantFields applies encoding/json's precedence to promoted fields that
+// dominantCandidates applies encoding/json's precedence to promoted fields that
 // share a JSON name: the shallowest field wins, then the explicitly tagged
 // one, and equally deep fields with the same tag status are ambiguous and are
 // all dropped. Surviving fields keep their original order.
-func DominantFields(candidates []FieldCandidate) []Field {
-	var fields []Field
-	for _, c := range dominantCandidates(candidates) {
-		if !c.Excluded {
-			fields = append(fields, c.Field)
-		}
-	}
-	return fields
-}
-
 func dominantCandidates(candidates []FieldCandidate) []FieldCandidate {
 	byName := make(map[string][]int, len(candidates))
 	for i, c := range candidates {

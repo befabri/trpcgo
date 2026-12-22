@@ -9,12 +9,8 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
-	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,15 +19,10 @@ import (
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/typemap"
-	"github.com/befabri/trpcgo/internal/typetest"
 	"github.com/befabri/trpcgo/testdata/fieldcomposition"
 	amodels "github.com/befabri/trpcgo/testdata/namecollision/a/models"
 	bmodels "github.com/befabri/trpcgo/testdata/namecollision/b/models"
-	"github.com/befabri/trpcgo/testdata/ssecompat"
 	"github.com/befabri/trpcgo/testdata/typecontracts"
-	"github.com/befabri/trpcgo/testdata/typegraph"
-	"github.com/befabri/trpcgo/testdata/validationconfig"
-	"github.com/befabri/trpcgo/testdata/validationcontract"
 )
 
 type GenPage[T any] struct {
@@ -401,70 +392,6 @@ type DriftPublicUser struct {
 	ID string `json:"id"`
 }
 
-// declarations.
-func TestTypeTreesHoldTheTypesReflectionRenders(t *testing.T) {
-	routers := map[string]func() *trpcgo.Router{
-		"typecontracts": func() *trpcgo.Router { return typecontracts.NewRouter() },
-		"ssecompat":     ssecompat.Router,
-		"typegraph": func() *trpcgo.Router {
-			r := trpcgo.NewRouter()
-			typegraph.Register(r, typegraph.Names()...)
-			return r
-		},
-		"validationcontract": func() *trpcgo.Router {
-			r := trpcgo.NewRouter()
-			validationcontract.RegisterCases(r, validationcontract.Cases())
-			return r
-		},
-		"validationconfig": func() *trpcgo.Router {
-			r := trpcgo.NewRouter()
-			validationconfig.Register(r)
-			return r
-		},
-	}
-	var corpus typetest.Corpus
-	for name, router := range routers {
-		r := router()
-		procs, defs := r.GeneratedTypes()
-		corpus.Check(t, name, procs, defs)
-		if err := r.Close(); err != nil {
-			t.Error(err)
-		}
-	}
-	corpus.Finish(t)
-}
-
-// The two generators expose the same concrete schema names even though
-// only the static mapper can also emit generic TypeScript declarations.
-func TestGenericSchemaNamesMatchReflection(t *testing.T) {
-	names := typegraph.Names()
-	pkg := typeGraphPackage(t)
-	mapper := typemap.NewMapper(nil)
-	for _, name := range names {
-		mapper.Tree(pkg.Scope().Lookup(name).Type())
-	}
-	static := make(map[string]string)
-	for _, def := range mapper.Defs() {
-		for _, instance := range def.Specializations {
-			static[instance.ID] = instance.Name
-		}
-	}
-
-	r := trpcgo.NewRouter()
-	t.Cleanup(func() { _ = r.Close() })
-	typegraph.Register(r, names...)
-	_, defs := r.GeneratedTypes()
-	reflected := make(map[string]string)
-	for _, def := range defs {
-		if strings.Contains(def.ID, "[") {
-			reflected[def.ID] = def.Name
-		}
-	}
-	if len(static) == 0 || !maps.Equal(static, reflected) {
-		t.Errorf("generic declarations differ:\nstatic %v\nreflection %v", static, reflected)
-	}
-}
-
 // TestGeneratedClientContracts checks actual tRPC calls and Zod inference with
 // positive and negative assertions instead of a snapshot, so a formatting
 // change passes and a weakened type fails.
@@ -532,7 +459,7 @@ for (const schema of [WireSchema, WireMini]) {
 
 // A fixed array may need the body of an alias, with its Go zero values,
 // in place of the alias name. The tags in that body still refer to the
-// alias's type parameters. Only the static mapper sees those parameters.
+// alias's type parameters.
 func TestFixedArrayAliasOverrides(t *testing.T) {
 	dir := t.TempDir()
 	symlinkNodeModules(t, dir)
@@ -843,121 +770,6 @@ func TestGenerateSelfReferencingPointer(t *testing.T) {
 	}
 }
 
-// A program generates the files the CLI generated from its source, so the
-// two must agree on every name. reflect knows the main package only as
-// "main", which changes the prefix a reserved name takes and the name of a
-// generic instantiation unless generation reads the import path from the
-// build.
-func TestRuntimeGenerationNamesMainPackageTypesAsTheCLI(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds a program")
-	}
-	repo, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	sums, err := os.ReadFile(filepath.Join(repo, "go.sum"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, content := range map[string]string{
-		"go.mod": "module example.com/modf\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(repo) + "\n",
-		"go.sum": string(sums),
-		"main.go": `package main
-
-import (
-	"context"
-	"os"
-
-	"github.com/befabri/trpcgo"
-)
-
-type Error struct {
-	Message string ` + "`json:\"message\"`" + `
-}
-
-type Item struct {
-	Name string ` + "`json:\"name\" validate:\"required\"`" + `
-}
-
-type Box[T any] struct {
-	Value T ` + "`json:\"value\"`" + `
-}
-
-type Input struct {
-	Err   Error                ` + "`json:\"err\"`" + `
-	Box   Box[Item]            ` + "`json:\"box\"`" + `
-	Boxes Box[map[string]*Item] ` + "`json:\"boxes\"`" + `
-	Blank Box[struct { _ int; X string }]
-	Private Box[struct { x int; X string }]
-	Exported Box[struct { X string }]
-	Tagged Box[struct { X string ` + "`json:\"a main.Foo y\"`" + `; Y Item }]
-	Method Box[interface{ read(Item) int }]
-}
-
-func register(r *trpcgo.Router) {
-	trpcgo.MustMutation(r, "save", func(context.Context, Input) (Input, error) { return Input{}, nil })
-}
-
-func main() {
-	r := trpcgo.NewRouter()
-	register(r)
-	if err := r.GenerateTS(os.Args[1]); err != nil {
-		panic(err)
-	}
-	if err := r.GenerateZod(os.Args[2]); err != nil {
-		panic(err)
-	}
-}
-`,
-	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run := exec.CommandContext(t.Context(), "go", "run", ".", "trpc.ts", "zod.ts")
-	run.Dir = dir
-	run.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
-	if out, err := run.CombinedOutput(); err != nil {
-		t.Fatalf("running the program: %v\n%s", err, out)
-	}
-	runtimeTypes, err := os.ReadFile(filepath.Join(dir, "trpc.ts"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtimeSchemas, err := os.ReadFile(filepath.Join(dir, "zod.ts"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gen := codegen.Prepare(result, result.TypeMetas, nil)
-	var staticSchemas bytes.Buffer
-	if err := codegen.WriteZodSchemas(&staticSchemas, gen.Procs, gen.Defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	exported := func(source string) []string {
-		var names []string
-		for _, match := range regexp.MustCompile(`(?m)^export const (\S+)`).FindAllStringSubmatch(source, -1) {
-			names = append(names, match[1])
-		}
-		slices.Sort(names)
-		return names
-	}
-	if static, runtime := exported(staticSchemas.String()), exported(string(runtimeSchemas)); len(static) == 0 || !slices.Equal(static, runtime) {
-		t.Errorf("schemas: the CLI exports %v, the program %v", static, runtime)
-	}
-	// Error is a TypeScript global, so the type takes a prefix from the
-	// package's path.
-	if !strings.Contains(string(runtimeTypes), "export interface ModfError {") || !strings.Contains(staticSchemas.String(), "export const ModfErrorSchema") {
-		t.Errorf("the type named Error is not ModfError in both:\n%s", runtimeTypes)
-	}
-}
-
 func TestGenerateExcludedFieldDominance(t *testing.T) {
 	t.Parallel()
 	r := trpcgo.NewRouter()
@@ -1004,7 +816,6 @@ for (const schema of [CompositionHiddenDerivedSchema, CompositionHiddenExtendedS
 
 func TestStaticFieldComposition(t *testing.T) {
 	t.Parallel()
-	// Type-check the same fixture file so reflection and go/types see identical types.
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "testdata/fieldcomposition/types.go", nil, 0)
 	if err != nil {

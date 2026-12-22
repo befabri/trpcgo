@@ -12,10 +12,6 @@ import (
 	"github.com/befabri/trpcgo/internal/typemap"
 )
 
-func (r *Router) GeneratedTypes() ([]codegen.ProcEntry, []typemap.TypeDef) {
-	return r.convertProcedures(nil)
-}
-
 // RenderSource renders the files that the watcher of r writes once it has read
 // the registrations from the source. typeOf finds a type of r there.
 func (r *Router) RenderSource(metas map[string]typemap.TypeMeta, typeOf func(reflect.Type) (types.Type, error)) (typesTS, zodTS string, err error) {

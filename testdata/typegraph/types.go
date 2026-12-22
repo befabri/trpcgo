@@ -305,7 +305,7 @@ type DecodedEnumInput struct {
 }
 
 // Cycles through anonymous structs pass no struct definition, so only the
-// named type in the cycle can stop the mappers.
+// named type in the cycle can stop the mapper.
 type AnonymousMenu []struct {
 	Label    string        `json:"label" validate:"required"`
 	Children AnonymousMenu `json:"children" validate:"dive"`

@@ -1,7 +1,5 @@
 package gojson
 
-import "reflect"
-
 // A Receiver tells which values have a method.
 type Receiver int
 
@@ -22,45 +20,9 @@ type Methods struct {
 	UnmarshalJSON, UnmarshalText Receiver
 }
 
-// ReflectMethods returns the methods of t, which is no pointer.
-func ReflectMethods(t reflect.Type) Methods {
-	if t.Kind() == reflect.Interface {
-		return Methods{} // the value it holds decides
-	}
-	receiver := func(has func(reflect.Type) bool) Receiver {
-		switch {
-		case has(t):
-			return ValueMethod
-		case has(reflect.PointerTo(t)):
-			return PointerMethod
-		}
-		return NoMethod
-	}
-	implements := func(iface reflect.Type) func(reflect.Type) bool {
-		return func(t reflect.Type) bool { return t.Implements(iface) }
-	}
-	return Methods{
-		MarshalJSON: receiver(func(t reflect.Type) bool {
-			return t.Implements(jsonMarshaler) || hasJSONTextMethod(t, "MarshalJSONTo", "Encoder")
-		}),
-		MarshalText: receiver(func(t reflect.Type) bool {
-			return t.Implements(textMarshaler) || AppendsText && t.Implements(textAppender)
-		}),
-		UnmarshalJSON: receiver(func(t reflect.Type) bool {
-			return t.Implements(jsonUnmarshaler) || hasJSONTextMethod(t, "UnmarshalJSONFrom", "Decoder")
-		}),
-		UnmarshalText: receiver(implements(textUnmarshaler)),
-	}
-}
-
 // Marshals reports whether encoding/json calls a method to write a value in
 // some place at least. A list of bytes that have one is no Base64.
 func (m Methods) Marshals() bool { return m.MarshalJSON != NoMethod || m.MarshalText != NoMethod }
-
-// IsBytes reports whether encoding/json writes the slice type t as Base64.
-func IsBytes(t reflect.Type) bool {
-	return t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 && !ReflectMethods(t.Elem()).Marshals()
-}
 
 // A Form is what a value looks like in JSON.
 type Form int

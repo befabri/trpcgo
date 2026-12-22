@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/befabri/trpcgo/internal/typemap"
 )
@@ -25,9 +26,17 @@ func ValidatorAcceptsKind(tag, goKind string) bool {
 	return typemap.ValidatorAcceptsKind(tag, goKind)
 }
 
-// ValidatorKind is typemap.ReflectValidatorKind.
+// ValidatorKind returns the kind validator sees for t, as the generator names
+// it: the reflect kind behind any pointers, or "time.Time" for a struct
+// convertible to it.
 func ValidatorKind(t reflect.Type) string {
-	return typemap.ReflectValidatorKind(t)
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() == reflect.Struct && t.ConvertibleTo(reflect.TypeFor[time.Time]()) {
+		return "time.Time"
+	}
+	return t.Kind().String()
 }
 
 // StructuralTag reports whether tag is a directive that never rejects a value

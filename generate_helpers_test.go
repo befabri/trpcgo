@@ -287,8 +287,7 @@ if (calls.size > 0) throw new Error('validation built schemas: ' + JSON.stringif
 	runTypeScript(t, dir, "construction.ts")
 }
 
-// parseFixture type-checks testdata sources without loading the module, so a
-// fixture package's router registration file never reaches the static mapper.
+// parseFixture type-checks sources without loading a module.
 func parseFixture(t *testing.T, importPath string, paths ...string) *types.Package {
 	t.Helper()
 	fset := token.NewFileSet()

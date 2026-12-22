@@ -6,10 +6,10 @@ import (
 	"reflect"
 )
 
-// effectiveOutputType returns the output type to use for codegen. When an
+// effectiveOutputType returns the type of what a procedure sends. When an
 // OutputParser[O, P] option was provided, it overrides the handler's O with P.
 // When only an untyped WithOutputParser is present the post-parse shape is
-// unknown, so codegen falls back to any.
+// unknown, which any stands for.
 func effectiveOutputType(handlerOut reflect.Type, cfg procedureConfig) reflect.Type {
 	if cfg.parsedOutputType != nil {
 		return cfg.parsedOutputType

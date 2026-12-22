@@ -9,7 +9,6 @@ import (
 
 // TypeMeta carries AST-level metadata for a named Go type
 // that cannot be obtained from types.Type alone.
-// Populated by the static analysis path; the reflect path leaves these empty.
 type TypeMeta struct {
 	Comment       string         // doc comment on the type declaration
 	FieldComments map[int]string // struct field index → doc comment

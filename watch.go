@@ -156,8 +156,6 @@ func (r *Router) runWatcherLoop(cfg watcherConfig, after func(time.Duration) <-c
 	}
 
 	cfg.opts.warned = new([]string)
-	// The first pass replaces the reflect-generated types with the richer
-	// static-analysis output.
 	regenerate(cfg.opts)
 
 	var debounce <-chan time.Time

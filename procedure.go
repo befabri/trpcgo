@@ -156,9 +156,9 @@ func WithOutputParser(fn func(any) (any, error)) ProcedureOption {
 // or sanitize (strip fields). If the parser returns an error the client receives an
 // INTERNAL_SERVER_ERROR.
 //
-// Codegen is aware of the [O, P] type pair: both [Router.GenerateTS] (reflection)
-// and [trpcgo generate] (static analysis) emit P as the TypeScript output type,
-// keeping the generated contract in sync with what the client actually receives.
+// Codegen is aware of the [O, P] type pair and emits P as the TypeScript output
+// type, keeping the generated contract in sync with what the client actually
+// receives.
 // [WithOutputParser] (untyped) degrades codegen to unknown because the exact
 // post-parse shape is not statically knowable — use this typed form when the
 // output type changes.

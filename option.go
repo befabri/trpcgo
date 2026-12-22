@@ -246,8 +246,8 @@ func WithValidator(fn func(any) error) Option {
 
 // WithTypeOutput enables automatic TypeScript type generation.
 // The path specifies where the TypeScript AppRouter type file is written.
-// Use with the top-level registration functions (Query, Mutation,
-// Subscribe, etc.) to capture type info.
+// In dev mode the file watcher writes it from the Go source at startup and
+// after every change. Elsewhere use the trpcgo generate command.
 func WithTypeOutput(path string) Option {
 	return func(o *routerOptions) {
 		o.typeOutput = path
@@ -275,8 +275,7 @@ func WithZodMini(enabled bool) Option {
 // watched packages declare, each with a Zod schema, as the CLI's
 // --export-types flag does. Set it when the CLI writes the watcher's files
 // with that flag, and give WithWatchPackages the CLI's package patterns, so
-// both write the same files. GenerateTS and GenerateZod read the registered
-// procedures and generate their types alone.
+// both write the same files.
 func WithExportTypes(enabled bool) Option {
 	return func(o *routerOptions) {
 		o.exportTypes = enabled
@@ -284,8 +283,8 @@ func WithExportTypes(enabled bool) Option {
 }
 
 // WithZodValidation declares client counterparts for configured Go validation.
-// It does not register or execute server validators. The same configuration can
-// be supplied to source generation using the CLI's --zod-config JSON file.
+// It does not register or execute server validators. The CLI reads the same
+// configuration from the JSON file given with --zod-config.
 // Configuration is copied so later caller mutations cannot affect generation.
 func WithZodValidation(config zodconfig.Config) Option {
 	config = config.Clone()
@@ -295,15 +294,15 @@ func WithZodValidation(config zodconfig.Config) Option {
 }
 
 // WithEnumsOutput writes runtime `as const` objects for named string enums in
-// dev mode. Requires WithTypeOutput and static analysis.
+// dev mode. Requires WithTypeOutput.
 func WithEnumsOutput(path string) Option {
 	return func(o *routerOptions) {
 		o.enumsOutput = path
 	}
 }
 
-// WithWatchPackages restricts dev watcher + static regeneration to the given
-// Go package patterns (go/packages syntax, e.g. "./cmd/api", "./internal/...").
+// WithWatchPackages restricts the dev watcher and its generated files to the
+// given Go package patterns (go/packages syntax, e.g. "./cmd/api", "./internal/...").
 //
 // When unset, the watcher auto-detects Go directories under the working
 // directory. This option is only used by the dev watcher path

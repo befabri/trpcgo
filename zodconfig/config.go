@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// Config is shared by reflection generation, source generation and the CLI.
+// Config is shared by the dev watcher and the CLI.
 // Applications register the corresponding Go validators themselves.
 type Config struct {
 	TagName     string                  `json:"tagName,omitempty"`

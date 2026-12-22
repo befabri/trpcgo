@@ -478,8 +478,7 @@ func joinBounds(a, b Type) Type {
 }
 
 // SpecializationName returns the schema name of id, an instantiation of the
-// generic type name. It depends on id alone, so the static and reflection
-// mappers agree on it in any traversal order.
+// generic type name. It depends on id alone, whatever the traversal order.
 func SpecializationName(name, id string) string {
 	return name + specializationSuffix(id)
 }

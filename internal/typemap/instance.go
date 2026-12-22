@@ -6,10 +6,11 @@ import (
 	"strings"
 )
 
-// InstanceID uses the spelling the Go compiler records in reflect.Type.Name.
-// It must distinguish Go arguments even when they generate the same TypeScript
-// type (int8 and int16), and ignore aliases even inside composite arguments.
-// Reflection exposes the instantiated name but no list of type arguments.
+// InstanceID identifies t and its type arguments. It must distinguish Go
+// arguments even when they generate the same TypeScript type (int8 and int16),
+// and ignore aliases even inside composite arguments. The spelling is the one
+// the Go compiler records in reflect.Type.Name, which the names of schemas are
+// made from and by which tests find a type of the running program.
 func InstanceID(t *types.Named) string {
 	id := TypeID(t.Obj())
 	if t.TypeArgs().Len() == 0 {

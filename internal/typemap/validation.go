@@ -287,9 +287,9 @@ func FieldValidationScope(f Field) (ValidationScope, error) {
 }
 
 // ApplyValidateRules attaches the ordered rule program and its diagnostics to
-// a field whose Go type metadata is already available. Both mappers use this
-// path, so rules on map keys and nested elements are checked against the same
-// Go kinds that the schema emitter will use.
+// a field whose Go type metadata is already available, so rules on map keys and
+// nested elements are checked against the Go kinds that the schema emitter
+// will use.
 func ApplyValidateRules(f *Field, tag string) {
 	rules := ParseValidateTag(tag)
 	applyValidateRules(f, rules)
@@ -411,10 +411,4 @@ func typesHasRules(t types.Type, p *ValidationProgram, known map[types.Type]bool
 		}
 		return []string{named.Obj().Name(), TypeID(named.Obj()), InstanceID(named)}
 	}, p, known)
-}
-
-// ReflectHasRules reports whether validator finds rules in the struct t. names
-// returns what a configured struct rule can call a type.
-func ReflectHasRules(t reflect.Type, a FieldAdapter[reflect.Type], names func(reflect.Type) []string, p *ValidationProgram, known map[reflect.Type]bool) bool {
-	return hasRules(t, a, names, p, known)
 }

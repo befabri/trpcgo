@@ -1,11 +1,8 @@
 package typemap
 
 import (
-	"encoding/json"
 	"go/types"
-	"reflect"
 	"slices"
-	"time"
 
 	"github.com/befabri/trpcgo/internal/gojson"
 )
@@ -97,7 +94,7 @@ func ValueForm(methods gojson.Methods, isString, addressable, byMethod bool) JSO
 }
 
 // wellKnownForm returns the form of a type of the standard library that is
-// written ts. Both generators know its schema, unless the decoder reads the
+// written ts. The generator knows its schema, unless the decoder reads the
 // value by its kind behind a defined pointer.
 func wellKnownForm(ts string, byMethod bool) JSONForm {
 	if byMethod {
@@ -143,7 +140,7 @@ func newForm(sent, read gojson.Form, isString bool) JSONForm {
 	return form
 }
 
-// typesMethods is [gojson.ReflectMethods] for go/types.
+// typesMethods returns the methods of t, which is no pointer.
 func typesMethods(t types.Type) gojson.Methods {
 	if _, ok := t.Underlying().(*types.Interface); ok {
 		return gojson.Methods{}
@@ -211,7 +208,7 @@ func takesJSONText(name string) func(*types.Signature) bool {
 	}
 }
 
-// typesIsBytes is [gojson.IsBytes] for go/types.
+// typesIsBytes reports whether encoding/json writes the slice type t as Base64.
 func typesIsBytes(t *types.Slice) bool {
 	basic, ok := t.Elem().Underlying().(*types.Basic)
 	return ok && basic.Kind() == types.Byte && !typesMethods(t.Elem()).Marshals()
@@ -422,47 +419,6 @@ func wellKnownKey(t types.Type) bool {
 	return ok && TypeID(named.Obj()) == "time.Time"
 }
 
-// ReflectForm is typesForm for reflection.
-func ReflectForm(t reflect.Type, addressable bool) JSONForm {
-	target, pointed, byMethod := t, false, false
-	for depth := 0; ; depth++ {
-		byMethod = byMethod || gojson.MethodsByType || gojson.DecodesByMethod(target, pointed)
-		if target.Kind() != reflect.Pointer {
-			break
-		}
-		if depth > 100 {
-			return JSONForm{} // a pointer to itself
-		}
-		target, pointed, addressable = target.Elem(), true, true
-	}
-	if ts := ReflectWellKnownTS(target); ts != "" {
-		return wellKnownForm(ts, byMethod || ts == "number")
-	}
-	return ValueForm(gojson.ReflectMethods(target), target.Kind() == reflect.String, addressable, byMethod)
-}
-
-// ReflectKeyForm is typesKeyForm for reflection.
-func ReflectKeyForm(t reflect.Type) JSONForm {
-	return KeyForm(gojson.ReflectMethods(t), t.Kind() == reflect.String)
-}
-
-// Well-known reflect types are compared by identity rather than by package
-// path and name: since Go 1.27 json.RawMessage is an alias of jsontext.Value,
-// so its reflect.Type reports the jsontext package. Identity comparison is
-// correct on every toolchain and also covers direct jsontext.Value usage.
-var reflectWellKnown = map[reflect.Type]struct{ ts, kind string }{
-	reflect.TypeFor[time.Time]():       {"string", "time.Time"},
-	reflect.TypeFor[json.RawMessage](): {"unknown", "json.RawMessage"},
-	reflect.TypeFor[json.Number]():     {"number", "json.Number"},
-}
-
-// ReflectWellKnownTS returns the TypeScript type of a type of the standard
-// library whose schema the generator knows, or "".
-func ReflectWellKnownTS(t reflect.Type) string { return reflectWellKnown[t].ts }
-
-// ReflectWellKnownKind returns the Go kind of such a type, or "".
-func ReflectWellKnownKind(t reflect.Type) string { return reflectWellKnown[t].kind }
-
 // unknownZero reports whether the Go zero of t holds a string that only the
 // methods of its type can write.
 func unknownZero[T comparable](t T, fields FieldAdapter[T], kind func(T) string, array func(T) (T, bool)) bool {
@@ -497,19 +453,6 @@ func typesUnknownZero(t types.Type) bool {
 	})
 }
 
-// ReflectUnknownZero is typesUnknownZero for reflection.
-func ReflectUnknownZero(t reflect.Type, fields FieldAdapter[reflect.Type]) bool {
-	return unknownZero(t, fields, func(t reflect.Type) string {
-		if t.Kind() == reflect.Pointer {
-			return ""
-		}
-		if form := ReflectForm(t, false); form.Kind != "" {
-			return form.Kind
-		}
-		return t.Kind().String()
-	}, func(t reflect.Type) (reflect.Type, bool) { return t.Elem(), t.Len() > 0 })
-}
-
 // typesHoldsPointer reports whether a value of t, whose values Go compares,
 // holds a pointer in place.
 func typesHoldsPointer(t types.Type) bool {
@@ -521,22 +464,6 @@ func typesHoldsPointer(t types.Type) bool {
 	case *types.Struct:
 		for field := range u.Fields() {
 			if typesHoldsPointer(field.Type()) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func reflectHoldsPointer(t reflect.Type) bool {
-	switch t.Kind() {
-	case reflect.Pointer, reflect.Chan, reflect.Interface, reflect.UnsafePointer:
-		return true
-	case reflect.Array:
-		return reflectHoldsPointer(t.Elem())
-	case reflect.Struct:
-		for i := range t.NumField() {
-			if reflectHoldsPointer(t.Field(i).Type) {
 				return true
 			}
 		}

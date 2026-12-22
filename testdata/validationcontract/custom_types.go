@@ -50,8 +50,8 @@ type CustomSafeInput struct {
 	Value string `json:"value" check:"safe"`
 }
 
-// CustomRows is an alias so that the static mapper keeps it as a reference
-// whose schema expands to the slice.
+// CustomRows is an alias, which stays a reference whose schema expands to the
+// slice.
 type CustomRows = []struct {
 	Value string `json:"value" check:"safe"`
 }
