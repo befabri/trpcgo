@@ -390,9 +390,7 @@ func zodRootCollection(def typemap.TypeDef, defs map[string]typemap.TypeDef) boo
 				return false
 			}
 			visiting[ts] = true
-			if field = declaredField(def); field.Go().Inline != nil {
-				return true
-			}
+			return reachesStruct(declaredField(def), visiting)
 		}
 		return field.Go().Element != nil && reachesStruct(typemap.Field{Tree: field.Go().Element}, visiting)
 	}

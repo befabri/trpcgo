@@ -43,6 +43,8 @@ func init() {
 		judge.Of[ShadowedRuleInput](`{"f":"","g":"abc"}`),
 		judge.OneWay[DefinedPointerInput](`{"raw":"AQI="}`, `{"raw":{"a":1}}`, `{"raw":[1,2]}`),
 		judge.Of[AliasListInput](`[{"id":0}]`, `[{"id":1}]`), judge.Of[AliasMapInput](`{"a":{"id":0}}`),
+		judge.Of[AliasGridInput](`[[{"id":0}]]`), judge.Of[AliasPointersInput](`[{"id":0}]`, `[null]`), judge.Of[AliasPairInput](`[{"id":1},{"id":0}]`, `[{"id":1},{"id":1}]`),
+		judge.Of[AliasChainInput](`[{"id":0}]`), judge.Of[AliasMapsInput](`[{"a":{"id":0}}]`),
 		judge.Of[ComparedZeroInput](`{}`, `{"i":2}`, `{"i":1,"f":1.5}`, `{"e":0}`),
 	)
 }
@@ -339,6 +341,22 @@ type DefinedPointerInput struct {
 
 type AliasOfBase = Base
 
+type AliasOfAlias = AliasOfBase
+
+type MapOfAlias = map[string]AliasOfBase
+
+// AliasListInput and the inputs below are collections whose elements Go
+// validates, as it does without the alias.
 type AliasListInput []AliasOfBase
 
 type AliasMapInput map[string]AliasOfBase
+
+type AliasGridInput [][]AliasOfBase
+
+type AliasPointersInput []*AliasOfBase
+
+type AliasPairInput [2]AliasOfBase
+
+type AliasChainInput []AliasOfAlias
+
+type AliasMapsInput []MapOfAlias

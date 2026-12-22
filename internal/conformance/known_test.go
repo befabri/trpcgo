@@ -18,7 +18,6 @@ var known = map[string]int{
 	"SharedAliasInput":    35,
 	"PointerBaseInput":    37,
 	"ShadowedRuleInput":   38,
-	"AliasListInput":      42, "AliasMapInput": 42,
 }
 
 func init() {

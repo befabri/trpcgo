@@ -146,7 +146,7 @@ func (g *generator) named(depth int) Expr {
 		return Name{Decl: d, Args: args}
 	}
 	g.params = nil
-	if g.chance(15) && len(g.open) > 0 && !open(judge.AliasElements) {
+	if g.chance(15) && len(g.open) > 0 {
 		// An alias cannot refer to itself.
 		d.Alias = true
 		d.Body = g.expr(depth-1, false)

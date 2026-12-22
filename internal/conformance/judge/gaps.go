@@ -8,12 +8,11 @@ type Gap string
 const (
 	ShadowedRules Gap = "rules on a field that another one hides"
 	PointerBases  Gap = "a base reached through an embedded pointer"
-	AliasElements Gap = "a list of an alias of a struct"
 )
 
 // Open are the gaps that are not fixed yet, with their numbers in the list of
 // known issues.
 var Open = map[Gap]int{
 	PointerBases:  37,
-	ShadowedRules: 38, AliasElements: 42,
+	ShadowedRules: 38,
 }
