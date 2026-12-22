@@ -10,6 +10,9 @@ type GoInfo struct {
 	ArrayLen      *int64
 	Equality      *GoEqualityType
 	EnumValues    []string
+	// HasRules reports that validator finds rules in a struct, on a field of
+	// its own or of a struct it holds.
+	HasRules bool
 	// UnknownZero reports that the elements of a fixed array have a Go zero
 	// that holds a string only the methods of its type can write.
 	UnknownZero bool

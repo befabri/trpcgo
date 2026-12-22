@@ -134,6 +134,9 @@ func ZodMissingValuePredicate(f Field) string {
 	case info.GoKind == "time.Time":
 		zero = `"0001-01-01T00:00:00Z"`
 	}
+	if !info.IsPointer && acceptsAnyJSON(info.GoKind) && !ownKind(info.GoKind) {
+		zero = "undefined"
+	}
 	if zero == "" {
 		return "true"
 	}
@@ -151,7 +154,7 @@ func ZodMissingValuePredicate(f Field) string {
 			break
 		}
 		if rule.Tag == "omitnil" {
-			if info.IsPointer || info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte" {
+			if info.IsPointer || info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte" || zero == "undefined" {
 				break
 			}
 			// A missing scalar decodes to zero, which is not nil. Its following
@@ -168,7 +171,7 @@ func ZodMissingValuePredicate(f Field) string {
 			clauses = append(clauses, "false")
 			break
 		}
-		if rule.Tag == "required" && (info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte") {
+		if rule.Tag == "required" && (zero == "undefined" || info.GoKind == "map" || info.GoKind == "slice" || info.GoKind == "[]byte") {
 			clauses = append(clauses, "false")
 			break
 		}

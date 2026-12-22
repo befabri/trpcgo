@@ -435,9 +435,9 @@ func zodUnvalidatedTypes(defs map[string]typemap.TypeDef, reachable, collections
 	}
 	visitField = func(field typemap.Field, scope typemap.ValidationScope, skip bool) {
 		field.Validate = scope.Rules
-		if !skip && scope.Element != nil && zodArrayOmission(field) != "" {
+		if omitted := zodZeroOmission(field); !skip && omitted != "" && (scope.Element != nil || field.Go().ArrayLen == nil) {
 			// The branch that no rule applies to.
-			visitField(field, typemap.ValidationScope{}, false)
+			visitField(field, typemap.ValidationScope{}, field.Go().ArrayLen == nil)
 		}
 		skip = skip || zodStructOnlyScope(scope.Rules)
 		if field.Go().Inline != nil {

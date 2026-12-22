@@ -131,7 +131,7 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, declarations []typemap.Type
 	arrayContexts, passthrough := zodArrayTypes(declarations, defsByName, reachable)
 	collections := zodRootCollections(defsByName, reachable)
 	unvalidated := zodUnvalidatedTypes(defsByName, reachable, collections)
-	emitter := zodSchemaEmitter{arrayContexts: arrayContexts, unvalidatedTypes: unvalidated, rootCollections: collections, passthroughTypes: passthrough, style: style, allowUnknownFields: opts.AllowUnknownFields, structRules: structRules, checks: newZodSchemaChecks()}
+	emitter := zodSchemaEmitter{arrayContexts: arrayContexts, unvalidatedTypes: unvalidated, rootCollections: collections, passthroughTypes: passthrough, style: style, allowUnknownFields: opts.AllowUnknownFields, structRules: structRules, checks: newZodSchemaChecks(), zeros: &zodZeroChecks{defs: defsByName}}
 	// Every helper is declared here and written only if the module uses it:
 	// integer maps and fixed arrays decode values as Go does before their
 	// schemas validate them.
@@ -167,6 +167,8 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, declarations []typemap.Type
 			schema(plain, def)
 		}
 	}
+
+	emitter.zeros.write(&body, emitter)
 
 	// The schemas have now registered every check they call, and the checks
 	// are declared before them.
@@ -336,6 +338,7 @@ type zodSchemaEmitter struct {
 	allowUnknownFields bool
 	structRules        map[string][]zodconfig.StructRule
 	checks             *zodSchemaChecks // Shared by every copy of the emitter.
+	zeros              *zodZeroChecks   // Shared as well.
 }
 
 func (e zodSchemaEmitter) writeSchema(ew *errWriter, def typemap.TypeDef, cycles map[string]map[string]bool) {
@@ -436,7 +439,7 @@ func (e zodSchemaEmitter) writeObjectExpression(ew *errWriter, def typemap.TypeD
 	if !e.skipValidation {
 		writeZodEmbeddedPresence(ew, def.Fields, style)
 		writeZodMissingCustomChecks(ew, def.Fields)
-		e.writeMissingArrayChecks(ew, def.Fields)
+		e.writeMissingValueChecks(ew, def.Fields)
 	}
 
 	// zod/mini has no .refine method; it takes z.refine through .check().
@@ -653,9 +656,14 @@ func (e zodSchemaEmitter) fieldToZod(f typemap.Field) string {
 func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.ValidationScope) string {
 	nullable := e.arrayContextNullable
 	if e.element && !e.arrayContext {
-		nullable = elementNullable
+		// The rules of the field decide in every variant of the schema, as
+		// they do for the client's type.
+		if zodElementNil(typemap.Field{Tree: f.Tree, Validate: scope.Rules}) {
+			nullable = func(schema string, _ typemap.Field) string { return "z.nullable(" + schema + ")" }
+		}
 	}
 	e.element = false
+	elements := scope.Element
 	if e.declares {
 		nullable = func(schema string, _ typemap.Field) string { return schema }
 		e.declares = false
@@ -716,8 +724,8 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		case typemap.Array:
 			child := typemap.Field{Tree: n.Elem}
 			childScope := typemap.ValidationScope{}
-			if scope.Element != nil {
-				childScope = *scope.Element
+			if elements != nil {
+				childScope = *elements
 			}
 			// Element rules run only after dive; without it validator never
 			// enters element structs either.
@@ -743,8 +751,8 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 			keyZod := e.scopedFieldToZod(keyField, keyScope)
 			child := typemap.Field{Tree: n.Value}
 			childScope := typemap.ValidationScope{}
-			if scope.Element != nil {
-				childScope = *scope.Element
+			if elements != nil {
+				childScope = *elements
 			}
 			childEmitter := e
 			childEmitter.element = true
@@ -790,9 +798,10 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		}
 	}
 	zeroSchema := ""
-	if !e.skipValidation && zodArrayOmission(f) != "" {
+	if !e.skipValidation && zodZeroOmission(f) != "" {
 		wireEmitter := e
 		wireEmitter.skipValidation = true
+		wireEmitter.unvalidated = e.unvalidated || info.ArrayLen == nil
 		wireField := f
 		wireField.Optional, wireField.ValidateOmitempty = false, false
 		wireField.WhenAnyPresent = nil

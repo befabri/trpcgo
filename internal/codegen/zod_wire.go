@@ -17,6 +17,7 @@ const (
 	zodMergePrefix       = "$goMerge$"
 	zodZeroPrefix        = "$goZero$"
 	zodIsZeroPrefix      = "$goIsZero$"
+	zodZeroValidPrefix   = "$goZeroValid$"
 	zodArrayPrefix       = "$goArray$"
 	zodArrayWirePrefix   = "$goArrayWire$"
 	zodUnvalidatedPrefix = "$goUnvalidated$"

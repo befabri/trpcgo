@@ -152,11 +152,12 @@ func (r *Router) convertProcedures(validation *typemap.ValidationProgram) ([]cod
 type reflectDefs struct {
 	byKey      map[string]*typemap.TypeDef
 	describing map[reflect.Type]bool
+	withRules  map[reflect.Type]bool      // which structs hold validate rules
 	validation *typemap.ValidationProgram // compiled Zod configuration, or nil
 }
 
 func newReflectDefs(validation *typemap.ValidationProgram) *reflectDefs {
-	return &reflectDefs{byKey: make(map[string]*typemap.TypeDef), describing: make(map[reflect.Type]bool), validation: validation}
+	return &reflectDefs{byKey: make(map[string]*typemap.TypeDef), describing: make(map[reflect.Type]bool), withRules: make(map[reflect.Type]bool), validation: validation}
 }
 
 // definitionScope gives a definition's fields a fresh record of the types in
@@ -607,6 +608,9 @@ func (d *reflectDefs) goInfo(t reflect.Type, tree typemap.Type) typemap.GoInfo {
 	info.GoType = t.String()
 	if info.GoKind == typemap.KindText || info.GoKind == typemap.KindJSON {
 		return info // Nothing outside its methods knows what it holds.
+	}
+	if info.GoKind == "struct" {
+		info.HasRules = typemap.ReflectHasRules(t, reflectFieldAdapter(nil), d.validation, d.withRules)
 	}
 	if t.Kind() == reflect.Array {
 		n := int64(t.Len())

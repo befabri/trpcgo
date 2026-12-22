@@ -162,6 +162,9 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 		info.ArrayLen = &length
 		info.UnknownZero = typesUnknownZero(a.Elem())
 	}
+	if info.GoKind == "struct" {
+		info.HasRules = hasRules(t, structFields(), m.validation, m.withRules)
+	}
 	if n, ok := t.(*types.Named); ok {
 		id := TypeID(n.Obj())
 		info.EnumValues = slices.Clone(m.metas[id].ConstValues)

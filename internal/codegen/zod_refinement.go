@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -457,28 +458,17 @@ func writeZodEmbeddedPresence(ew *errWriter, fields []typemap.Field, style typem
 	}
 }
 
-// writeMissingArrayChecks validates each absent optional fixed array as its Go
-// zero array, since Zod never runs an absent property's schema.
-func (e zodSchemaEmitter) writeMissingArrayChecks(ew *errWriter, fields []typemap.Field) {
+// writeMissingValueChecks validates each absent optional fixed array or struct
+// as its Go zero, since Zod never runs an absent property's schema.
+func (e zodSchemaEmitter) writeMissingValueChecks(ew *errWriter, fields []typemap.Field) {
 	for _, field := range fields {
-		if field.ZodOmit || field.Go().IsPointer || field.Go().ArrayLen == nil || field.Go().UnknownZero || !typemap.ZodFieldOptional(field) {
+		info := field.Go()
+		if field.ZodOmit || info.IsPointer || info.ArrayLen == nil && info.GoKind != "struct" || !typemap.ZodFieldOptional(field) {
 			continue
 		}
-		scope, err := typemap.FieldValidationScope(field)
-		if err != nil || len(scope.Rules) == 0 && scope.Element == nil {
+		valid := e.zeroValid(field)
+		if valid == "true" {
 			continue
-		}
-		plain := field
-		plain.Optional, plain.ValidateOmitempty = false, false
-		plain.WhenAnyPresent = nil
-		var schema string
-		if scope.Element == nil {
-			// Go visits array elements only after dive, so the outer rules must not
-			// validate the element structs.
-			plain.Validate, plain.ElementValidate = scope.Rules, nil
-			schema = applyZodArrayRules("z.array(z.unknown())", plain, e.style, e.checks, "")
-		} else {
-			schema = e.scopedFieldToZod(plain, scope)
 		}
 		predicate := zodDataAccess(field.Name) + " !== undefined"
 		if len(field.WhenAnyPresent) > 0 {
@@ -488,8 +478,120 @@ func (e zodSchemaEmitter) writeMissingArrayChecks(ew *errWriter, fields []typema
 			}
 			predicate += " || (" + strings.Join(absent, " && ") + ")"
 		}
-		predicate += " || " + e.checks.call(schema, zodZeroValue(field))
+		predicate += " || " + valid
 		ew.printf(".check(z.refine(%s => %s, { message: %s, path: [%s] }))", typemap.ZodParameters([]string{"data"}, predicate), predicate, typemap.ZodStringLiteral(field.Name+" must satisfy validation when absent"), typemap.ZodStringLiteral(field.Name))
+	}
+}
+
+// zeroValid returns a JavaScript expression that tells whether the Go zero of
+// field satisfies the field's rules, "true" when it always does. A struct is
+// zero where JSON leaves it out, and validator enters it all the same.
+func (e zodSchemaEmitter) zeroValid(field typemap.Field) string {
+	info := field.Go()
+	field.Optional, field.Required, field.ValidateOmitempty = false, false, false
+	field.WhenAnyPresent = nil
+	scope, err := typemap.FieldValidationScope(field)
+	switch {
+	case err != nil || field.ZodOmit:
+		return "true"
+	case !info.IsPointer && info.ArrayLen != nil:
+		if info.UnknownZero || len(scope.Rules) == 0 && scope.Element == nil {
+			return "true"
+		}
+		if scope.Element != nil {
+			return e.checks.call(e.scopedFieldToZod(field, scope), zodZeroValue(field))
+		}
+		// Go visits array elements only after dive, so the outer rules must not
+		// validate the element structs.
+		field.Validate, field.ElementValidate = scope.Rules, nil
+		return e.checks.call(applyZodArrayRules("z.array(z.unknown())", field, e.style, e.checks, ""), zodZeroValue(field))
+	case !info.IsPointer && info.GoKind == "struct":
+		if !info.HasRules || slices.ContainsFunc(scope.Rules, func(rule typemap.ValidateRule) bool {
+			return typemap.StructOnlyZodTag(rule.Tag) || rule.Tag == "omitempty" || rule.Tag == "omitzero"
+		}) {
+			return "true" // Go never enters the zero struct.
+		}
+		if zodRequiresStruct(field) {
+			return "false"
+		}
+		if info.Inline != nil {
+			return e.zeroStructValid(*info.Inline)
+		}
+		name := schemaName(field.Tree)
+		if _, known := e.zeros.defs[name]; !known {
+			return "true"
+		}
+		return e.zeros.use(name)
+	}
+	return typemap.ZodMissingValuePredicate(field)
+}
+
+func (e zodSchemaEmitter) zeroStructValid(def typemap.TypeDef) string {
+	var clauses []string
+	omitted := make(map[string]bool)
+	fields := make(map[string]typemap.Field, len(def.Fields))
+	for _, field := range def.Fields {
+		fields[field.Name], omitted[field.Name] = field, field.ZodOmit
+		if len(field.WhenAnyPresent) > 0 {
+			continue // The embedded pointer is nil.
+		}
+		switch valid := e.zeroValid(field); valid {
+		case "true":
+		case "false":
+			return "false"
+		default:
+			clauses = append(clauses, "("+valid+")")
+		}
+	}
+	for _, ref := range def.Refinements {
+		if !zodRefinementOmitted(ref, omitted) && len(ref.WhenAnyPresent) == 0 {
+			clauses = append(clauses, "((data: any) => "+zodRefinementPredicate(ref, fields, e.checks)+")("+zodZeroObject(def)+")")
+		}
+	}
+	if len(clauses) == 0 {
+		return "true"
+	}
+	return strings.Join(clauses, " && ")
+}
+
+// zodRequiresStruct reports whether required rejects a zero struct. validator
+// ignores it where it is the first rule, and omitempty and omitzero skip it.
+func zodRequiresStruct(field typemap.Field) bool {
+	info := field.Go()
+	if info.GoKind != "struct" || info.IsPointer {
+		return false
+	}
+	for i, rule := range field.Validate {
+		switch rule.Tag {
+		case "omitempty", "omitzero":
+			return false
+		case "required":
+			if i > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// zodZeroChecks collects the structs whose zero value a schema has to
+// validate, and declares a function for each.
+type zodZeroChecks struct {
+	defs  map[string]typemap.TypeDef
+	names []string
+}
+
+func (z *zodZeroChecks) use(name string) string {
+	if !slices.Contains(z.names, name) {
+		z.names = append(z.names, name)
+	}
+	return zodZeroValidPrefix + name + "()"
+}
+
+func (z *zodZeroChecks) write(m *zodModule, e zodSchemaEmitter) {
+	// A struct can hold others.
+	for i := 0; i < len(z.names); i++ {
+		m.add(fmt.Sprintf("function %s%s(): boolean { return %s; }", zodZeroValidPrefix, z.names[i], e.zeroStructValid(z.defs[z.names[i]])))
 	}
 }
 

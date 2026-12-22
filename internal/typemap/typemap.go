@@ -127,6 +127,9 @@ type Mapper struct {
 	// is not described again; see definitionScope.
 	describing *typeutil.Map
 
+	// withRules holds the answers of hasRules.
+	withRules map[types.Type]bool
+
 	// recursive holds the answers of recursivePointer.
 	recursive map[*types.Named]bool
 
@@ -255,6 +258,7 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 		tagParams:       make(map[string]map[string]Type),
 		open:            make(map[*types.TypeParam]Type),
 		describing:      new(typeutil.Map),
+		withRules:       make(map[types.Type]bool),
 		recursive:       make(map[*types.Named]bool),
 		trees:           make(map[types.Type][]mapped),
 		arguments:       make(map[types.Type][]mapped),

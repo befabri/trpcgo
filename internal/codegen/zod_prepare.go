@@ -149,7 +149,7 @@ const zodElementPrefix = "$goElement$"
 // resolveZodDives returns the reachable definitions with the children their
 // dive rules reach, and the element schemas those rules name.
 func resolveZodDives(defs map[string]typemap.TypeDef, reachable map[string]bool, style typemap.ZodStyle, allowUnknownFields bool) map[string]typemap.TypeDef {
-	d := zodDives{defs: maps.Clone(defs), probe: zodSchemaEmitter{style: style, allowUnknownFields: allowUnknownFields, checks: newZodSchemaChecks()}}
+	d := zodDives{defs: maps.Clone(defs), probe: zodSchemaEmitter{style: style, allowUnknownFields: allowUnknownFields, checks: newZodSchemaChecks(), zeros: new(zodZeroChecks)}}
 	resolved := maps.Clone(defs)
 	names := slices.Sorted(maps.Keys(reachable))
 	for len(names) > 0 {

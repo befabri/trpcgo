@@ -196,7 +196,7 @@ func (g *generator) structure(depth int) Struct {
 		f.Type = g.expr(depth, false)
 		k := kindOf(f.Type)
 		switch {
-		case k == pointer && g.chance(60), g.chance(12) && (k != structure && k != param || !open(judge.OmittedStructs)):
+		case k == pointer && g.chance(60), g.chance(12):
 			f.Options = append(f.Options, pick(g, "omitempty", "omitempty", "omitzero"))
 		case g.chance(6) && slices.Contains([]kind{str, integer, float, boolean}, kindOf(f.Type)):
 			f.Options = append(f.Options, "string")
@@ -206,6 +206,10 @@ func (g *generator) structure(depth int) Struct {
 		}
 		if g.chance(45) {
 			f.Rules = g.rules(f.Type, s.Fields)
+			if reaches(f.Type, g.open, nil) {
+				// No value ends that has to hold another one of its type.
+				f.Rules = slices.DeleteFunc(f.Rules, func(rule string) bool { return rule == "required" })
+			}
 			if slices.Contains(f.Rules, "required") && k != pointer {
 				// Go leaves out a zero that breaks the rule all the same.
 				f.Options = slices.DeleteFunc(f.Options, func(option string) bool { return option != "string" })
@@ -234,6 +238,9 @@ func reaches(e Expr, open, seen []*Decl) bool {
 func (g *generator) embedded(depth int, s Struct) (Field, bool) {
 	var d *Decl
 	for _, known := range g.done {
+		if open(judge.ShadowedRules) {
+			break // A type embedded twice hides its own fields.
+		}
 		if _, ok := known.Body.(Struct); ok && len(known.Params) == 0 && !known.Alias && g.chance(50) {
 			d = known
 		}
@@ -251,12 +258,12 @@ func (g *generator) embedded(depth int, s Struct) (Field, bool) {
 		}
 	}
 	f := Field{Embedded: true, Type: Name{Decl: d}}
-	if g.chance(35) && !open(judge.PointerBases) && !open(judge.OmittedStructs) {
+	if g.chance(35) && !open(judge.PointerBases) {
 		f.Type = Pointer{f.Type}
 	}
 	if g.chance(20) {
 		f.JSON = "nested" + fmt.Sprint(len(s.Fields))
-		if g.chance(50) && !open(judge.OmittedStructs) {
+		if g.chance(50) {
 			f.Options = []string{"omitempty"}
 		}
 	} else if g.chance(30) {
@@ -402,7 +409,7 @@ func (g *generator) rules(e Expr, before []Field) []string {
 			return rules
 		}
 		k = kindOf(e)
-	} else if g.chance(30) && (k != structure || !open(judge.OmittedStructs)) {
+	} else if g.chance(30) {
 		rules = append(rules, pick(g, "omitempty", "omitempty", "omitzero", "omitnil"))
 	}
 	if g.chance(35) && !slices.Contains(rules, "required") {
@@ -449,6 +456,8 @@ func (g *generator) rules(e Expr, before []Field) []string {
 // tell from a zero value: a json.RawMessage or a type that writes itself.
 func holdsRaw(e Expr, seen []*Decl) bool {
 	switch n := e.(type) {
+	case Param:
+		return true // whatever takes its place
 	case Name:
 		if n.Decl == nil {
 			return kindOf(n) == selfish && n.Text != "time.Time"

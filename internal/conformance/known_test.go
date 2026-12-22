@@ -12,14 +12,12 @@ var known = map[string]int{
 	"RecordParameterInput": 11, "ShadowingParameterInput": 11, "PromotedParameterInput": 11,
 	"UintptrKeysInput":   12,
 	"NamedInstanceInput": 15,
-	"OmittedStructInput": 31,
 	"PairOfRulesInput":   32, "PairsInput": 32,
 	"StructOnlyRingInput": 33,
 	"BytesBehindTagInput": 34,
 	"SharedAliasInput":    35,
 	"PointerBaseInput":    37,
 	"ShadowedRuleInput":   38,
-	"MissingStructInput":  40,
 	"AliasListInput":      42, "AliasMapInput": 42,
 }
 

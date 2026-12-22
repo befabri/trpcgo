@@ -1,6 +1,7 @@
 package typemap
 
 import (
+	"cmp"
 	"fmt"
 	"reflect"
 	"slices"
@@ -348,4 +349,41 @@ func TruncateAtStructOnly(rules []ValidateRule) []ValidateRule {
 // StructOnlyZodTag reports whether tag ends field validation in validator.
 func StructOnlyZodTag(tag string) bool {
 	return tag == "structonly" || tag == "nostructlevel"
+}
+
+// tagName returns the struct tag that holds the rules.
+func (p *ValidationProgram) tagName() string {
+	if p == nil {
+		return "validate"
+	}
+	return cmp.Or(p.Config.TagName, "validate")
+}
+
+// hasRules reports whether validator finds rules in the struct t, on a field
+// of its own or of a struct it holds. known holds earlier answers.
+func hasRules[T comparable](t T, a FieldAdapter[T], p *ValidationProgram, known map[T]bool) bool {
+	if has, ok := known[t]; ok {
+		return has
+	}
+	has := slices.ContainsFunc(a.Fields(t), func(f EmbeddedField[T]) bool {
+		if !f.Exported && !f.Embedded {
+			return false
+		}
+		switch reflect.StructTag(f.Tag).Get(p.tagName()) {
+		case "-":
+			return false
+		case "":
+		default:
+			return true
+		}
+		held, isStruct, pointer := a.Struct(f.Type)
+		return isStruct && !pointer && hasRules(held, a, p, known)
+	})
+	known[t] = has
+	return has
+}
+
+// ReflectHasRules is hasRules for reflection.
+func ReflectHasRules(t reflect.Type, a FieldAdapter[reflect.Type], p *ValidationProgram, known map[reflect.Type]bool) bool {
+	return hasRules(t, a, p, known)
 }
