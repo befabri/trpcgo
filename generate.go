@@ -440,7 +440,7 @@ func resolveAliasDefTS(t reflect.Type, key string, defs *reflectDefs) {
 }
 
 func reflectFieldAdapter(defs *reflectDefs) typemap.FieldAdapter[reflect.Type] {
-	return typemap.FieldAdapter[reflect.Type]{
+	adapter := typemap.FieldAdapter[reflect.Type]{
 		Fields: func(t reflect.Type) []typemap.EmbeddedField[reflect.Type] {
 			fields := make([]typemap.EmbeddedField[reflect.Type], t.NumField())
 			for i := range fields {
@@ -474,6 +474,10 @@ func reflectFieldAdapter(defs *reflectDefs) typemap.FieldAdapter[reflect.Type] {
 			return reflectMappedField(t.Field(index), defs, name, omitted, tag, hasTag)
 		},
 	}
+	if defs != nil {
+		adapter.Rules = defs.validation.TagRules
+	}
+	return adapter
 }
 
 func reflectMappedField(f reflect.StructField, defs *reflectDefs, jsonName string, omitempty bool, tstag typemap.TSTypeTag, hasTSTag bool) typemap.Field {

@@ -178,9 +178,9 @@ func TestParseValidateTag(t *testing.T) {
 			wantNil: true,
 		},
 		{
-			name:      "skip tag returns empty",
+			name:      "skip tag accepts nil and skips the rules of a struct",
 			tag:       `validate:"-"`,
-			wantCount: 0,
+			wantCount: 2,
 		},
 	}
 

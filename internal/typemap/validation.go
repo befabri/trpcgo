@@ -111,8 +111,11 @@ func (p *ValidationProgram) rules(tag string) ([]ValidateRule, error) {
 		name = "validate"
 	}
 	body := reflect.StructTag(tag).Get(name)
-	if body == "" || body == "-" {
+	switch body {
+	case "":
 		return nil, nil
+	case "-":
+		return skippedRules(), nil
 	}
 	var rules []ValidateRule
 	for _, token := range strings.Split(body, ",") {
@@ -126,6 +129,15 @@ func (p *ValidationProgram) rules(tag string) ([]ValidateRule, error) {
 		return nil, err
 	}
 	return rules, nil
+}
+
+// TagRules returns the rules of a struct tag, or nil when it is malformed.
+func (p *ValidationProgram) TagRules(tag string) []ValidateRule {
+	rules, err := p.rules(tag)
+	if err != nil {
+		return nil
+	}
+	return rules
 }
 
 // ApplyValidation binds configured rules while original Go field lookup is

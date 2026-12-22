@@ -40,8 +40,11 @@ type ValidateRule struct {
 func ParseValidateTag(rawTag string) []ValidateRule {
 	tag := reflect.StructTag(rawTag)
 	v, ok := tag.Lookup("validate")
-	if !ok || v == "" || v == "-" {
+	if !ok || v == "" {
 		return nil
+	}
+	if v == "-" {
+		return skippedRules()
 	}
 	var rules []ValidateRule
 	for p := range strings.SplitSeq(v, ",") {
@@ -59,6 +62,10 @@ func ParseValidateTag(rawTag string) []ValidateRule {
 	}
 	return rules
 }
+
+// skippedRules are the rules of a field validator does not look at, whose tag
+// is "-": nil is no error, and the rules of a struct it holds do not run.
+func skippedRules() []ValidateRule { return []ValidateRule{{Tag: "omitnil"}, {Tag: "nostructlevel"}} }
 
 // ValidateRuleText writes rule back in validate tag syntax, such as "min=3" or
 // "email|url", escaping commas and pipes in parameters as validator does.
