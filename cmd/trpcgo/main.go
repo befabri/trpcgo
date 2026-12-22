@@ -298,8 +298,7 @@ func generate(opts generateOptions) error {
 		if artifact.path == "" {
 			continue
 		}
-		// An empty render removes the stale file, as the router and the
-		// watcher do.
+		// An empty render removes the stale file, as the watcher does.
 		if len(artifact.data) == 0 {
 			if removed, err := fsutil.RemoveIfExists(artifact.path); err != nil {
 				return fmt.Errorf("removing stale %s: %w", artifact.label, err)

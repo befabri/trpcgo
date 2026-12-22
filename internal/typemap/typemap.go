@@ -475,8 +475,8 @@ func (m *Mapper) passTag(shared, name string, bound Type) {
 }
 
 // definition binds the tags of d, a concrete instance of origin that declares
-// no type parameters. It has to run before either generator copies a field
-// into another declaration, where a name can mean something else.
+// no type parameters. It has to run before a field is copied into another
+// declaration, where a name can mean something else.
 func (b *tagBinder) definition(d *TypeDef, origin TypeDef) {
 	if d.Alias != nil {
 		d.Alias = b.bind(d.Alias, origin.Alias)
