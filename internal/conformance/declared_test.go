@@ -17,7 +17,7 @@ func TestDeclaredTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	failures := make(map[string][]failure)
-	for _, f := range check(t, dir, "inputs", reports) {
+	for _, f := range check(t, dir, "inputs", reports, func(q []judge.Question) []judge.Case { return judge.Answer(inputs.Types(), q) }) {
 		failures[f.typ] = append(failures[f.typ], f)
 	}
 	for _, report := range reports {

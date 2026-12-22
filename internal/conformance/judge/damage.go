@@ -3,6 +3,8 @@ package judge
 import (
 	"bytes"
 	"encoding/json"
+	"math"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,6 +50,37 @@ func read(dec *json.Decoder) *node {
 		return &node{text: strconv.FormatBool(tok)}
 	}
 	return &node{text: "null"}
+}
+
+// fromJavaScript returns text as JavaScript writes it back: an integer beyond
+// what a number holds exactly is rounded.
+func fromJavaScript(text string) string {
+	root, changed := parse(text), false
+	var visit func(*node)
+	visit = func(n *node) {
+		for _, child := range n.list {
+			visit(child)
+		}
+		if n.open != 0 || n.text[0] != '-' && (n.text[0] < '0' || n.text[0] > '9') {
+			return
+		}
+		number, err := strconv.ParseFloat(n.text, 64)
+		if err != nil || number != math.Trunc(number) {
+			return
+		}
+		written := strconv.FormatFloat(number, 'f', -1, 64)
+		exact, _ := new(big.Rat).SetString(n.text)
+		if rounded, _ := new(big.Rat).SetString(written); exact.Cmp(rounded) != 0 {
+			n.text, changed = written, true
+		}
+	}
+	visit(root)
+	if !changed {
+		return text
+	}
+	var b strings.Builder
+	root.write(&b)
+	return b.String()
 }
 
 func quote(s string) string {
@@ -121,7 +154,7 @@ func damage(text string) []string {
 				extra = n.list[0]
 			}
 			for _, key := range []string{"extra", "7", "__proto__"} {
-				if key == "__proto__" && leftOut(ProtoKeys) {
+				if _, open := Open[ProtoKeys]; open && key == "__proto__" {
 					continue
 				}
 				if !slices.Contains(n.keys, key) {

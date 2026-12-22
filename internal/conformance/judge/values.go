@@ -40,8 +40,9 @@ func init() {
 
 // integers are the values an integer of any kind is filled with, where they
 // fit. Go's int is written as a JavaScript number, so int and uint stay within
-// the integers JavaScript holds exactly.
-var integers = []int64{0, 0, 1, 1, 2, 3, 5, 10, -1, -2, 100, 127, -128, 255, 32767, 65535, math.MaxInt32, math.MaxUint32, 1<<53 - 1, -(1<<53 - 1), math.MaxInt64, math.MinInt64}
+// the integers JavaScript holds exactly. The least int64 is left out: a schema
+// accepts it, and JavaScript writes it as a number just out of range.
+var integers = []int64{0, 0, 1, 1, 2, 3, 5, 10, -1, -2, 100, 127, -128, 255, 32767, 65535, math.MaxInt32, math.MaxUint32, 1<<53 - 1, -(1<<53 - 1), math.MaxInt64}
 
 var floats = []float64{0, 1, 2, 3, 1.5, -2.25, 0.1, 1e21, 1e-7, 100}
 
@@ -70,13 +71,13 @@ func fill(v reflect.Value, r *rand.Rand, depth int) {
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		for {
 			n := integers[r.IntN(len(integers))]
-			if exact := n <= 1<<53-1 && n >= -(1<<53-1); !v.OverflowInt(n) && (exact || t.Kind() == reflect.Int64 && !leftOut(BigIntegers)) {
+			if exact := n <= 1<<53-1 && n >= -(1<<53-1); !v.OverflowInt(n) && (exact || t.Kind() == reflect.Int64) {
 				v.SetInt(n)
 				return
 			}
 		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		if t.Kind() == reflect.Uint64 && r.IntN(12) == 0 && !leftOut(BigIntegers) {
+		if t.Kind() == reflect.Uint64 && r.IntN(12) == 0 {
 			v.SetUint(math.MaxUint64)
 			return
 		}

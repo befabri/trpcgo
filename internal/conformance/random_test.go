@@ -104,26 +104,50 @@ func runPrograms(t *testing.T, programs []*random.Program) [][]failure {
 	fmt.Fprintf(&file, ")\n\nfunc main() {\n\tjudge.Main(\n%s\t)\n}\n\n%s", types.String(), source.String())
 	writeModule(t, pkg, file.String())
 
-	run := exec.CommandContext(t.Context(), "go", "run", ".", out)
-	run.Dir = pkg
-	run.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOWORK=off")
-	if output, err := run.CombinedOutput(); err != nil {
-		t.Fatalf("running the random types: %v\n%s\n%s", err, output, file.String())
+	program := filepath.Join(pkg, "judge.exe")
+	run := func(name string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), name, args...)
+		cmd.Dir = pkg
+		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod", "GOWORK=off")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("running the random types: %v\n%s\n%s", err, output, file.String())
+		}
 	}
-	data, err := os.ReadFile(filepath.Join(out, "reports.json"))
+	run("go", "build", "-o", program, ".")
+	run(program, out)
 	var reports []judge.Report
-	if err == nil {
-		err = json.Unmarshal(data, &reports)
-	}
-	if err != nil {
-		t.Fatal(err)
+	readJSON(t, filepath.Join(out, "reports.json"), &reports)
+	answer := func(questions []judge.Question) []judge.Case {
+		data, err := json.Marshal(questions)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(out, "questions.json"), data, 0o644)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		run(program, "answer", out)
+		var answers []judge.Case
+		readJSON(t, filepath.Join(out, "answers.json"), &answers)
+		return answers
 	}
 	failures := make([][]failure, len(programs))
-	for _, f := range check(t, out, pkg, reports) {
+	for _, f := range check(t, out, pkg, reports, answer) {
 		i := names[f.typ]
 		failures[i] = append(failures[i], f)
 	}
 	return failures
+}
+
+func readJSON(t *testing.T, path string, into any) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(data, into)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // writeModule writes a module beside this one, which may import the internal

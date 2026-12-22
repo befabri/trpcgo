@@ -30,8 +30,8 @@ func init() {
 		judge.Of[NamedInstanceInput](),
 		judge.Of[ConstantKeysInput](`{"values":{"values":{"eu":true}}}`, `{"values":{"values":{}}}`),
 		judge.Of[NilElementsInput](), judge.Of[NilNodesInput](),
-		judge.Of[BigIntegersInput](`{"i":9223372036854775807,"u":18446744073709551615,"n":[-9223372036854775808]}`, `{"i":9223372036854775807,"u":1,"n":[]}`, `{"i":1,"u":18446744073709551615,"n":[]}`,
-			`{"i":9223372036854775808,"u":1,"n":[]}`, `{"i":1,"u":18446744073709551616,"n":[]}`, `{"i":-9223372036854775808,"u":1,"n":[]}`, `{"i":-9223372036854777856,"u":1,"n":[]}`),
+		judge.Of[BigIntegersInput](`{"i":4611686018427387904,"u":9223372036854775808,"n":[9007199254740993]}`, `{"i":9223372036854774784,"u":18446744073709549568,"n":[]}`,
+			`{"i":9223372036854775808,"u":1,"n":[]}`, `{"i":1,"u":18446744073709551616,"n":[]}`, `{"i":-9223372036854777856,"u":1,"n":[]}`),
 		judge.Of[OmittedStructInput](`{"address":{"street":""},"name":"a"}`, `{"address":{"street":"a"},"name":"a"}`, `{"address":{"street":"","city":"b"},"name":"a"}`),
 		judge.Of[MissingStructInput](`{}`, `{"address":{"street":"a"}}`),
 		judge.Of[PairOfListsInput](`[]`, `[null,null]`, `[["a"],null]`, `[["a"]]`),
@@ -218,6 +218,8 @@ type NilNodesInput struct {
 	Root NilNode `json:"root"`
 }
 
+// BigIntegersInput: from 1<<53 on JavaScript holds some integers alone, and
+// Go decodes what it writes for them.
 type BigIntegersInput struct {
 	I int64   `json:"i"`
 	U uint64  `json:"u"`

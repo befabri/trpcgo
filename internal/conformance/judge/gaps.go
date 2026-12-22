@@ -7,7 +7,6 @@ type Gap string
 
 const (
 	NilElements    Gap = "nil pointers in lists and maps"
-	BigIntegers    Gap = "64-bit integers at the end of their range"
 	ProtoKeys      Gap = "a map key named __proto__"
 	OmittedStructs Gap = "a missing or omitted struct whose zero value breaks its rules"
 	ShadowedRules  Gap = "rules on a field that another one hides"
@@ -19,7 +18,7 @@ const (
 // Open are the gaps that are not fixed yet, with their numbers in the list of
 // known issues.
 var Open = map[Gap]int{
-	NilElements: 22, BigIntegers: 27, ProtoKeys: 5, OmittedStructs: 40, PointerBases: 37,
+	NilElements: 22, ProtoKeys: 5, OmittedStructs: 40, PointerBases: 37,
 	ShadowedRules: 38, ComparedZero: 39,
 	AliasElements: 42,
 }

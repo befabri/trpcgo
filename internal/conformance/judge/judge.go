@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"hash/fnv"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -70,12 +69,15 @@ type Case struct {
 	JSON string
 	// Sent reports that encoding/json wrote the text from a value of the type.
 	Sent bool
+	// Exact reports that the text holds an integer that JavaScript rounds. No
+	// client sends it, so it is judged as output alone.
+	Exact bool
 	// Accepted reports that the server decodes the text and that validator
 	// passes the value. Reason holds the error otherwise.
 	Accepted bool
 	Reason   string
-	// Own reports that the code of a type that decodes itself rejects the
-	// text, or that a rule on such a type does. No schema can know that.
+	// Own reports that nothing a schema can know rejects the text: the code of
+	// a type that decodes itself, or a rule on such a type.
 	Own bool
 }
 
@@ -100,24 +102,83 @@ func Run(dir string, types []Type) ([]Report, error) {
 	return reports, nil
 }
 
-// Main is the main function of a program that holds generated types. It
-// writes the files to the directory named by its argument, and the reports to
-// reports.json there.
-//
-// Random types leave out what is in Open.
+// Question asks what the server says about JSON for the type Name.
+type Question struct{ Name, JSON string }
+
+// Answer returns the verdict on each question.
+func Answer(types []Type, questions []Question) []Case {
+	routers := make(map[string]*trpcgo.Router)
+	byName := make(map[string]Type)
+	for _, typ := range types {
+		byName[typ.Name] = typ
+	}
+	cases := make([]Case, len(questions))
+	for i, q := range questions {
+		if routers[q.Name] == nil {
+			routers[q.Name] = byName[q.Name].server()
+		}
+		cases[i] = byName[q.Name].verdict(routers[q.Name], q.JSON)
+	}
+	return cases
+}
+
+// Main is the main function of a program that holds random types, which leave
+// out what is in Open. Given a directory, it writes what [Run] returns there,
+// to reports.json. Given "answer" and a directory, it answers questions.json
+// there in answers.json.
 func Main(types ...Type) {
 	leaveOut = Open
-	reports, err := Run(os.Args[1], types)
-	if err == nil {
-		var data []byte
-		if data, err = json.Marshal(reports); err == nil {
-			err = os.WriteFile(filepath.Join(os.Args[1], "reports.json"), data, 0o644)
-		}
-	}
-	if err != nil {
+	if err := run(types, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func run(types []Type, args []string) error {
+	write := func(path string, v any) error {
+		data, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(path, data, 0o644)
+	}
+	if args[0] != "answer" {
+		reports, err := Run(args[0], types)
+		if err != nil {
+			return err
+		}
+		return write(filepath.Join(args[0], "reports.json"), reports)
+	}
+	data, err := os.ReadFile(filepath.Join(args[1], "questions.json"))
+	if err != nil {
+		return err
+	}
+	var questions []Question
+	if err := json.Unmarshal(data, &questions); err != nil {
+		return err
+	}
+	return write(filepath.Join(args[1], "answers.json"), Answer(types, questions))
+}
+
+// server returns a router with the procedure of typ and a validator, as an
+// application sets one up.
+func (typ Type) server() *trpcgo.Router {
+	router := trpcgo.NewRouter(trpcgo.WithValidator(trpcgo.StructValidator(validator.New().Struct)),
+		trpcgo.WithOnError(func(context.Context, *trpcgo.Error, string) {}))
+	if err := typ.register(router); err != nil {
+		panic(err) // Run has registered it before
+	}
+	return router
+}
+
+func (typ Type) verdict(router *trpcgo.Router, text string) Case {
+	_, err := router.RawCall(context.Background(), Procedure, json.RawMessage(text))
+	c := Case{JSON: text, Accepted: err == nil}
+	if err != nil {
+		c.Reason = strings.ReplaceAll(err.Error(), "\n", "; ")
+		c.Own = own(typ.typ, text)
+	}
+	return c
 }
 
 func generate(typ Type, dir string) (err error) {
@@ -151,30 +212,20 @@ const (
 	mutations = 80 // damaged spellings kept for each type
 )
 
-// judge returns the cases of typ. They depend on its name alone, so a failure
-// can be run again.
+// judge returns the cases of typ. They depend on nothing but the type, and not
+// on its name, so that a failure shows again when the type runs alone.
 func judge(typ Type) []Case {
-	hash := fnv.New64a()
-	hash.Write([]byte(typ.Name))
-	r := rand.New(rand.NewPCG(hash.Sum64(), 1))
+	r := rand.New(rand.NewPCG(1, 2))
 
-	router := trpcgo.NewRouter(trpcgo.WithValidator(trpcgo.StructValidator(validator.New().Struct)),
-		trpcgo.WithOnError(func(context.Context, *trpcgo.Error, string) {}))
-	if err := typ.register(router); err != nil {
-		panic(err) // Run has registered it before
-	}
+	router := typ.server()
 	var cases []Case
 	seen := make(map[string]bool)
 	add := func(text string, sent bool, keep func(Case) bool) {
 		if seen[text] {
 			return
 		}
-		_, err := router.RawCall(context.Background(), Procedure, json.RawMessage(text))
-		c := Case{JSON: text, Sent: sent, Accepted: err == nil}
-		if err != nil {
-			c.Reason = strings.ReplaceAll(err.Error(), "\n", "; ")
-			c.Own = own(typ.typ, text)
-		}
+		c := typ.verdict(router, text)
+		c.Sent, c.Exact = sent, sent && fromJavaScript(text) != text
 		if keep == nil || keep(c) {
 			seen[text] = true
 			cases = append(cases, c)
@@ -200,7 +251,10 @@ func judge(typ Type) []Case {
 	}
 	var damaged []string
 	for _, c := range cases {
-		damaged = append(damaged, damage(c.JSON)...)
+		if c.Exact {
+			damaged = append(damaged, fromJavaScript(c.JSON))
+		}
+		damaged = append(damaged, damage(fromJavaScript(c.JSON))...)
 	}
 	r.Shuffle(len(damaged), func(i, j int) { damaged[i], damaged[j] = damaged[j], damaged[i] })
 	for _, text := range typ.texts {

@@ -206,6 +206,10 @@ func (g *generator) structure(depth int) Struct {
 		}
 		if g.chance(45) {
 			f.Rules = g.rules(f.Type, s.Fields)
+			if slices.Contains(f.Rules, "required") && k != pointer {
+				// Go leaves out a zero that breaks the rule all the same.
+				f.Options = slices.DeleteFunc(f.Options, func(option string) bool { return option != "string" })
+			}
 		}
 		s.Fields = append(s.Fields, f)
 	}

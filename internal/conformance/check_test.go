@@ -59,7 +59,10 @@ var generators = []string{"cli", "runtime"}
 // check compares the reports with the files of the runtime generator, which
 // judge.Run wrote to dir, and with those of the CLI, which it generates from
 // the package at pkg.
-func check(t *testing.T, dir, pkg string, reports []judge.Report) []failure {
+//
+// answer asks the server about JSON that only the schemas write: what they
+// return for a text is what a client sends.
+func check(t *testing.T, dir, pkg string, reports []judge.Report, answer func([]judge.Question) []judge.Case) []failure {
 	t.Helper()
 	reports = slices.DeleteFunc(slices.Clone(reports), func(r judge.Report) bool { return r.Refused != "" })
 	modules := tstest.ModulesDir(t)
@@ -83,6 +86,24 @@ func check(t *testing.T, dir, pkg string, reports []judge.Report) []failure {
 	failures = append(failures, more...)
 	accepted, more := parseAll(t, dir, modules, reports, generated)
 	failures = append(failures, more...)
+	answers := make(map[judge.Question]judge.Case)
+	var questions []judge.Question
+	for _, report := range reports {
+		for _, generator := range generators {
+			for _, results := range accepted[report.Name+"/"+generator] {
+				for _, result := range results {
+					q := judge.Question{Name: report.Name, JSON: result.Output}
+					if _, asked := answers[q]; !asked && q.JSON != "" {
+						answers[q] = judge.Case{}
+						questions = append(questions, q)
+					}
+				}
+			}
+		}
+	}
+	for i, c := range answer(questions) {
+		answers[questions[i]] = c
+	}
 
 	for _, report := range reports {
 		for _, generator := range generators {
@@ -97,14 +118,18 @@ func check(t *testing.T, dir, pkg string, reports []judge.Report) []failure {
 					failures = append(failures, failure{report.Name, generator, unlikeOutput, c.JSON, allows.why})
 				}
 				for style, results := range accepted[report.Name+"/"+generator] {
-					if results == nil {
-						continue // reported by parseAll
+					if results == nil || c.Exact {
+						continue // reported by parseAll, or no input
+					}
+					sent, about := c, ""
+					if output := results[i].Output; output != "" {
+						sent, about = answers[judge.Question{Name: report.Name, JSON: output}], " about the parsed value "+output
 					}
 					switch {
-					case results[i] == "" && !c.Accepted && !c.Own:
-						failures = append(failures, failure{report.Name, generator, acceptsTooMuch, c.JSON, style + ": the server says " + c.Reason})
-					case results[i] != "" && c.Accepted && allows.input:
-						failures = append(failures, failure{report.Name, generator, acceptsTooFew, c.JSON, style + ": the schema says " + results[i]})
+					case results[i].Issues == "" && !sent.Accepted && !sent.Own:
+						failures = append(failures, failure{report.Name, generator, acceptsTooMuch, c.JSON, style + ": the server says " + sent.Reason + about})
+					case results[i].Issues != "" && c.Accepted && allows.input:
+						failures = append(failures, failure{report.Name, generator, acceptsTooFew, c.JSON, style + ": the schema says " + results[i].Issues})
 					}
 				}
 			}
@@ -295,18 +320,28 @@ func typeScriptLiteral(text string) string {
 	})
 }
 
+// parsed is what a schema says about a text.
+type parsed struct {
+	Issues string // "" when it accepts the text
+	Output string // the value it returns, where that is not the text's own
+}
+
 const parseScript = `
 import { readFileSync, writeFileSync } from 'node:fs';
 type Job = { module: string; schema: string; texts: string[] };
 const jobs: Job[] = JSON.parse(readFileSync('jobs.json', 'utf8'));
-const out: (string[] | string)[] = [];
+type Parsed = { Issues: string; Output: string };
+const out: (Parsed[] | string)[] = [];
 for (const job of jobs) {
   try {
     const schema = (await import(job.module))[job.schema];
     if (!schema) { out.push(''); continue; } // the compiler reports it
     out.push(job.texts.map((text) => {
+      const input = JSON.stringify(JSON.parse(text));
       const result = schema.safeParse(JSON.parse(text));
-      return result.success ? '' : JSON.stringify(result.error.issues).slice(0, 400);
+      if (!result.success) return { Issues: JSON.stringify(result.error.issues).slice(0, 400), Output: '' };
+      const output = JSON.stringify(result.data);
+      return { Issues: '', Output: output === input ? '' : output };
     }));
   } catch (error) {
     out.push(String(error));
@@ -317,8 +352,8 @@ writeFileSync('results.json', JSON.stringify(out));
 
 // parseAll parses every JSON text with every schema in one process. It
 // returns, by type and generator and then by style, what the schema says
-// about each text, "" when it accepts the text.
-func parseAll(t *testing.T, dir, modules string, reports []judge.Report, generated map[[2]string]bool) (map[string]map[string][]string, []failure) {
+// about each text.
+func parseAll(t *testing.T, dir, modules string, reports []judge.Report, generated map[[2]string]bool) (map[string]map[string][]parsed, []failure) {
 	t.Helper()
 	type job struct {
 		Module string   `json:"module"`
@@ -365,13 +400,13 @@ func parseAll(t *testing.T, dir, modules string, reports []judge.Report, generat
 	if err != nil || len(raw) != len(jobs) {
 		t.Fatalf("reading the results: %v", err)
 	}
-	results := make(map[string]map[string][]string)
+	results := make(map[string]map[string][]parsed)
 	var failures []failure
 	for i, job := range jobs {
 		if results[job.at] == nil {
-			results[job.at] = make(map[string][]string)
+			results[job.at] = make(map[string][]parsed)
 		}
-		var verdicts []string
+		var verdicts []parsed
 		if err := json.Unmarshal(raw[i], &verdicts); err != nil {
 			var message string
 			if _ = json.Unmarshal(raw[i], &message); message == "" {

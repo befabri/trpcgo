@@ -6,8 +6,8 @@ import "github.com/befabri/trpcgo/internal/gojson"
 // the number of the issue in known-issues.md. A type that starts to pass
 // fails the test until it is removed here, so the list stays true.
 var known = map[string]int{
-	"ColorInput": 22, "IPInput": 5,
 	"ProtoKeysInput":       5,
+	"ColorInput":           22,
 	"EmailNumberInput":     7,
 	"HiddenPointerInput":   8,
 	"StampSetInput":        9,
@@ -15,7 +15,6 @@ var known = map[string]int{
 	"UintptrKeysInput":   12,
 	"NamedInstanceInput": 15,
 	"NilElementsInput":   22, "NilNodesInput": 22,
-	"DurationInput": 27, "BigIntegersInput": 27,
 	"OmittedStructInput": 31,
 	"PairOfRulesInput":   32, "PairsInput": 32,
 	"StructOnlyRingInput": 33,
