@@ -187,8 +187,8 @@ Important limits:
 
 - Procedure paths must be constant strings. Generation stops with an error at a registration it cannot read. Put `//trpcgo:skip` on the call to leave the procedure out. See [Detection Rules](/reference/cli/#detection-rules).
 - Packages must load and type-check successfully.
-- Only packages matched by the supplied patterns are scanned for registrations. Include subpackages with `./...` when needed.
-- A wrapper function that passes its path parameter to a registration is an error if its package is among the matched ones. Otherwise its procedures are missing without a message. Call the registration function directly.
+- Only packages matched by the supplied patterns are generated. Include subpackages with `./...` when needed. A warning names a package that registers procedures and that a matched package imports without being matched itself.
+- A wrapper function that passes its path parameter to a registration is an error. Call the registration function directly.
 - Zod generation targets procedure input types and their dependencies, not output-only types, unless `--export-types` or `WithExportTypes(true)` adds them.
 - Reflection generation cannot emit source comments, const unions, or the runtime enum value objects derived from them. These need source analysis — the CLI or the dev watcher.
 

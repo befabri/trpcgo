@@ -529,6 +529,53 @@ func Setup(r *trpcgo.Router, path string) {
 	}
 }
 
+// The warning names a package of another module, which works as a pattern.
+func TestRunGenerateWarnsAboutPackagesThePatternsLeaveOut(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":     "module example.test/api\n\ngo 1.26.12\n\nrequire (\n\texample.test/lib v0.0.0\n\tgithub.com/befabri/trpcgo v0.0.0\n)\n\nreplace (\n\texample.test/lib => ./lib\n\tgithub.com/befabri/trpcgo => " + filepath.ToSlash(testRepoRoot(t)) + "\n)\n",
+		"lib/go.mod": "module example.test/lib\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n",
+		"api.go":     "package api\n\nimport _ \"example.test/lib/procedures\"\n",
+		"lib/procedures/procedures.go": `package procedures
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+func Register(r *trpcgo.Router) {
+	trpcgo.MustVoidQuery(r, "lib.get", func(context.Context) (string, error) { return "", nil })
+}
+`,
+	}
+	for name, content := range files {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"generate", "--dir", dir, "."}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if want := "Warning: example.test/lib/procedures registers procedures that the generated client lacks: add it to the package patterns\n"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr = %q, want %q", stderr.String(), want)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if err := run([]string{"generate", "--dir", dir, ".", "example.test/lib/procedures"}, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if stderr.Len() > 0 || !strings.Contains(stdout.String(), "get: $Query<void, string>") {
+		t.Errorf("stderr = %q, stdout:\n%s\nwant no warning and lib.get", stderr.String(), stdout.String())
+	}
+}
+
 func TestRunGenerateExportTypesWithoutProcedures(t *testing.T) {
 	dir := t.TempDir()
 	typesOut := filepath.Join(dir, "protocol.ts")

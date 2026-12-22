@@ -512,6 +512,54 @@ func Setup(r *trpcgo.Router, name string) {
 	}
 }
 
+func TestWatcherLogsAWarningOnce(t *testing.T) {
+	logs := captureLog(t)
+	moduleDir := writeWatchAnalysisModule(t, "package watched\n\nimport _ \"example.com/watched/admin\"\n")
+	if err := os.Mkdir(filepath.Join(moduleDir, "admin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	admin := `package admin
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+func Register(r *trpcgo.Router) {
+	trpcgo.MustVoidQuery(r, "admin.get", func(context.Context) (string, error) { return "", nil })
+}
+`
+	if err := os.WriteFile(filepath.Join(moduleDir, "admin", "admin.go"), []byte(admin), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const passes = 3
+	done, ran := make(chan struct{}), 0
+	cfg := watcherConfig{
+		watcher:         watcher,
+		done:            done,
+		opts:            watchOpts{dir: moduleDir, patterns: []string{"."}, output: filepath.Join(t.TempDir(), "router.ts")},
+		handleDirCreate: func(*fsnotify.Watcher, string) error { return nil },
+	}
+	now := make(chan time.Time)
+	close(now)
+	NewRouter().runWatcherLoop(cfg, func(time.Duration) <-chan time.Time { return now }, func(opts watchOpts) {
+		regenerateFromSource(opts)
+		if ran++; ran == passes {
+			close(done)
+			return
+		}
+		go func() { watcher.Events <- fsnotify.Event{Name: "router.go", Op: fsnotify.Write} }()
+	})
+	if got := strings.Count(logs.String(), "trpcgo: warning: example.com/watched/admin registers procedures"); got != 1 {
+		t.Errorf("logged the warning %d times in %d passes, want once:\n%s", got, ran, logs.String())
+	}
+}
+
 // A schema that fails to render holds back the types too: new types beside the
 // previous schemas would type-check an app that validates with stale rules.
 func TestRegenerateFromSourceKeepsTypesWhenZodFails(t *testing.T) {

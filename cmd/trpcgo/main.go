@@ -234,6 +234,9 @@ func generate(opts generateOptions) error {
 	if err != nil {
 		return fmt.Errorf("analysis: %w", err)
 	}
+	for _, warning := range result.Warnings {
+		fmt.Fprintf(opts.stderr, "Warning: %s\n", warning)
+	}
 
 	gen := codegen.Prepare(result, result.TypeMetas, program)
 	if opts.exportTypes {

@@ -41,6 +41,8 @@ type Result struct {
 	TypeMetas  map[string]typemap.TypeMeta
 	// ExportedTypes is sorted by ID and set only under [Options.ExportedTypes].
 	ExportedTypes []ExportedType
+	// Warnings say what the patterns leave out, for the caller to print.
+	Warnings []string
 }
 
 // Options selects what Analyze collects besides procedure registrations.
@@ -102,7 +104,7 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	// between runs.
 	slices.SortFunc(exported, func(a, b ExportedType) int { return cmp.Compare(a.ID, b.ID) })
 
-	return &Result{Procedures: procedures, TypeMetas: metas, ExportedTypes: exported}, nil
+	return &Result{Procedures: procedures, TypeMetas: metas, ExportedTypes: exported, Warnings: unmatchedWarnings(pkgs)}, nil
 }
 
 // sourceError returns the first error of the matched packages and of what they
@@ -398,6 +400,37 @@ func registrations(pkg *packages.Package) ([]Procedure, []problem) {
 		}
 	}
 	return procedures, problems
+}
+
+// unmatchedWarnings returns a warning for each package that the matched ones
+// import and that registers procedures without being matched. Patterns are how
+// a module with several routers picks one, so this is no error.
+func unmatchedWarnings(matched []*packages.Package) []string {
+	var warnings []string
+	packages.Visit(matched, nil, func(pkg *packages.Package) {
+		if pkg.Imports[trpcgoPkgPath] == nil || slices.Contains(matched, pkg) || pkg.Module != nil && pkg.Module.Path == trpcgoPkgPath {
+			return
+		}
+		if !slices.ContainsFunc(pkg.Syntax, func(file *ast.File) bool {
+			uses := registrationUses(file, pkg.TypesInfo)
+			ignore := func(token.Pos, string, ...any) {}
+			return len(skippedUses(file, pkg.Fset, uses, ignore)) < len(uses)
+		}) {
+			return
+		}
+		warning := pkg.PkgPath + " registers procedures that the generated client lacks"
+		// Matching the package helps only if it can be read then.
+		if len(pkg.Errors) > 0 {
+			warning += " and that cannot be generated: " + pkg.Errors[0].Error()
+		} else if _, unread := registrations(pkg); len(unread) > 0 {
+			warning += fmt.Sprintf(" and that cannot be generated: %s: %s", unread[0].pos, unread[0].message)
+		} else {
+			warning += ": add it to the package patterns"
+		}
+		warnings = append(warnings, warning)
+	})
+	slices.Sort(warnings)
+	return warnings
 }
 
 // registrationUses returns the calls of registration functions in file, and the

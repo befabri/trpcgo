@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +29,7 @@ type watchOpts struct {
 	zodValidation         zodconfig.Config
 	zodAllowUnknownFields bool
 	exportTypes           bool
+	warned                *[]string // the warnings of the last pass, or nil
 }
 
 type watcherConfig struct {
@@ -137,6 +139,7 @@ func (r *Router) runWatcherLoop(cfg watcherConfig, after func(time.Duration) <-c
 		regenerate = regenerateFromSource
 	}
 
+	cfg.opts.warned = new([]string)
 	// The first pass replaces the reflect-generated types with the richer
 	// static-analysis output.
 	regenerate(cfg.opts)
@@ -197,6 +200,14 @@ func regenerateFromSource(opts watchOpts) {
 	if err != nil {
 		log.Printf("trpcgo: cannot generate from source, keeping previous generated files: %v", err)
 		return
+	}
+	for _, warning := range result.Warnings {
+		if opts.warned == nil || !slices.Contains(*opts.warned, warning) {
+			log.Printf("trpcgo: warning: %s", warning)
+		}
+	}
+	if opts.warned != nil {
+		*opts.warned = result.Warnings
 	}
 	genResult := codegen.Prepare(result, result.TypeMetas, program)
 	if len(genResult.Procs) == 0 && len(genResult.Defs) == 0 {

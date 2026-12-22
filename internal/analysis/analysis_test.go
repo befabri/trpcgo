@@ -704,7 +704,7 @@ replace (
 	github.com/befabri/trpcgo => `+filepath.ToSlash(root)+`
 )
 `)
-	write("lib/go.mod", "module example.test/lib\n\ngo 1.26.12\n")
+	write("lib/go.mod", "module example.test/lib\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n")
 	for name, content := range files {
 		write(name, content)
 	}
@@ -764,6 +764,24 @@ func Register(r *trpcgo.Router, name string) {
 	trpcgo.MustVoidQuery(r, name, func(context.Context) (string, error) { return name, nil }) // want: the path is not a constant string: name
 }
 `
+
+// procedurePackage returns the source of a package that registers a procedure
+// below the comment.
+func procedurePackage(name, comment string) string {
+	return fmt.Sprintf(`package %[1]s
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+func Register(r *trpcgo.Router) {
+	%[2]s
+	trpcgo.MustVoidQuery(r, "%[1]s.get", func(context.Context) (string, error) { return "", nil })
+}
+`, name, comment)
+}
 
 // A line of the sources with a want comment has to be reported, and one below a
 // next comment, and no other.
@@ -978,7 +996,7 @@ func almost(r *trpcgo.Router) {
 	}
 }
 
-// The package other is not among the patterns, so nothing there is reported.
+// The package other is not among the patterns, so nothing there is an error.
 func TestAnalyzeSkipsMarkedRegistrations(t *testing.T) {
 	dir := writeModule(t, map[string]string{
 		"api.go": apiHeader + `
@@ -1042,6 +1060,29 @@ func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) 
 `,
 		"lib/lib.go":     brokenLibrary,
 		"other/other.go": otherPackage,
+		"imports.go": `package api
+
+import (
+	_ "example.test/api/imports"
+	_ "example.test/lib/broken"
+	_ "example.test/lib/procedures"
+)
+`,
+		"imports/imports.go": `package imports
+
+import (
+	_ "example.test/api/deep"
+	_ "example.test/api/marked"
+	_ "example.test/api/silent"
+	_ "github.com/befabri/trpcgo/trpc"
+)
+`,
+		"deep/deep.go":                 procedurePackage("deep", ""),
+		"marked/marked.go":             procedurePackage("marked", "//trpcgo:skip"),
+		"silent/silent.go":             "package silent\n\nimport \"github.com/befabri/trpcgo\"\n\nvar Router = trpcgo.NewRouter()\n",
+		"unimported/unimported.go":     procedurePackage("unimported", ""),
+		"lib/procedures/procedures.go": procedurePackage("procedures", ""),
+		"lib/broken/broken.go":         procedurePackage("broken", "var get = missing\n\ttrpcgo.MustQuery(r, \"broken.type\", get)"),
 	})
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
@@ -1053,6 +1094,18 @@ func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) 
 	}
 	if want := []string{"kept.above", "kept.trailing", "kept.closure", "kept.twice", "kept.around", "kept.joined"}; !slices.Equal(got, want) {
 		t.Errorf("procedures = %v, want %v", got, want)
+	}
+
+	// Adding the package other would fail, so its warning says why.
+	const lacks = " registers procedures that the generated client lacks"
+	warnings := []string{
+		"example.test/api/deep" + lacks + ": add it to the package patterns",
+		"example.test/api/other" + lacks + " and that cannot be generated: " + filepath.Join(dir, "other", "other.go") + ":12:26: the path is not a constant string: name",
+		"example.test/lib/broken" + lacks + " and that cannot be generated: " + filepath.Join(dir, "lib", "broken", "broken.go") + ":10:12: undefined: missing",
+		"example.test/lib/procedures" + lacks + ": add it to the package patterns",
+	}
+	if !slices.Equal(result.Warnings, warnings) {
+		t.Errorf("warnings = %q, want %q", result.Warnings, warnings)
 	}
 
 	// An import of the module itself that does not compile gives handlers types
