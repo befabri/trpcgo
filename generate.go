@@ -411,7 +411,7 @@ func (d *reflectDefs) container(t reflect.Type) typemap.Type {
 	if t.Kind() == reflect.Map {
 		return typemap.Record{Key: d.keyTree(t.Key()), Value: d.tree(t.Elem())}
 	}
-	if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
+	if gojson.IsBytes(t) {
 		return typemap.Prim{Name: "string"}
 	}
 	if t.Kind() == reflect.Slice {
@@ -538,7 +538,7 @@ func reflectBasicKind(t reflect.Type) string {
 	}
 	switch t.Kind() {
 	case reflect.Slice:
-		if t.Elem().Kind() == reflect.Uint8 {
+		if gojson.IsBytes(t) {
 			return "[]byte"
 		}
 		return "slice"

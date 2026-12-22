@@ -15,6 +15,7 @@ import (
 func init() {
 	judge.Samples(Pill(0), Pill(1))
 	judge.Samples(Port(0), Port(80))
+	judge.Samples(Severity(0), Severity(3))
 	judge.Samples(Stamp3("a"), Stamp3("abc"))
 	judge.Samples(Token{"a"}, Token{""})
 	judge.Samples(Mixed{"a"}, Mixed{""})
@@ -22,7 +23,7 @@ func init() {
 		judge.Of[PillInput](), judge.Of[PillKeysFirstInput](), judge.Of[PillAliasKeysInput](), judge.Of[PillSetInput](),
 		judge.Of[ShadeInput](), judge.Of[ShadeSetInput](),
 		judge.OneWay[PortInput](), judge.OneWay[PortKeysInput](),
-		judge.Of[Stamp3Input](),
+		judge.Of[Stamp3Input](), judge.Of[SeverityInput](), judge.Of[SeveritiesInput](), judge.Of[GradesInput](), judge.OneWay[SentBytesInput](),
 		judge.Of[TokenInput](), judge.Of[TokenPointersInput](),
 		judge.Of[MixedInput](`{"list":["a"],"one":"a"}`), judge.Of[MixedFirstInput](`{"list":["a"],"one":"a"}`),
 		judge.OneWay[UUIDPointerInput](),
@@ -72,8 +73,9 @@ type SetOf[K comparable] struct {
 }
 
 type PillSetInput struct {
-	Set   SetOf[Pill]   `json:"set"`
-	Plain SetOf[string] `json:"plain"`
+	Set   SetOf[Pill]     `json:"set"`
+	Other SetOf[Severity] `json:"other"`
+	Plain SetOf[string]   `json:"plain"`
 }
 
 // Shade is Pill for a string.
@@ -136,6 +138,52 @@ type Stamp3Input struct {
 	To    map[string]Stamp3 `json:"to"`
 	By    map[Stamp3]int    `json:"by"`
 }
+
+// Severity is a byte that writes itself, so that a list of it is no Base64.
+type Severity uint8
+
+func (s Severity) MarshalText() ([]byte, error) { return []byte("s" + strconv.Itoa(int(s))), nil }
+
+func (s *Severity) UnmarshalText(text []byte) error {
+	n, err := strconv.Atoi(strings.TrimPrefix(string(text), "s"))
+	*s = Severity(n)
+	return err
+}
+
+type SeverityInput struct {
+	One  Severity         `json:"one"`
+	List []Severity       `json:"list" validate:"min=1"`
+	Pair [2]Severity      `json:"pair"`
+	By   map[Severity]int `json:"by"`
+	To   map[string][]Severity
+}
+
+type SeveritiesInput []Severity
+
+// Grade is Severity with MarshalJSON.
+type Grade uint8
+
+func (g Grade) MarshalJSON() ([]byte, error)     { return json.Marshal(int(g)) }
+func (g *Grade) UnmarshalJSON(data []byte) error { return decode(data, (*uint8)(g)) }
+
+type GradesInput struct {
+	List []Grade `json:"list"`
+}
+
+// SentByte is written as text in a list alone, where its address can be taken.
+type SentByte uint8
+
+func (s *SentByte) MarshalText() ([]byte, error) { return []byte("sent"), nil }
+
+type SentBytesInput struct {
+	List []SentByte `json:"list"`
+	// ReadByte only reads itself, so the list is Base64.
+	Read []ReadByte `json:"read"`
+}
+
+type ReadByte uint8
+
+func (r *ReadByte) UnmarshalText(text []byte) error { *r = ReadByte(len(text)); return nil }
 
 // Token has its methods on the pointer type, so Go writes a plain Token by its
 // fields.

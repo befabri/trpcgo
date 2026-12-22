@@ -560,7 +560,7 @@ func (m *Mapper) kindShape(t types.Type, written bool) Type {
 	case *types.Pointer:
 		return m.target(t.Elem(), written)
 	case *types.Slice:
-		if basic, ok := types.Unalias(t.Elem()).Underlying().(*types.Basic); ok && basic.Kind() == types.Byte {
+		if typesIsBytes(t) {
 			return Prim{Name: "string"}
 		}
 		return Array{Elem: m.elementTree(t.Elem(), written)}
@@ -1205,7 +1205,7 @@ func basicKind(t types.Type) string {
 		}
 		return "unknown"
 	case *types.Slice:
-		if basic, ok := types.Unalias(u.Elem()).Underlying().(*types.Basic); ok && basic.Kind() == types.Byte {
+		if typesIsBytes(u) {
 			return "[]byte"
 		}
 		return "slice"

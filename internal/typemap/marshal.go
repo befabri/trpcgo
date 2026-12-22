@@ -188,6 +188,12 @@ func takesJSONText(name string) func(*types.Signature) bool {
 	}
 }
 
+// typesIsBytes is [gojson.IsBytes] for go/types.
+func typesIsBytes(t *types.Slice) bool {
+	basic, ok := t.Elem().Underlying().(*types.Basic)
+	return ok && basic.Kind() == types.Byte && !typesMethods(t.Elem()).Marshals()
+}
+
 // typesDecodesByMethod is [gojson.DecodesByMethod] for t and what its
 // pointers lead to.
 func typesDecodesByMethod(t types.Type) bool {

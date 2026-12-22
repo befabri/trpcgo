@@ -50,6 +50,15 @@ func ReflectMethods(t reflect.Type) Methods {
 	}
 }
 
+// Marshals reports whether encoding/json calls a method to write a value in
+// some place at least. A list of bytes that have one is no Base64.
+func (m Methods) Marshals() bool { return m.MarshalJSON != NoMethod || m.MarshalText != NoMethod }
+
+// IsBytes reports whether encoding/json writes the slice type t as Base64.
+func IsBytes(t reflect.Type) bool {
+	return t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 && !ReflectMethods(t.Elem()).Marshals()
+}
+
 // A Form is what a value looks like in JSON.
 type Form int
 
