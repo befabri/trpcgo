@@ -15,7 +15,12 @@ import (
 // own reports whether text, which the server rejects for the type t, fails on
 // nothing but the types that decode themselves: in their methods, or on a
 // rule that reads the value those made.
-func own(t reflect.Type, text string) bool {
+func own(t reflect.Type, text string) (result bool) {
+	defer func() {
+		if recover() != nil {
+			result = true // A method ran on a nil embedded pointer.
+		}
+	}()
 	value := reflect.New(t)
 	if err := json.Unmarshal([]byte(text), value.Interface()); err != nil {
 		// A type that decodes itself can call encoding/json for a type that
