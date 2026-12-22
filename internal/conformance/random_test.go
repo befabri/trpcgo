@@ -64,7 +64,7 @@ func shrink(t *testing.T, p *random.Program, f failure) (*random.Program, failur
 		found := false
 		for tries := range slices.Chunk(list, candidates) {
 			for i, failures := range runPrograms(t, tries) {
-				if at := slices.IndexFunc(failures, func(g failure) bool { return g.kind == f.kind && g.generator == f.generator }); at >= 0 {
+				if at := slices.IndexFunc(failures, func(g failure) bool { return g.kind == f.kind }); at >= 0 {
 					p, f, found = tries[i], failures[at], true
 					break
 				}

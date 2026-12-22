@@ -11,13 +11,9 @@ import (
 // TestDeclaredTypes checks the types that Go programs use most and those that
 // the generated files once got wrong. The types in known have to fail.
 func TestDeclaredTypes(t *testing.T) {
-	dir := t.TempDir()
-	reports, err := judge.Run(dir, inputs.Types())
-	if err != nil {
-		t.Fatal(err)
-	}
+	reports := judge.Run(inputs.Types())
 	failures := make(map[string][]failure)
-	for _, f := range check(t, dir, "inputs", reports, func(q []judge.Question) []judge.Case { return judge.Answer(inputs.Types(), q) }) {
+	for _, f := range check(t, t.TempDir(), "inputs", reports, func(q []judge.Question) []judge.Case { return judge.Answer(inputs.Types(), q) }) {
 		failures[f.typ] = append(failures[f.typ], f)
 	}
 	for _, report := range reports {

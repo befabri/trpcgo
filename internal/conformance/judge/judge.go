@@ -20,7 +20,7 @@ import (
 	"github.com/go-playground/validator/v10"
 )
 
-// Type is a Go type under test. It has a name: the generators export a schema
+// Type is a Go type under test. It has a name: the generator exports a schema
 // for a named input type.
 type Type struct {
 	Name     string
@@ -59,9 +59,7 @@ type Report struct {
 	// Nothing else is set then.
 	Refused string
 	OneWay  bool // see the function OneWay
-	// GenerationError is the error of the runtime generator, if any.
-	GenerationError string
-	Cases           []Case
+	Cases   []Case
 }
 
 // Case is one JSON text and the server's verdict on it.
@@ -81,25 +79,17 @@ type Case struct {
 	Own bool
 }
 
-// Files are the names of the files a generator writes for one type.
-var Files = struct{ Types, Zod, ZodMini string }{"trpc.ts", "zod.ts", "zodmini.ts"}
-
-// Run judges each type and writes the files the runtime generator produces
-// for it to dir/<name>/runtime.
-func Run(dir string, types []Type) ([]Report, error) {
+// Run judges each type.
+func Run(types []Type) []Report {
 	reports := make([]Report, 0, len(types))
 	for _, typ := range types {
 		if err := typ.register(trpcgo.NewRouter()); err != nil {
 			reports = append(reports, Report{Name: typ.Name, Refused: err.Error()})
 			continue
 		}
-		report := Report{Name: typ.Name, OneWay: typ.oneWay, Cases: judge(typ)}
-		if err := generate(typ, filepath.Join(dir, typ.Name, "runtime")); err != nil {
-			report.GenerationError = err.Error()
-		}
-		reports = append(reports, report)
+		reports = append(reports, Report{Name: typ.Name, OneWay: typ.oneWay, Cases: judge(typ)})
 	}
-	return reports, nil
+	return reports
 }
 
 // Question asks what the server says about JSON for the type Name.
@@ -123,9 +113,8 @@ func Answer(types []Type, questions []Question) []Case {
 }
 
 // Main is the main function of a program that holds random types. Given a
-// directory, it writes what [Run] returns there,
-// to reports.json. Given "answer" and a directory, it answers questions.json
-// there in answers.json.
+// directory, it writes what [Run] returns to reports.json there. Given
+// "answer" and a directory, it answers questions.json there in answers.json.
 func Main(types ...Type) {
 	if err := run(types, os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -142,11 +131,7 @@ func run(types []Type, args []string) error {
 		return os.WriteFile(path, data, 0o644)
 	}
 	if args[0] != "answer" {
-		reports, err := Run(args[0], types)
-		if err != nil {
-			return err
-		}
-		return write(filepath.Join(args[0], "reports.json"), reports)
+		return write(filepath.Join(args[0], "reports.json"), Run(types))
 	}
 	data, err := os.ReadFile(filepath.Join(args[1], "questions.json"))
 	if err != nil {
@@ -180,30 +165,6 @@ func (typ Type) verdict(router *trpcgo.Router, text string) Case {
 		c.Own = own(typ.typ, text) || strings.Contains(c.Reason, `key "__proto__" is not allowed`)
 	}
 	return c
-}
-
-func generate(typ Type, dir string) (err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			err = fmt.Errorf("panic: %v", p)
-		}
-	}()
-	for _, mini := range []bool{false, true} {
-		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
-		if err := typ.register(r); err != nil {
-			return err
-		}
-		file := Files.Zod
-		if mini {
-			file = Files.ZodMini
-		} else if err := r.GenerateTS(filepath.Join(dir, Files.Types)); err != nil {
-			return err
-		}
-		if err := r.GenerateZod(filepath.Join(dir, file)); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 const (

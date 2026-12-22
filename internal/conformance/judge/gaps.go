@@ -1,6 +1,6 @@
 package judge
 
-// Gap is something the generators are known to get wrong. Random types leave
+// Gap is something the generator is known to get wrong. Random types leave
 // it out while it is in Open, so that they still find what
 // nobody knows about. A type in the package inputs shows each one.
 type Gap string

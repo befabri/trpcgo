@@ -20,18 +20,16 @@ import (
 	"github.com/befabri/trpcgo/internal/typemap"
 )
 
-// A failure is a disagreement between the files of a generator and the
-// server.
+// A failure is a disagreement between the generated files and the server.
 type failure struct {
-	typ       string
-	generator string // "cli" or "runtime"
-	kind      string
-	json      string // the JSON text it is about, if any
-	detail    string
+	typ    string
+	kind   string
+	json   string // the JSON text it is about, if any
+	detail string
 }
 
 func (f failure) String() string {
-	s := fmt.Sprintf("%s (%s): %s", f.typ, f.generator, f.kind)
+	s := fmt.Sprintf("%s: %s", f.typ, f.kind)
 	if f.json != "" {
 		s += "\n\tJSON: " + f.json
 	}
@@ -45,7 +43,6 @@ const (
 	noGeneration   = "generation fails"
 	noCompile      = "the generated files do not compile"
 	noSchema       = "no schema is exported for the type"
-	unlikeEach     = "the CLI and the runtime generator write different types"
 	unlikeOutput   = "Go sends JSON that the generated type does not allow"
 	unlikeInput    = "a parsed value is not assignable to the procedure input"
 	acceptsTooFew  = "the generated type and the server accept JSON that the schema rejects"
@@ -55,11 +52,8 @@ const (
 // brokenRule starts the reason of a value that decodes and breaks a rule.
 const brokenRule = "trpc error BAD_REQUEST: input validation failed"
 
-var generators = []string{"cli", "runtime"}
-
-// check compares the reports with the files of the runtime generator, which
-// judge.Run wrote to dir, and with those of the CLI, which it generates from
-// the package at pkg.
+// check compares the reports with the files of the CLI, which it generates in
+// dir from the package at pkg.
 //
 // answer asks the server about JSON that only the schemas write: what they
 // return for a text is what a client sends.
@@ -70,34 +64,20 @@ func check(t *testing.T, dir, pkg string, reports []judge.Report, answer func([]
 	if err := os.Symlink(modules, filepath.Join(dir, "node_modules")); err != nil {
 		t.Fatal(err)
 	}
-	var failures []failure
-	generated := make(map[[2]string]bool)
-	failed := generateStatic(t, dir, pkg, reports)
-	for _, report := range reports {
-		for generator, message := range map[string]string{"cli": failed[report.Name], "runtime": report.GenerationError} {
-			if message != "" {
-				failures = append(failures, failure{report.Name, generator, noGeneration, "", message})
-				continue
-			}
-			generated[[2]string{report.Name, generator}] = true
-		}
-	}
-
-	allowed, more := compile(t, dir, modules, reports, generated)
+	reports, failures := generate(t, dir, pkg, reports)
+	allowed, more := compile(t, dir, modules, reports)
 	failures = append(failures, more...)
-	accepted, more := parseAll(t, dir, reports, generated)
+	accepted, more := parseAll(t, dir, reports)
 	failures = append(failures, more...)
 	answers := make(map[judge.Question]judge.Case)
 	var questions []judge.Question
 	for _, report := range reports {
-		for _, generator := range generators {
-			for _, results := range accepted[report.Name+"/"+generator] {
-				for _, result := range results {
-					q := judge.Question{Name: report.Name, JSON: result.Output}
-					if _, asked := answers[q]; !asked && q.JSON != "" {
-						answers[q] = judge.Case{}
-						questions = append(questions, q)
-					}
+		for _, results := range accepted[report.Name] {
+			for _, result := range results {
+				q := judge.Question{Name: report.Name, JSON: result.Output}
+				if _, asked := answers[q]; !asked && q.JSON != "" {
+					answers[q] = judge.Case{}
+					questions = append(questions, q)
 				}
 			}
 		}
@@ -107,31 +87,26 @@ func check(t *testing.T, dir, pkg string, reports []judge.Report, answer func([]
 	}
 
 	for _, report := range reports {
-		for _, generator := range generators {
-			if !generated[[2]string{report.Name, generator}] {
-				continue
+		for i, c := range report.Cases {
+			allows := allowed[key(report.Name, i)]
+			// A value that breaks its own rules is not one the type
+			// describes: required makes a field present.
+			if c.Sent && !allows.output && !strings.HasPrefix(c.Reason, brokenRule) {
+				failures = append(failures, failure{report.Name, unlikeOutput, c.JSON, allows.why})
 			}
-			for i, c := range report.Cases {
-				allows := allowed[key(report.Name, generator, i)]
-				// A value that breaks its own rules is not one the type
-				// describes: required makes a field present.
-				if c.Sent && !allows.output && !strings.HasPrefix(c.Reason, brokenRule) {
-					failures = append(failures, failure{report.Name, generator, unlikeOutput, c.JSON, allows.why})
+			for style, results := range accepted[report.Name] {
+				if results == nil || c.Exact {
+					continue // reported by parseAll, or no input
 				}
-				for style, results := range accepted[report.Name+"/"+generator] {
-					if results == nil || c.Exact {
-						continue // reported by parseAll, or no input
-					}
-					sent, about := c, ""
-					if output := results[i].Output; output != "" {
-						sent, about = answers[judge.Question{Name: report.Name, JSON: output}], " about the parsed value "+output
-					}
-					switch {
-					case results[i].Issues == "" && !sent.Accepted && !sent.Own:
-						failures = append(failures, failure{report.Name, generator, acceptsTooMuch, c.JSON, style + ": the server says " + sent.Reason + about})
-					case results[i].Issues != "" && c.Accepted && allows.input:
-						failures = append(failures, failure{report.Name, generator, acceptsTooFew, c.JSON, style + ": the schema says " + results[i].Issues})
-					}
+				sent, about := c, ""
+				if output := results[i].Output; output != "" {
+					sent, about = answers[judge.Question{Name: report.Name, JSON: output}], " about the parsed value "+output
+				}
+				switch {
+				case results[i].Issues == "" && !sent.Accepted && !sent.Own:
+					failures = append(failures, failure{report.Name, acceptsTooMuch, c.JSON, style + ": the server says " + sent.Reason + about})
+				case results[i].Issues != "" && c.Accepted && allows.input:
+					failures = append(failures, failure{report.Name, acceptsTooFew, c.JSON, style + ": the schema says " + results[i].Issues})
 				}
 			}
 		}
@@ -144,23 +119,30 @@ func check(t *testing.T, dir, pkg string, reports []judge.Report, answer func([]
 		return oneWay[f.typ] && (f.kind == unlikeInput || f.kind == acceptsTooFew)
 	})
 	slices.SortStableFunc(failures, func(a, b failure) int {
-		return strings.Compare(a.typ+a.generator+a.kind, b.typ+b.generator+b.kind)
+		return strings.Compare(a.typ+a.kind, b.typ+b.kind)
 	})
 	return failures
 }
 
-func key(name, generator string, i int) string { return name + "/" + generator + "/" + strconv.Itoa(i) }
+func key(name string, i int) string { return name + "/" + strconv.Itoa(i) }
 
-// generateStatic writes the files the CLI generates for each type on its own,
-// so that one type cannot hide what another breaks, and returns the errors by
-// type.
-func generateStatic(t *testing.T, dir, pkg string, reports []judge.Report) map[string]string {
+// The files generated for one type.
+const (
+	typesFile   = "trpc.ts"
+	zodFile     = "zod.ts"
+	zodMiniFile = "zodmini.ts"
+)
+
+// generate writes the files of each type on its own, so that one type cannot
+// hide what another breaks. It returns the reports of the types that have files.
+func generate(t *testing.T, dir, pkg string, reports []judge.Report) ([]judge.Report, []failure) {
 	t.Helper()
 	result, err := analysis.Analyze([]string{"."}, pkg, analysis.Options{ExportedTypes: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	failed := make(map[string]string)
+	var generated []judge.Report
+	var failures []failure
 	for _, report := range reports {
 		i := slices.IndexFunc(result.ExportedTypes, func(e analysis.ExportedType) bool { return e.Name == report.Name })
 		if i < 0 {
@@ -170,14 +152,16 @@ func generateStatic(t *testing.T, dir, pkg string, reports []judge.Report) map[s
 		alone := *result
 		alone.ExportedTypes = nil
 		alone.Procedures = []analysis.Procedure{{Path: judge.Procedure, Type: "query", InputType: typ, OutputType: typ}}
-		if err := writeStatic(filepath.Join(dir, report.Name, "cli"), &alone); err != nil {
-			failed[report.Name] = err.Error()
+		if err := writeFiles(filepath.Join(dir, report.Name), &alone); err != nil {
+			failures = append(failures, failure{report.Name, noGeneration, "", err.Error()})
+			continue
 		}
+		generated = append(generated, report)
 	}
-	return failed
+	return generated, failures
 }
 
-func writeStatic(dir string, result *analysis.Result) (err error) {
+func writeFiles(dir string, result *analysis.Result) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("panic: %v", p)
@@ -194,10 +178,10 @@ func writeStatic(dir string, result *analysis.Result) (err error) {
 		return os.WriteFile(filepath.Join(dir, name), []byte(b.String()), 0o644)
 	}
 	gen := codegen.Prepare(result, result.TypeMetas, nil)
-	if err := write(judge.Files.Types, func(b *strings.Builder) error { return codegen.WriteAppRouter(b, gen.Procs, gen.Defs) }); err != nil {
+	if err := write(typesFile, func(b *strings.Builder) error { return codegen.WriteAppRouter(b, gen.Procs, gen.Defs) }); err != nil {
 		return err
 	}
-	for name, style := range map[string]typemap.ZodStyle{judge.Files.Zod: typemap.ZodStandard, judge.Files.ZodMini: typemap.ZodMini} {
+	for name, style := range map[string]typemap.ZodStyle{zodFile: typemap.ZodStandard, zodMiniFile: typemap.ZodMini} {
 		if err := write(name, func(b *strings.Builder) error {
 			return codegen.WriteZodSchemas(b, gen.Procs, gen.Defs, style, codegen.ZodOptions{})
 		}); err != nil {
@@ -213,23 +197,12 @@ type allowance struct {
 	why           string // the compiler's message when output is false
 }
 
-// constantKeys are the inputs with a map whose key type has constants. Only the
-// CLI reads those, and it writes a Partial record that lists them.
-var constantKeys = map[string]bool{"RoleInput": true, "ConstantKeysInput": true, "Stamp3Input": true}
-
-// sameTypes holds the types of the CLI against those of the runtime generator.
-const sameTypes = `import type { RouterInputs as CLI } from './trpc';
-import type { RouterInputs as Runtime } from '../runtime/trpc';
-export const toRuntime: Runtime['echo'] = null! as CLI['echo'];
-export const toCLI: CLI['echo'] = null! as Runtime['echo'];
-`
-
-var diagnosticLine = regexp.MustCompile(`^(\S+)/(cli|runtime)/([a-z]+)\.ts\((\d+),\d+\): error (.*)`)
+var diagnosticLine = regexp.MustCompile(`^(\S+)/([a-z]+)\.ts\((\d+),\d+\): error (.*)`)
 
 // compile type-checks the generated files and every JSON text as a literal of
 // the procedure's types, in one program. Each text stands on two lines, so a
 // line of the compiler's output tells which text it rejects.
-func compile(t *testing.T, dir, modules string, reports []judge.Report, generated map[[2]string]bool) (map[string]allowance, []failure) {
+func compile(t *testing.T, dir, modules string, reports []judge.Report) (map[string]allowance, []failure) {
 	t.Helper()
 	const header = `import type { RouterInputs, RouterOutputs } from './trpc';
 import type * as std from './zod';
@@ -240,32 +213,20 @@ import type { core } from 'zod';
 	const firstLine = 7
 	var files []string
 	for _, report := range reports {
-		for _, generator := range generators {
-			if !generated[[2]string{report.Name, generator}] {
-				continue
-			}
-			var b strings.Builder
-			b.WriteString(header)
-			for _, style := range []string{"std", "mini"} {
-				fmt.Fprintf(&b, "export const %sParsed: RouterInputs['echo'] = null! as core.output<typeof %s.%sSchema>;\n", style, style, report.Name)
-			}
-			for i, c := range report.Cases {
-				literal := typeScriptLiteral(c.JSON)
-				fmt.Fprintf(&b, "export const i%d: RouterInputs['echo'] = %s;\nexport const o%d: RouterOutputs['echo'] = %s;\n", i, literal, i, literal)
-			}
-			path := filepath.Join(report.Name, generator, "check.ts")
-			if err := os.WriteFile(filepath.Join(dir, path), []byte(b.String()), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			files = append(files, path)
+		var b strings.Builder
+		b.WriteString(header)
+		for _, style := range []string{"std", "mini"} {
+			fmt.Fprintf(&b, "export const %sParsed: RouterInputs['echo'] = null! as core.output<typeof %s.%sSchema>;\n", style, style, report.Name)
 		}
-		if generated[[2]string{report.Name, "cli"}] && generated[[2]string{report.Name, "runtime"}] && !constantKeys[report.Name] {
-			path := filepath.Join(report.Name, "cli", "same.ts")
-			if err := os.WriteFile(filepath.Join(dir, path), []byte(sameTypes), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			files = append(files, path)
+		for i, c := range report.Cases {
+			literal := typeScriptLiteral(c.JSON)
+			fmt.Fprintf(&b, "export const i%d: RouterInputs['echo'] = %s;\nexport const o%d: RouterOutputs['echo'] = %s;\n", i, literal, i, literal)
 		}
+		path := filepath.Join(report.Name, "check.ts")
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(b.String()), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, path)
 	}
 	args := append([]string{"--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "ES2022", "--moduleResolution", "bundler", "--pretty", "false"}, tstest.UnusedFlags...)
 	// The files are too many for a command line.
@@ -278,14 +239,12 @@ import type { core } from 'zod';
 
 	allowed := make(map[string]allowance)
 	for _, report := range reports {
-		for _, generator := range generators {
-			for i := range report.Cases {
-				allowed[key(report.Name, generator, i)] = allowance{input: true, output: true}
-			}
+		for i := range report.Cases {
+			allowed[key(report.Name, i)] = allowance{input: true, output: true}
 		}
 	}
 	var failures []failure
-	reported := make(map[[2]string]bool)
+	reported := make(map[string]bool)
 	diagnostics := 0
 	for line := range strings.Lines(string(output)) {
 		match := diagnosticLine.FindStringSubmatch(line)
@@ -293,26 +252,24 @@ import type { core } from 'zod';
 			continue // the rest of a message
 		}
 		diagnostics++
-		name, generator, file := match[1], match[2], match[3]
-		number, _ := strconv.Atoi(match[4])
-		message := strings.TrimSpace(match[5])
+		name, file := match[1], match[2]
+		number, _ := strconv.Atoi(match[3])
+		message := strings.TrimSpace(match[4])
 		switch {
-		case file == "same":
-			failures = append(failures, failure{name, generator, unlikeEach, "", message})
 		case file != "check" || number < parsedLine:
-			if at := [2]string{name, generator}; !reported[at] {
-				reported[at] = true
-				failures = append(failures, failure{name, generator, noCompile, "", fmt.Sprintf("%s.ts:%d %s", file, number, message)})
+			if !reported[name] {
+				reported[name] = true
+				failures = append(failures, failure{name, noCompile, "", fmt.Sprintf("%s.ts:%d %s", file, number, message)})
 			}
 		case number < firstLine:
 			kind := unlikeInput
 			if strings.Contains(message, "does not exist on type 'typeof import(") {
 				kind = noSchema
 			}
-			failures = append(failures, failure{name, generator, kind, "", message})
+			failures = append(failures, failure{name, kind, "", message})
 		default:
 			i := (number - firstLine) / 2
-			at := key(name, generator, i)
+			at := key(name, i)
 			allows := allowed[at]
 			if (number-firstLine)%2 == 0 {
 				allows.input = false
@@ -372,32 +329,25 @@ writeFileSync('results.json', JSON.stringify(out));
 `
 
 // parseAll parses every JSON text with every schema in one process. It
-// returns, by type and generator and then by style, what the schema says
-// about each text.
-func parseAll(t *testing.T, dir string, reports []judge.Report, generated map[[2]string]bool) (map[string]map[string][]parsed, []failure) {
+// returns, by type and then by style, what the schema says about each text.
+func parseAll(t *testing.T, dir string, reports []judge.Report) (map[string]map[string][]parsed, []failure) {
 	t.Helper()
 	type job struct {
 		Module string   `json:"module"`
 		Schema string   `json:"schema"`
 		Texts  []string `json:"texts"`
-		at     string
+		name   string
 		style  string
-		report judge.Report
 	}
 	var jobs []job
-	styles := map[string]string{"zod": judge.Files.Zod, "zod/mini": judge.Files.ZodMini}
+	styles := map[string]string{"zod": zodFile, "zod/mini": zodMiniFile}
 	for _, report := range reports {
 		texts := make([]string, len(report.Cases))
 		for i, c := range report.Cases {
 			texts[i] = c.JSON
 		}
-		for _, generator := range generators {
-			if !generated[[2]string{report.Name, generator}] {
-				continue
-			}
-			for _, style := range slices.Sorted(maps.Keys(styles)) {
-				jobs = append(jobs, job{"./" + report.Name + "/" + generator + "/" + styles[style], report.Name + "Schema", texts, report.Name + "/" + generator, style, report})
-			}
+		for _, style := range slices.Sorted(maps.Keys(styles)) {
+			jobs = append(jobs, job{"./" + report.Name + "/" + styles[style], report.Name + "Schema", texts, report.Name, style})
 		}
 	}
 	data, err := json.Marshal(jobs)
@@ -423,8 +373,8 @@ func parseAll(t *testing.T, dir string, reports []judge.Report, generated map[[2
 	results := make(map[string]map[string][]parsed)
 	var failures []failure
 	for i, job := range jobs {
-		if results[job.at] == nil {
-			results[job.at] = make(map[string][]parsed)
+		if results[job.name] == nil {
+			results[job.name] = make(map[string][]parsed)
 		}
 		var verdicts []parsed
 		if err := json.Unmarshal(raw[i], &verdicts); err != nil {
@@ -432,10 +382,9 @@ func parseAll(t *testing.T, dir string, reports []judge.Report, generated map[[2
 			if _ = json.Unmarshal(raw[i], &message); message == "" {
 				continue
 			}
-			_, generator, _ := strings.Cut(job.at, "/")
-			failures = append(failures, failure{job.report.Name, generator, noCompile, "", job.style + ": " + message})
+			failures = append(failures, failure{job.name, noCompile, "", job.style + ": " + message})
 		}
-		results[job.at][job.style] = verdicts
+		results[job.name][job.style] = verdicts
 	}
 	return results, failures
 }
