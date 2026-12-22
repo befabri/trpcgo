@@ -879,6 +879,15 @@ func generic[T any](r *trpcgo.Router) {
 	}
 	trpcgo.MustQuery(r, "generic.unchecked", func(context.Context, Unchecked) (string, error) { panic("") })
 
+	// A generic type of the function has parameters of its own, besides T.
+	type Pair[A any] struct{ First, Second A }
+	trpcgo.MustVoidQuery(r, "generic.own", func(context.Context) (Pair[int], error) { panic("") })
+	type Mixed[A any] struct {
+		Own   A
+		Outer T
+	}
+	trpcgo.MustVoidQuery(r, "generic.outer", func(context.Context) (Mixed[int], error) { panic("") }) // want: the types of "generic.outer" depend on a type parameter
+
 	// The Go type of an event does not hold T, and its client type names it.
 	trpcgo.MustVoidQuery(r, "generic.event", func(context.Context) (Event[T], error) { return Event[T]{}, nil }) // want: the types of "generic.event" depend on a type parameter
 	trpcgo.MustVoidQuery(r, "generic.events", func(context.Context) ([]Login[T], error) { return nil, nil }) // want: the types of "generic.events" depend on a type parameter
@@ -927,10 +936,23 @@ import (
 	"github.com/befabri/trpcgo"
 )
 
+type TextEvent = Event[string]
+
+type Stamp struct{ At int }
+
+func (*Stamp) MarshalText() ([]byte, error) { return nil, nil }
+
 func number(context.Context) (int, error)             { return 0, nil }
 func text(context.Context) (string, error)            { return "", nil }
 func logout(context.Context) ([]Event[string], error) { return nil, nil }
 func logins(context.Context) ([]Event[Input], error)  { return nil, nil }
+func texts(context.Context) (*[]TextEvent, error)     { return nil, nil }
+func value(context.Context) (Stamp, error)            { return Stamp{}, nil }
+func pointer(context.Context) (*Stamp, error)         { return nil, nil }
+
+func event(context.Context) (<-chan trpcgo.TrackedEvent[Input], error)      { return nil, nil }
+func oneEvent(context.Context) (<-chan *trpcgo.TrackedEvent[Alias], error)  { return nil, nil }
+func deepEvent(context.Context) (<-chan **trpcgo.TrackedEvent[Input], error) { return nil, nil }
 
 func twice(r *trpcgo.Router, dev bool) {
 	if dev {
@@ -939,14 +961,25 @@ func twice(r *trpcgo.Router, dev bool) {
 		trpcgo.MustVoidQuery(r, "twice.input", func(context.Context) (Input, error) { return Input{}, nil })
 		trpcgo.MustVoidQuery(r, "twice.output", number)
 		trpcgo.MustVoidQuery(r, "twice.tag", logins)
+		trpcgo.MustVoidQuery(r, "twice.alias", logout)
+		trpcgo.MustQuery(r, "twice.pointer", get)
+		trpcgo.MustVoidQuery(r, "twice.method", value)
+		trpcgo.MustVoidSubscribe(r, "twice.event", event)
 	} else {
 		trpcgo.MustQuery(r, "twice.same", get)
-		trpcgo.MustMutation(r, "twice.kind", get) // want: "twice.kind" has another kind or other types at twice.go:17:3: narrow the patterns or skip one of the two
-		trpcgo.MustQuery(r, "twice.input", get) // want: "twice.input" has another kind or other types at twice.go:18:3: narrow the patterns or skip one of the two
-		trpcgo.MustVoidQuery(r, "twice.output", text) // want: "twice.output" has another kind or other types at twice.go:19:3: narrow the patterns or skip one of the two
+		trpcgo.MustMutation(r, "twice.kind", get) // want: "twice.kind" has another kind or other types at twice.go:31:3: narrow the patterns or skip one of the two
+		trpcgo.MustQuery(r, "twice.input", get) // want: "twice.input" has another kind or other types at twice.go:32:3: narrow the patterns or skip one of the two
+		trpcgo.MustVoidQuery(r, "twice.output", text) // want: "twice.output" has another kind or other types at twice.go:33:3: narrow the patterns or skip one of the two
 		// The two events have one Go type, and the client names their arguments.
-		trpcgo.MustVoidQuery(r, "twice.tag", logout) // want: "twice.tag" has another kind or other types at twice.go:20:3: narrow the patterns or skip one of the two
+		trpcgo.MustVoidQuery(r, "twice.tag", logout) // want: "twice.tag" has another kind or other types at twice.go:34:3: narrow the patterns or skip one of the two
 	}
+	trpcgo.MustVoidQuery(r, "twice.alias", texts)
+	trpcgo.MustQuery(r, "twice.pointer", func(context.Context, *Input) (*Alias, error) { return nil, nil })
+	// The method of the pointer writes text, and the plain value is an object.
+	trpcgo.MustVoidQuery(r, "twice.method", pointer) // want: "twice.method" has another kind or other types at twice.go:37:3: narrow the patterns or skip one of the two
+	trpcgo.MustVoidSubscribe(r, "twice.event", oneEvent)
+	// An event behind two pointers is not unwrapped.
+	trpcgo.MustVoidSubscribe(r, "twice.event", deepEvent) // want: "twice.event" has another kind or other types at twice.go:38:3: narrow the patterns or skip one of the two
 	trpcgo.MustQuery(r, "twice.packages", get) // want: "twice.packages" has another kind or other types at other/other.go:9:35: narrow the patterns or skip one of the two
 }
 `,

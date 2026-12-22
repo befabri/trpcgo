@@ -304,23 +304,116 @@ func (m *Mapper) namesParameter(t Type, own []string, schema bool, seen map[stri
 	return found
 }
 
-// WritesTagArgument reports whether the client type for t names an argument of
-// an alias that only a tstype tag names. types.Identical does not compare such
-// arguments, as the Go type does not hold them.
-func WritesTagArgument(t types.Type) bool {
-	return refersTo(t, func(t types.Type) bool {
+// SameClient reports whether a procedure of type a and one of type b need the
+// same client: one Go type behind any pointers, whatever aliases name it, with
+// the same arguments for the parameters that its tstype tags name.
+func SameClient(a, b types.Type) bool {
+	return sameArguments(pointedTo(a), pointedTo(b), make(map[[2]types.Type]bool))
+}
+
+// SameSubscription is SameClient for the values that a subscription sends, whose
+// event is unwrapped behind one pointer at most.
+func SameSubscription(a, b types.Type) bool {
+	x, event := trackedEventPayload(a)
+	y, both := trackedEventPayload(b)
+	if event && both {
+		return SameClient(x, y)
+	}
+	return event == both && SameClient(a, b)
+}
+
+// pointedTo returns what the pointers of t lead to, up to one whose methods give
+// the value another form in JSON than the value has by itself.
+func pointedTo(t types.Type) types.Type {
+	for {
+		ptr, ok := withoutAlias(t).(*types.Pointer)
+		if !ok || formOf(ptr, false) != formOf(ptr.Elem(), false) {
+			return t
+		}
+		t = ptr.Elem()
+	}
+}
+
+// sameArguments reports whether a and b are one Go type whose tstype tags have
+// the same arguments. types.Identical does not compare those that only a tag
+// names, as the Go type does not hold them. seen holds the pairs compared.
+func sameArguments(a, b types.Type, seen map[[2]types.Type]bool) bool {
+	if seen[[2]types.Type{a, b}] {
+		return true
+	}
+	seen[[2]types.Type{a, b}] = true
+	if !types.Identical(a, b) {
+		return false
+	}
+	list := func(a, b *types.TypeList) bool {
+		for i := range a.Len() {
+			if !sameArguments(a.At(i), b.At(i), seen) {
+				return false
+			}
+		}
+		return true
+	}
+	a, b = withoutAlias(a), withoutAlias(b)
+	x, tagged := a.(*types.Alias)
+	if y, both := b.(*types.Alias); tagged || both {
+		return tagged && both && x.Origin() == y.Origin() && list(x.TypeArgs(), y.TypeArgs())
+	}
+	switch a := a.(type) {
+	case *types.Named:
+		return list(a.TypeArgs(), b.(*types.Named).TypeArgs())
+	case *types.Pointer:
+		return sameArguments(a.Elem(), b.(*types.Pointer).Elem(), seen)
+	case *types.Slice:
+		return sameArguments(a.Elem(), b.(*types.Slice).Elem(), seen)
+	case *types.Array:
+		return sameArguments(a.Elem(), b.(*types.Array).Elem(), seen)
+	case *types.Map:
+		return sameArguments(a.Key(), b.(*types.Map).Key(), seen) && sameArguments(a.Elem(), b.(*types.Map).Elem(), seen)
+	case *types.Struct:
+		for i := range a.NumFields() {
+			if !sameArguments(a.Field(i).Type(), b.(*types.Struct).Field(i).Type(), seen) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// withoutAlias returns what t stands for, up to an alias whose own declaration
+// has a tstype tag that names one of its type parameters.
+func withoutAlias(t types.Type) types.Type {
+	for {
 		alias, ok := t.(*types.Alias)
+		if !ok {
+			return t
+		}
+		if _, forwards := alias.Origin().Rhs().(*types.Alias); !forwards && tagNamesParameter(alias.Origin()) {
+			return t
+		}
+		t = alias.Rhs()
+	}
+}
+
+func tagNamesParameter(alias *types.Alias) bool {
+	names := make(map[string]bool)
+	for param := range alias.TypeParams().TypeParams() {
+		names[typeScriptIdentifier(param.Obj().Name())] = true
+	}
+	return len(names) > 0 && refersTo(alias.Rhs(), func(t types.Type) bool {
+		st, ok := t.(*types.Struct)
 		if !ok {
 			return false
 		}
-		origin := alias.Origin()
-		for param := range origin.TypeParams().TypeParams() {
-			if !holdsTypeParameter(origin.Rhs(), param) {
-				return true
+		for i := range st.NumFields() {
+			tag, _ := ParseTSTypeTag(st.Tag(i))
+			for name := range (Opaque{Source: tag.Type}).References() {
+				if names[name] {
+					return true
+				}
 			}
 		}
 		return false
-	}, true, make(map[types.Type]bool))
+	}, false, make(map[types.Type]bool))
 }
 
 // holdsTypeParameter reports whether the Go type t stands for refers to

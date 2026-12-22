@@ -358,12 +358,21 @@ func onePerPath(procedures []Procedure) ([]Procedure, []problem) {
 			first = append(first, p)
 			continue
 		}
-		if kept := first[i]; p.Type != kept.Type || !sameClientType(p.InputType, kept.InputType) || !sameClientType(p.OutputType, kept.OutputType) {
+		if kept := first[i]; p.Type != kept.Type || !typemap.SameClient(p.InputType, kept.InputType) || !sameOutput(p.Type, p.OutputType, kept.OutputType) {
 			problems = append(problems, problem{p.Pos, fmt.Sprintf("%q has another kind or other types at %s: narrow the patterns or skip one of the two", p.Path, kept.Pos)})
 		}
 		first[i].Others = append(first[i].Others, p)
 	}
 	return first, problems
+}
+
+// sameOutput reports whether procedures of the given kind that send a and b need
+// the same client.
+func sameOutput(kind string, a, b types.Type) bool {
+	if kind == "subscription" {
+		return typemap.SameSubscription(a, b)
+	}
+	return typemap.SameClient(a, b)
 }
 
 // belowProcedures returns a problem for each path that another is the parent
@@ -384,13 +393,6 @@ func belowProcedures(procedures []Procedure) []problem {
 		}
 	}
 	return problems
-}
-
-func sameClientType(a, b types.Type) bool {
-	if typemap.WritesTagArgument(a) || typemap.WritesTagArgument(b) {
-		return types.Identical(a, b) && types.TypeString(a, nil) == types.TypeString(b, nil)
-	}
-	return types.Identical(a, b)
 }
 
 // registrations returns the procedures pkg registers, except those a skip

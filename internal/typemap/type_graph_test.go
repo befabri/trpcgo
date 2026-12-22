@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func graphTypes(t testing.TB, source string) *types.Package {
@@ -513,6 +514,87 @@ func TestTypesAreSearchedOnce(t *testing.T) {
 				t.Errorf("more than %d types visited at depth %d", limit*depth, depth)
 			}
 		})
+	}
+}
+
+// Each alias here stands for a struct that holds the one before it twice.
+func TestSameClientComparesTypesOnce(t *testing.T) {
+	const depth = 60
+	source := "type P[T any] = struct{ V any \"tstype:\\\"T\\\"\" }\n"
+	source += "type A0 = P[string]\n"
+	for i := range depth {
+		source += fmt.Sprintf("type A%d = struct{ X, Y A%d }\n", i+1, i)
+	}
+	last := graphTypes(t, source).Scope().Lookup(fmt.Sprint("A", depth)).Type()
+	done := make(chan bool, 1)
+	go func() { done <- SameClient(last, last) }()
+	select {
+	case same := <-done:
+		if !same {
+			t.Error("a type needs another client than itself")
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the comparison does not end")
+	}
+}
+
+// Two registrations of one path are one procedure if the client is the same for
+// both, and an error otherwise.
+func TestSameClient(t *testing.T) {
+	const source = `
+type User struct{ Name string }
+type Twin struct{ Name string }
+type Page[T any] struct{ Items []T }
+type Event[P any] = struct{ Payload any "tstype:\"P\"" }
+type Mixed[P any] = struct{ ID P; Payload any "tstype:\"P\"" }
+type Forward[P any] = Event[P]
+type Text = Event[string]
+type ID = string
+type Pointer[P any] = *struct{ Payload any "tstype:\"P\"" }
+type List[T any] = []T
+type Stamp struct{ At int }
+func (*Stamp) MarshalText() ([]byte, error) { return nil, nil }
+type Document struct{ At int }
+func (*Document) MarshalJSON() ([]byte, error) { return nil, nil }
+type Loop *Loop
+`
+	for _, tt := range []struct {
+		a, b string
+		same bool
+	}{
+		{"User", "User", true},
+		{"User", "**User", true},
+		{"User", "Twin", false},
+		{"[]User", "*[]User", true},
+		{"[]User", "[]*User", false},
+		{"int", "int64", false},
+		{"ID", "string", true},
+		{"Text", "Event[string]", true},
+		{"Text", "Event[ID]", true},
+		{"Text", "Event[int]", false},
+		{"Forward[string]", "*Text", true},
+		{"map[string]Page[Text]", "map[ID]Page[Event[string]]", true},
+		{"map[string]Page[Text]", "map[ID]Page[Event[int]]", false},
+		{"struct{ A Text }", "struct{ A Event[string] }", true},
+		{"struct{ A Text }", "struct{ A Event[int] }", false},
+		{"Mixed[ID]", "Mixed[string]", true},
+		{"Mixed[Text]", "Mixed[Event[int]]", false},
+		{"Pointer[int]", "Pointer[int]", true},
+		{"Pointer[int]", "Pointer[string]", false},
+		{"List[Text]", "[]Event[string]", true},
+		{"Stamp", "*Stamp", false},
+		{"*Stamp", "**Stamp", true},
+		{"Document", "*Document", true},
+		{"Loop", "Loop", true},
+	} {
+		pkg := graphTypes(t, source+"var a "+tt.a+"\nvar b "+tt.b)
+		a, b := pkg.Scope().Lookup("a").Type(), pkg.Scope().Lookup("b").Type()
+		if SameClient(a, b) != tt.same || SameClient(b, a) != tt.same {
+			t.Errorf("SameClient(%s, %s) = %t, want %t", tt.a, tt.b, !tt.same, tt.same)
+		}
+	}
+	if user := graphTypes(t, source).Scope().Lookup("User").Type(); !SameClient(nil, nil) || SameClient(nil, user) || SameClient(user, nil) {
+		t.Error("a procedure without an input is the same as one with an input")
 	}
 }
 
