@@ -1117,12 +1117,16 @@ import (
 
 import (
 	_ "example.test/api/deep"
+	_ "example.test/api/hidden"
+	_ "example.test/api/known"
 	_ "example.test/api/marked"
 	_ "example.test/api/silent"
 	_ "github.com/befabri/trpcgo/trpc"
 )
 `,
 		"deep/deep.go":                 procedurePackage("deep", ""),
+		"hidden/hidden.go":             "package hidden\n\nimport \"github.com/befabri/trpcgo\"\n\nvar Register = trpcgo.MustVoidQuery[string]\n",
+		"known/known.go":               strings.Replace(procedurePackage("known", ""), "known.get", "kept.above", 1),
 		"marked/marked.go":             procedurePackage("marked", "//trpcgo:skip"),
 		"silent/silent.go":             "package silent\n\nimport \"github.com/befabri/trpcgo\"\n\nvar Router = trpcgo.NewRouter()\n",
 		"unimported/unimported.go":     procedurePackage("unimported", ""),
@@ -1145,6 +1149,7 @@ import (
 	const lacks = " registers procedures that the generated client lacks"
 	warnings := []string{
 		"example.test/api/deep" + lacks + ": add it to the package patterns",
+		"example.test/api/hidden registers procedures whose paths cannot be read: " + filepath.Join(dir, "hidden", "hidden.go") + ":5:23: trpcgo.MustVoidQuery is used as a value, which hides the paths it registers",
 		"example.test/api/other" + lacks + " and that cannot be generated: " + filepath.Join(dir, "other", "other.go") + ":12:26: the path is not a constant string: name",
 		"example.test/lib/broken" + lacks + " and that cannot be generated: " + filepath.Join(dir, "lib", "broken", "broken.go") + ":10:12: undefined: missing",
 		"example.test/lib/procedures" + lacks + ": add it to the package patterns",

@@ -99,7 +99,7 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	// between runs.
 	slices.SortFunc(exported, func(a, b ExportedType) int { return cmp.Compare(a.ID, b.ID) })
 
-	return &Result{Procedures: procedures, TypeMetas: TypeMetas(pkgs), ExportedTypes: exported, Warnings: unmatchedWarnings(pkgs)}, nil
+	return &Result{Procedures: procedures, TypeMetas: TypeMetas(pkgs), ExportedTypes: exported, Warnings: unmatchedWarnings(pkgs, procedures)}, nil
 }
 
 // sourceError returns the first error of the matched packages and of what they
@@ -396,29 +396,27 @@ func registrations(pkg *packages.Package) ([]Procedure, []problem) {
 		uses := registrationUses(file, pkg.TypesInfo)
 		skipped := skippedUses(file, pkg.Fset, uses, report)
 		for _, use := range uses {
-			call, called := use.(*ast.CallExpr)
-			switch {
-			case skipped[use]:
+			if skipped[use] {
 				continue
+			}
+			call, called := use.(*ast.CallExpr)
+			path, constant := constantPath(use, pkg.TypesInfo)
+			switch {
 			case !called:
 				report(use.Pos(), "trpcgo.%s is used as a value, which hides the paths it registers", use.(*ast.Ident).Name)
 				continue
-			case len(call.Args) < 3: // f(g()), where g returns every argument
+			case len(call.Args) < 3:
 				report(call.Pos(), "the path is not a constant string: %s", types.ExprString(call))
 				continue
-			}
-			path := pkg.TypesInfo.Types[call.Args[1]].Value
-			// The constant of a package that does not compile may have no value.
-			if path == nil || path.Kind() != constant.String {
+			case !constant:
 				report(call.Args[1].Pos(), "the path is not a constant string: %s", types.ExprString(call.Args[1]))
 				continue
-			}
-			// TypeScript has no name for such a path, and two would share one.
-			if !utf8.ValidString(constant.StringVal(path)) {
-				report(call.Args[1].Pos(), "the path %q is not valid UTF-8", constant.StringVal(path))
+			case !utf8.ValidString(path):
+				// TypeScript has no name for such a path, and two would share one.
+				report(call.Args[1].Pos(), "the path %q is not valid UTF-8", path)
 				continue
 			}
-			proc := readProcedure(call, constant.StringVal(path), pkg.TypesInfo, varDefs)
+			proc := readProcedure(call, path, pkg.TypesInfo, varDefs)
 			proc.Pos = pkg.Fset.Position(call.Pos())
 			if typemap.WritesTypeParameter(proc.InputType) || typemap.WritesTypeParameter(proc.OutputType) {
 				report(call.Pos(), "the types of %q depend on a type parameter", proc.Path)
@@ -431,34 +429,62 @@ func registrations(pkg *packages.Package) ([]Procedure, []problem) {
 }
 
 // unmatchedWarnings returns a warning for each package that the matched ones
-// import and that registers procedures without being matched. Patterns are how
-// a module with several routers picks one, so this is no error.
-func unmatchedWarnings(matched []*packages.Package) []string {
+// import and that registers a path missing from generated, or one that cannot be
+// read, without being matched. Patterns are how a module with several routers
+// picks one, so this is no error.
+func unmatchedWarnings(matched []*packages.Package, generated []Procedure) []string {
+	inClient := make(map[string]bool, len(generated))
+	for _, p := range generated {
+		inClient[p.Path] = true
+	}
 	var warnings []string
 	packages.Visit(matched, nil, func(pkg *packages.Package) {
 		if pkg.Imports[trpcgoPkgPath] == nil || slices.Contains(matched, pkg) || pkg.Module != nil && pkg.Module.Path == trpcgoPkgPath {
 			return
 		}
-		if !slices.ContainsFunc(pkg.Syntax, func(file *ast.File) bool {
+		lacking, hidden := false, false
+		for _, file := range pkg.Syntax {
 			uses := registrationUses(file, pkg.TypesInfo)
-			ignore := func(token.Pos, string, ...any) {}
-			return len(skippedUses(file, pkg.Fset, uses, ignore)) < len(uses)
-		}) {
-			return
+			skipped := skippedUses(file, pkg.Fset, uses, func(token.Pos, string, ...any) {})
+			for _, use := range uses {
+				path, constant := constantPath(use, pkg.TypesInfo)
+				lacking = lacking || !skipped[use] && constant && !inClient[path]
+				hidden = hidden || !skipped[use] && !constant
+			}
 		}
-		warning := pkg.PkgPath + " registers procedures that the generated client lacks"
 		// Matching the package helps only if it can be read then.
+		obstacle := ""
 		if len(pkg.Errors) > 0 {
-			warning += " and that cannot be generated: " + pkg.Errors[0].Error()
+			obstacle = pkg.Errors[0].Error()
 		} else if _, unread := registrations(pkg); len(unread) > 0 {
-			warning += fmt.Sprintf(" and that cannot be generated: %s: %s", unread[0].pos, unread[0].message)
-		} else {
-			warning += ": add it to the package patterns"
+			obstacle = fmt.Sprintf("%s: %s", unread[0].pos, unread[0].message)
 		}
-		warnings = append(warnings, warning)
+		switch warning := pkg.PkgPath + " registers procedures that the generated client lacks"; {
+		case lacking && obstacle != "":
+			warnings = append(warnings, warning+" and that cannot be generated: "+obstacle)
+		case lacking:
+			warnings = append(warnings, warning+": add it to the package patterns")
+		case hidden:
+			warnings = append(warnings, pkg.PkgPath+" registers procedures whose paths cannot be read: "+obstacle)
+		}
 	})
 	slices.Sort(warnings)
 	return warnings
+}
+
+// constantPath returns the path that use, a use of a registration function,
+// gives as a constant string.
+func constantPath(use ast.Node, info *types.Info) (string, bool) {
+	call, called := use.(*ast.CallExpr)
+	if !called || len(call.Args) < 3 { // f(g()), where g returns every argument
+		return "", false
+	}
+	// The constant of a package that does not compile may have no value.
+	path := info.Types[call.Args[1]].Value
+	if path == nil || path.Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(path), true
 }
 
 // registrationUses returns the calls of registration functions in file, and the
