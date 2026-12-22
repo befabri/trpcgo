@@ -802,6 +802,8 @@ func paths(r *trpcgo.Router, name string) error {
 		}
 	}
 	trpcgo.MustQuery(r, "user.constant", get)
+	trpcgo.MustQuery(r, "raw.\xfe", get) // want: the path "raw.\xfe" is not valid UTF-8
+	trpcgo.MustQuery(r, "raw.\ufffd", get)
 	return trpcgo.Query(every(r)) // want: the path is not a constant string: trpcgo.Query(every(r))
 }
 

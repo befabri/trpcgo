@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/befabri/trpcgo/internal/typemap"
 	"golang.org/x/tools/go/packages"
@@ -410,6 +411,11 @@ func registrations(pkg *packages.Package) ([]Procedure, []problem) {
 			// The constant of a package that does not compile may have no value.
 			if path == nil || path.Kind() != constant.String {
 				report(call.Args[1].Pos(), "the path is not a constant string: %s", types.ExprString(call.Args[1]))
+				continue
+			}
+			// TypeScript has no name for such a path, and two would share one.
+			if !utf8.ValidString(constant.StringVal(path)) {
+				report(call.Args[1].Pos(), "the path %q is not valid UTF-8", constant.StringVal(path))
 				continue
 			}
 			proc := readProcedure(call, constant.StringVal(path), pkg.TypesInfo, varDefs)

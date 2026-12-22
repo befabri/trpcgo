@@ -74,6 +74,7 @@ The static analyzer detects calls to trpcgo registration functions:
 Procedure paths must be constant strings: a literal, a named constant of any package, or a concatenation of constants. Generation stops with an error that lists every registration it cannot generate:
 
 - The path is not constant, such as a variable, a loop value or the parameter of a helper function.
+- The path is not valid UTF-8.
 - The registration function is used as a value instead of being called.
 - The input or output type depends on a type parameter of the enclosing function.
 - Another registration has the same path and a different kind, input or output. Two that agree, such as those of two routers, are one procedure.
