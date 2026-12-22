@@ -443,7 +443,7 @@ func TestRegenerateFromSourcePreservesFilesOnAnalysisError(t *testing.T) {
 	if got, err := os.ReadFile(zodOut); err != nil || string(got) != "existing zod" {
 		t.Fatalf("zod output = %q, %v; want preserved", got, err)
 	}
-	if !strings.Contains(logs.String(), "source has errors, keeping previous generated files: loading packages: ") {
+	if !strings.Contains(logs.String(), "trpcgo: cannot generate from source, keeping previous generated files: loading packages: ") {
 		t.Fatalf("preserved files and the reason were not logged, logs:\n%s", logs.String())
 	}
 }
@@ -503,6 +503,9 @@ func Setup(r *trpcgo.Router, name string) {
 	regenerateFromSource(opts)
 	if got := read(); !maps.Equal(got, good) {
 		t.Errorf("the previous files changed: %v", got)
+	}
+	if want := "trpcgo: cannot generate from source, keeping previous generated files: "; !strings.Contains(logs.String(), want) {
+		t.Errorf("logs do not contain %q:\n%s", want, logs.String())
 	}
 	if want := filepath.Join(moduleDir, "router.go") + ":14:22: the path is not a constant string: name"; !strings.Contains(logs.String(), want) {
 		t.Errorf("logs do not contain %q:\n%s", want, logs.String())

@@ -195,7 +195,7 @@ func regenerateFromSource(opts watchOpts) {
 	}
 	result, err := analysis.Analyze(opts.patterns, opts.dir, analysis.Options{ExportedTypes: opts.exportTypes})
 	if err != nil {
-		log.Printf("trpcgo: source has errors, keeping previous generated files: %v", err)
+		log.Printf("trpcgo: cannot generate from source, keeping previous generated files: %v", err)
 		return
 	}
 	genResult := codegen.Prepare(result, result.TypeMetas, program)
