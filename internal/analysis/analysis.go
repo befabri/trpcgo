@@ -65,10 +65,8 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 		return nil, fmt.Errorf("loading packages: %w", err)
 	}
 
-	for _, pkg := range pkgs {
-		for _, e := range pkg.Errors {
-			return nil, fmt.Errorf("package %s: %s", pkg.PkgPath, e)
-		}
+	if err := sourceError(pkgs); err != nil {
+		return nil, err
 	}
 
 	var procedures []Procedure
@@ -102,6 +100,21 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	slices.SortFunc(exported, func(a, b ExportedType) int { return cmp.Compare(a.ID, b.ID) })
 
 	return &Result{Procedures: procedures, TypeMetas: metas, ExportedTypes: exported}, nil
+}
+
+// sourceError returns the first error of the matched packages and of what they
+// import from the main module. A matched package may compile without error and
+// still have an invalid type or constant from such an import. The error of an
+// import comes before those it causes.
+func sourceError(pkgs []*packages.Package) error {
+	var first error
+	packages.Visit(pkgs, nil, func(pkg *packages.Package) {
+		own := pkg.Module != nil && pkg.Module.Main || slices.Contains(pkgs, pkg)
+		if first == nil && own && len(pkg.Errors) > 0 {
+			first = fmt.Errorf("package %s: %s", pkg.PkgPath, pkg.Errors[0])
+		}
+	})
+	return first
 }
 
 // exportedTypes returns the exported named types declared at pkg's package
@@ -343,7 +356,8 @@ func registrations(pkg *packages.Package) ([]Procedure, []problem) {
 				continue
 			}
 			path := pkg.TypesInfo.Types[call.Args[1]].Value
-			if path == nil {
+			// The constant of a package that does not compile may have no value.
+			if path == nil || path.Kind() != constant.String {
 				report(call.Args[1].Pos(), "the path is not a constant string: %s", types.ExprString(call.Args[1]))
 				continue
 			}

@@ -690,7 +690,21 @@ func writeModule(t *testing.T, files map[string]string) string {
 			t.Fatal(err)
 		}
 	}
-	write("go.mod", "module example.test/api\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => "+filepath.ToSlash(root)+"\n")
+	write("go.mod", `module example.test/api
+
+go 1.26.12
+
+require (
+	example.test/lib v0.0.0
+	github.com/befabri/trpcgo v0.0.0
+)
+
+replace (
+	example.test/lib => ./lib
+	github.com/befabri/trpcgo => `+filepath.ToSlash(root)+`
+)
+`)
+	write("lib/go.mod", "module example.test/lib\n\ngo 1.26.12\n")
 	for name, content := range files {
 		write(name, content)
 	}
@@ -706,6 +720,7 @@ import (
 
 	"github.com/befabri/trpcgo"
 	"example.test/api/other"
+	"example.test/lib"
 )
 
 type Input struct {
@@ -720,6 +735,17 @@ func every(r *trpcgo.Router) (*trpcgo.Router, string, func(context.Context, Inpu
 
 var _ = errors.Join
 var _ = other.Register
+var _ = lib.Known
+`
+
+// brokenLibrary is a package of another module that does not compile. Its
+// constant Unknown has the type string and no value.
+const brokenLibrary = `package lib
+
+const (
+	Known          = "lib.known"
+	Unknown string = missing + "unknown"
+)
 `
 
 const otherPackage = `package other
@@ -754,6 +780,11 @@ func paths(r *trpcgo.Router, name string) error {
 	}
 	trpcgo.MustQuery(r, "user.constant", get)
 	return trpcgo.Query(every(r)) // want: the path is not a constant string: trpcgo.Query(every(r))
+}
+
+func imported(r *trpcgo.Router) {
+	trpcgo.MustQuery(r, lib.Known, get)
+	trpcgo.MustQuery(r, lib.Unknown, get) // want: the path is not a constant string: lib.Unknown
 }
 
 func values(r *trpcgo.Router) {
@@ -816,6 +847,7 @@ func comments(r *trpcgo.Router) {
 	}
 }
 `,
+		"lib/lib.go":     brokenLibrary,
 		"other/other.go": otherPackage,
 	}
 	dir := writeModule(t, files)
@@ -893,6 +925,7 @@ func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) 
 	)
 }
 `,
+		"lib/lib.go":     brokenLibrary,
 		"other/other.go": otherPackage,
 	})
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
@@ -905,6 +938,16 @@ func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) 
 	}
 	if want := []string{"kept.above", "kept.trailing", "kept.closure", "kept.joined"}; !slices.Equal(got, want) {
 		t.Errorf("procedures = %v, want %v", got, want)
+	}
+
+	// An import of the module itself that does not compile gives handlers types
+	// that say nothing, while the package that registers them compiles.
+	broken := filepath.Join(dir, "other", "other.go")
+	if err := os.WriteFile(broken, []byte("package other\n\nfunc Register(in Missing) {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := analysis.Analyze([]string{"."}, dir, analysis.Options{}); err == nil || !strings.Contains(err.Error(), broken+":3:18: undefined: Missing") {
+		t.Errorf("error = %v, want the one of %s", err, broken)
 	}
 }
 
