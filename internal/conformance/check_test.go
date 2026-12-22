@@ -45,6 +45,7 @@ const (
 	noGeneration   = "generation fails"
 	noCompile      = "the generated files do not compile"
 	noSchema       = "no schema is exported for the type"
+	unlikeEach     = "the CLI and the runtime generator write different types"
 	unlikeOutput   = "Go sends JSON that the generated type does not allow"
 	unlikeInput    = "a parsed value is not assignable to the procedure input"
 	acceptsTooFew  = "the generated type and the server accept JSON that the schema rejects"
@@ -212,6 +213,17 @@ type allowance struct {
 	why           string // the compiler's message when output is false
 }
 
+// constantKeys are the inputs with a map whose key type has constants. Only the
+// CLI reads those, and it writes a Partial record that lists them.
+var constantKeys = map[string]bool{"RoleInput": true, "ConstantKeysInput": true, "Stamp3Input": true}
+
+// sameTypes holds the types of the CLI against those of the runtime generator.
+const sameTypes = `import type { RouterInputs as CLI } from './trpc';
+import type { RouterInputs as Runtime } from '../runtime/trpc';
+export const toRuntime: Runtime['echo'] = null! as CLI['echo'];
+export const toCLI: CLI['echo'] = null! as Runtime['echo'];
+`
+
 var diagnosticLine = regexp.MustCompile(`^(\S+)/(cli|runtime)/([a-z]+)\.ts\((\d+),\d+\): error (.*)`)
 
 // compile type-checks the generated files and every JSON text as a literal of
@@ -247,6 +259,13 @@ import type { core } from 'zod';
 			}
 			files = append(files, path)
 		}
+		if generated[[2]string{report.Name, "cli"}] && generated[[2]string{report.Name, "runtime"}] && !constantKeys[report.Name] {
+			path := filepath.Join(report.Name, "cli", "same.ts")
+			if err := os.WriteFile(filepath.Join(dir, path), []byte(sameTypes), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, path)
+		}
 	}
 	args := append([]string{"--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "ES2022", "--moduleResolution", "bundler", "--pretty", "false"}, tstest.UnusedFlags...)
 	// The files are too many for a command line.
@@ -278,6 +297,8 @@ import type { core } from 'zod';
 		number, _ := strconv.Atoi(match[4])
 		message := strings.TrimSpace(match[5])
 		switch {
+		case file == "same":
+			failures = append(failures, failure{name, generator, unlikeEach, "", message})
 		case file != "check" || number < parsedLine:
 			if at := [2]string{name, generator}; !reported[at] {
 				reported[at] = true

@@ -144,6 +144,46 @@ func fill(v reflect.Value, r *rand.Rand, depth int) {
 				fill(field, r, depth+1)
 			}
 			point(field, r, depth)
+			_, rules, _ := strings.Cut(f.Tag.Get("validate"), "dive")
+			pointElements(field, strings.TrimPrefix(rules, ","), r, depth)
+		}
+	}
+}
+
+// pointElements makes no element of v nil that rules, those after dive, reject.
+// The generated type leaves null out there, and Go sends one all the same where
+// the validator never comes, as inside a map without dive.
+func pointElements(v reflect.Value, rules string, r *rand.Rand, depth int) {
+	if rules == "" {
+		return
+	}
+	if keys, rest, ok := strings.Cut(rules, "endkeys"); ok && strings.HasPrefix(keys, "keys") {
+		rules = strings.TrimPrefix(rest, ",")
+	}
+	own, below, _ := strings.Cut(rules, "dive")
+	if own == "" || strings.HasPrefix(own, "omit") {
+		own = "" // These rules accept nil.
+	}
+	each := func(element reflect.Value) {
+		if own != "" {
+			point(element, r, depth)
+		}
+		for element.Kind() == reflect.Pointer && !element.IsNil() {
+			element = element.Elem()
+		}
+		pointElements(element, strings.TrimPrefix(below, ","), r, depth)
+	}
+	switch v.Kind() {
+	case reflect.Slice, reflect.Array:
+		for i := range v.Len() {
+			each(v.Index(i))
+		}
+	case reflect.Map:
+		for _, key := range v.MapKeys() {
+			element := reflect.New(v.Type().Elem()).Elem()
+			element.Set(v.MapIndex(key))
+			each(element)
+			v.SetMapIndex(key, element)
 		}
 	}
 }

@@ -9,7 +9,8 @@
 //     accept.
 //
 // The JSON is what Go writes for values of the type, and the same with one
-// thing changed. Both generators run in both Zod styles.
+// thing changed. Both generators run in both Zod styles, and have to agree on
+// the type.
 //
 // The package inputs declares types by hand, and the package random makes
 // them up from a seed:
