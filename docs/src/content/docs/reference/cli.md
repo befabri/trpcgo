@@ -99,7 +99,7 @@ A comment on a line of its own belongs to the registration that starts on the ne
 
 The analyzer does not read test files or files that build constraints leave out. Set `GOFLAGS=-tags=name` to include the files of a build tag.
 
-A warning names each package that registers procedures and that the patterns do not match, if a matched package imports it, directly or not. Add its import path to the patterns to generate its procedures, unless the warning says why that fails. A package that no matched package imports is not loaded, so nothing is said about it.
+A warning names each package that registers procedures and that the patterns do not match, if a matched package imports it, directly or not. Add its import path to the patterns to generate its procedures. That fails if the warning says so, or if the package registers a path that conflicts with another. A package that no matched package imports is not loaded, so nothing is said about it.
 
 ## Output Paths
 
