@@ -360,7 +360,7 @@ func registrations(pkg *packages.Package) ([]Procedure, []problem) {
 				continue
 			}
 			proc := readProcedure(call, constant.StringVal(path), pkg.TypesInfo, varDefs)
-			if proc.InputType != nil && typemap.ContainsTypeParameter(proc.InputType) || typemap.ContainsTypeParameter(proc.OutputType) {
+			if proc.InputType != nil && typemap.WritesTypeParameter(proc.InputType) || typemap.WritesTypeParameter(proc.OutputType) {
 				report(call.Pos(), "the types of %q depend on a type parameter", proc.Path)
 				continue
 			}

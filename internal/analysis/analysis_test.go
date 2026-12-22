@@ -807,7 +807,25 @@ func generic[T any](r *trpcgo.Router) {
 	type Local struct{ Value T }
 	trpcgo.MustVoidQuery(r, "generic.local", func(context.Context) (Local, error) { return Local{}, nil }) // want: the types of "generic.local" depend on a type parameter
 	trpcgo.MustQuery(r, "generic.known", get)
+
+	// JSON reads neither field, so the client has neither.
+	type Hidden struct {
+		ID     string
+		value  T
+		Hidden T ` + "`json:\"-\"`" + `
+	}
+	trpcgo.MustVoidQuery(r, "generic.hidden", func(context.Context) (Hidden, error) { return Hidden{}, nil })
+	trpcgo.MustVoidQuery(r, "generic.dash", func(context.Context) (struct{ Dash T ` + "`json:\"-,\"`" + ` }, error) { panic("") }) // want: the types of "generic.dash" depend on a type parameter
+	// The Go type of an event does not hold T, and its client type names it.
+	trpcgo.MustVoidQuery(r, "generic.event", func(context.Context) (Event[T], error) { return Event[T]{}, nil }) // want: the types of "generic.event" depend on a type parameter
+	trpcgo.MustVoidQuery(r, "generic.events", func(context.Context) ([]Login[T], error) { return nil, nil }) // want: the types of "generic.events" depend on a type parameter
 }
+
+type Event[P any] = struct {
+	Payload any ` + "`tstype:\"P\"`" + `
+}
+
+type Login[P any] = Event[P]
 `,
 		"second.go": `package api
 

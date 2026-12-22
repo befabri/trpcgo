@@ -229,14 +229,29 @@ func (m *Mapper) element(t types.Type) Type {
 // instantiation inside a generic declaration's body may.
 func ContainsTypeParameter(t types.Type) bool { return holdsTypeParameter(t, nil) }
 
+// WritesTypeParameter reports whether the client type for t names a type
+// parameter of the function that uses t. It does so for an argument of an
+// alias that only a tstype tag names, and not for a field JSON never reads.
+func WritesTypeParameter(t types.Type) bool {
+	return refersToParameter(t, nil, true, make(map[types.Type]bool))
+}
+
 // holdsTypeParameter reports whether the Go type t stands for refers to
 // param, or to any type parameter if param is nil. An alias inside t can name
 // a parameter that its own type does not hold.
 func holdsTypeParameter(t types.Type, param *types.TypeParam) bool {
-	return refersToParameter(t, param, make(map[types.Type]bool))
+	return refersToParameter(t, param, false, make(map[types.Type]bool))
 }
 
-func refersToParameter(t types.Type, param *types.TypeParam, seen map[types.Type]bool) bool {
+func refersToParameter(t types.Type, param *types.TypeParam, written bool, seen map[types.Type]bool) bool {
+	if alias, ok := t.(*types.Alias); ok && written {
+		for arg := range alias.TypeArgs().Types() {
+			if refersToParameter(arg, param, written, seen) {
+				return true
+			}
+		}
+		return refersToParameter(alias.Rhs(), param, written, seen)
+	}
 	t = types.Unalias(t)
 	if seen[t] {
 		return false
@@ -247,25 +262,29 @@ func refersToParameter(t types.Type, param *types.TypeParam, seen map[types.Type
 		return param == nil || t == param
 	case *types.Named:
 		for arg := range t.TypeArgs().Types() {
-			if refersToParameter(arg, param, seen) {
+			if refersToParameter(arg, param, written, seen) {
 				return true
 			}
 		}
 		// A type declared inside a function may use the function's parameters.
 		if obj := t.Obj(); obj.Pkg() != nil && obj.Parent() != obj.Pkg().Scope() {
-			return refersToParameter(t.Underlying(), param, seen)
+			return refersToParameter(t.Underlying(), param, written, seen)
 		}
 	case *types.Pointer:
-		return refersToParameter(t.Elem(), param, seen)
+		return refersToParameter(t.Elem(), param, written, seen)
 	case *types.Slice:
-		return refersToParameter(t.Elem(), param, seen)
+		return refersToParameter(t.Elem(), param, written, seen)
 	case *types.Array:
-		return refersToParameter(t.Elem(), param, seen)
+		return refersToParameter(t.Elem(), param, written, seen)
 	case *types.Map:
-		return refersToParameter(t.Key(), param, seen) || refersToParameter(t.Elem(), param, seen)
+		return refersToParameter(t.Key(), param, written, seen) || refersToParameter(t.Elem(), param, written, seen)
 	case *types.Struct:
 		for i := 0; i < t.NumFields(); i++ {
-			if refersToParameter(t.Field(i).Type(), param, seen) {
+			_, _, skip := ParseJSONTag(t.Tag(i))
+			if written && (skip || !t.Field(i).Exported() && !t.Field(i).Embedded()) {
+				continue
+			}
+			if refersToParameter(t.Field(i).Type(), param, written, seen) {
 				return true
 			}
 		}
