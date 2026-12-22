@@ -426,7 +426,9 @@ func applyZodArrayRules(base string, field typemap.Field, style typemap.ZodStyle
 	// A zero value skips the rules after the tag, dive included, and still has
 	// to be of the Go wire type, with its bounds and known keys. The rules
 	// before the tag apply to it.
-	tests := []string{"value != null", zodWireCheck(field, "value", "[]", style, checks) + " === undefined", zodOmissionZero(field, omitted, "value")}
+	// Most values are not zero, which shows at once. The wire check walks all of
+	// a value, at every level of a nested one.
+	tests := []string{"value != null", zodOmissionZero(field, omitted, "value"), zodWireCheck(field, "value", "[]", style, checks) + " === undefined"}
 	if field.Go().ArrayLen != nil {
 		before := slices.IndexFunc(field.Validate, func(rule typemap.ValidateRule) bool { return rule.Tag == omitted })
 		if predicate := zodArrayRuleProgram(field, field.Validate[:before], "value", zero); predicate != "true" {
