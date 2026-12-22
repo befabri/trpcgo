@@ -184,15 +184,18 @@ func zodArrayTypes(declarations []typemap.TypeDef, defs map[string]typemap.TypeD
 	var visitField func(typemap.Field, bool, []string)
 	visitDefinition := func(def typemap.TypeDef, context bool, params []string) {
 		for _, field := range def.Fields {
-			if field.ZodOmit || zodTaggedUnknown(field) {
+			collection := zodTaggedCollection(field)
+			if field.ZodOmit || zodTaggedUnknown(field) || collection {
 				if public.arrays == nil {
 					public.arrays = newGoArrayPlan(declarations)
 					public.types = make(map[string]typemap.TypeDef)
 				}
 				visitType(public.fieldType(field, context), publicView, public.references(params))
-			} else {
-				visitField(field, context, params)
+				if !collection {
+					continue
+				}
 			}
+			visitField(field, context, params)
 		}
 		if def.Kind != typemap.TypeDefInterface {
 			visitField(declaredField(def), context, params)
@@ -281,7 +284,11 @@ func shapeFields(fields []typemap.Field, context, wireOnly bool, variants zodVar
 			continue
 		}
 		scope, _ := typemap.FieldValidationScope(f)
-		out[i].Tree = zodArrayScopedShape(f, scope, context, wireOnly, variants)
+		if zodTaggedUnknown(f) || zodTaggedCollection(f) {
+			out[i].Tree = variants.passthrough.fieldType(f, context)
+		} else {
+			out[i].Tree = zodArrayScopedShape(f, scope, context, wireOnly, variants)
+		}
 		if wireOnly {
 			f.ValidateOmitempty = false
 		}

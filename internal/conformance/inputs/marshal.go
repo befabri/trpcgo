@@ -31,6 +31,7 @@ func init() {
 		judge.OneWay[UUIDPointerInput](), judge.OneWay[AppendedInput](), judge.OneWay[EmbedsTwoTextsInput](),
 		judge.Of[SameUUIDInput](`{"a":"f47ac10b-58cc-4372-a567-0e02b2c3d479","b":"00000000-0000-0000-0000-000000000000"}`),
 		judge.Of[LaterSeverityInput](`{"from":"s3","to":"s0"}`, `{"from":"s0","to":"s3"}`),
+		judge.Of[TaggedListsInput](), judge.Of[TaggedRingInput](),
 		judge.Of[UniquePillsInput](), judge.Of[UniqueShadesInput](), judge.Of[UniqueBoxesInput](),
 	)
 }
@@ -298,4 +299,27 @@ type UniqueBoxesInput struct {
 	Whole  []PillBox `json:"whole" validate:"unique"`
 	ByName []PillBox `json:"byName" validate:"unique=Name"`
 	ByPill []PillBox `json:"byPill" validate:"unique=Pill"`
+}
+
+// Price is an amount that a tag describes.
+type Price struct {
+	Text string `json:"text"`
+}
+
+// TaggedListsInput: a parsed list has the type of the tag, as a single value
+// has.
+type TaggedListsInput struct {
+	One    Pill            `json:"one" tstype:"string"`
+	List   []Pill          `json:"list" tstype:"string[]"`
+	By     map[string]Pill `json:"by" tstype:"Record<string, string>" validate:"min=0"`
+	Grid   [][]Pill        `json:"grid,omitempty" tstype:"string[][]" validate:"omitempty,dive,min=1"`
+	Pair   [2]Pill         `json:"pair" tstype:"string[]"`
+	Prices []Price         `json:"prices" tstype:"Price[]"`
+}
+
+// TaggedRingInput needs its type written out in the schema.
+type TaggedRingInput struct {
+	One  Pill             `json:"one" tstype:"string"`
+	List []Pill           `json:"list" tstype:"string[]"`
+	Next *TaggedRingInput `json:"next,omitempty"`
 }

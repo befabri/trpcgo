@@ -140,6 +140,7 @@ func WriteZodSchemas(w io.Writer, procs []ProcEntry, declarations []typemap.Type
 	writeZodArrayHelpers(&body, plan.Order, defsByName)
 	writeZodArrayRuleHelpers(&body, plan.Order, defsByName)
 	writeZodRefinementHelpers(&body)
+	writeZodTypedHelper(&body, style)
 	writeZodShapeTypes(&body, plan, defsByName, zodVariants{contexts: arrayContexts, unvalidated: unvalidated, collections: collections, passthrough: passthrough})
 
 	schema := func(e zodSchemaEmitter, def typemap.TypeDef) {
@@ -485,6 +486,43 @@ func (e zodSchemaEmitter) publicType(f typemap.Field) string {
 func zodTaggedUnknown(f typemap.Field) bool {
 	tag, tagged := f.Tree.(typemap.Opaque)
 	return tagged && tag.Source != "unknown" && !f.ZodOmit && !f.JSONString && (f.Primitive() == "unknown" || f.Go().GoKind == typemap.KindJSON)
+}
+
+// zodTaggedCollection reports whether a tstype tag gives f, a list or a map, a
+// type its schema cannot return: elements that accept any JSON, or a null.
+func zodTaggedCollection(f typemap.Field) bool {
+	tag, tagged := f.Tree.(typemap.Opaque)
+	if !tagged || tag.Source == "unknown" || f.ZodOmit || f.JSONString || typemap.ByMethod(f.Go().GoKind) {
+		return false
+	}
+	for element := f.Go().Element; element != nil; {
+		info := typemap.Info(element)
+		if info.IsPointer || typemap.AcceptsAnyJSON(info.GoKind) {
+			return true
+		}
+		element = info.Element
+	}
+	return false
+}
+
+// typed gives the parsed value of schema, that of f, the type of the tag on f.
+func (e zodSchemaEmitter) typed(schema string, f typemap.Field) string {
+	if !zodTaggedCollection(f) {
+		return schema
+	}
+	return "$trpcgoTyped<" + e.publicType(f) + ">(" + schema + ")"
+}
+
+func writeZodTypedHelper(m *zodModule, style typemap.ZodStyle) {
+	schema := "z.ZodType"
+	if style == typemap.ZodMini {
+		schema = "z.ZodMiniType"
+	}
+	m.addSource(`// A tstype tag says more about a value than its schema checks.
+function $trpcgoTyped<T>(schema: z.core.$ZodType) {
+  return schema as unknown as ` + schema + `<T, T>;
+}
+`)
 }
 
 // structRuleChecks renders the configured struct-level rules of the named
@@ -847,7 +885,7 @@ func (e zodSchemaEmitter) scopedFieldToZod(f typemap.Field, scope typemap.Valida
 		child := typemap.Field{Tree: a.Elem}
 		base = zodWrapFixedArray(base, f, child)
 	}
-	return wrap(base)
+	return wrap(e.typed(base, f))
 }
 
 func schemaContainer(f typemap.Field, scope typemap.ValidationScope) typemap.Type {
