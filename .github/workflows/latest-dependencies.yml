@@ -21,7 +21,7 @@ jobs:
   test:
     name: Test with latest dependencies
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -50,6 +50,12 @@ jobs:
       - name: Test example server and Go validation contracts
         working-directory: examples/start-trpc/server
         run: go test -count=1 ./...
+
+      # The run number is a new seed every week. A failure prints how to run
+      # its type again.
+      - name: Check generated files of random types against Go
+        working-directory: internal/conformance
+        run: go test -count=1 -timeout 30m . -seed ${{ github.run_number }} -types 3000
 
   # go.mod requires a Go release with no known vulnerability trpcgo can reach.
   # Advisories appear after a release is tagged, so this job checks that Go
