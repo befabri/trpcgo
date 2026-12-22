@@ -969,6 +969,18 @@ func almost(r *trpcgo.Router) {
 	// next: "/* trpcgo:skip */" is not the comment //trpcgo:skip
 	/* trpcgo:skip */
 	trpcgo.MustQuery(r, "almost.block", get)
+	// next: "//trpcgo :skip" is not the comment //trpcgo:skip
+	//trpcgo :skip
+	trpcgo.MustQuery(r, "almost.before", get)
+	// next: "//trpcgo : skip" is not the comment //trpcgo:skip
+	//trpcgo : skip
+	trpcgo.MustQuery(r, "almost.around", get)
+	// next: "// trpcgo :skip" is not the comment //trpcgo:skip
+	// trpcgo :skip
+	trpcgo.MustQuery(r, "almost.spaces", get)
+	// next: "//trpcgo:skip-ci" is not the comment //trpcgo:skip
+	//trpcgo:skip-ci
+	trpcgo.MustQuery(r, "almost.longer", get)
 	// next: "//trpcgo:ignore" is not the comment //trpcgo:skip
 	//trpcgo:ignore
 	trpcgo.MustQuery(r, "almost.unknown", get)
