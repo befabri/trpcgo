@@ -358,6 +358,7 @@ func TestTagReferencesAreRenamed(t *testing.T) {
 // stands in an alias whose type parameters are the outer names, and must be
 // the type the renaming gives.
 func TestTagReferencesAgreeWithTypeScript(t *testing.T) {
+	t.Parallel()
 	outer := map[string]string{"K": "'k'", "V": "{ v: 1 }", "T": "string[]", "Item": "$Item"}
 	rename := func(name string) string {
 		if to, ok := outer[name]; ok {

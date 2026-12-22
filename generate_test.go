@@ -469,6 +469,7 @@ func TestGenericSchemaNamesMatchReflection(t *testing.T) {
 // positive and negative assertions instead of a snapshot, so a formatting
 // change passes and a weakened type fails.
 func TestGeneratedClientContracts(t *testing.T) {
+	t.Parallel()
 	fixture := filepath.Join("testdata", "typecontracts")
 	for _, static := range []bool{false, true} {
 		t.Run(mapperName(static), func(t *testing.T) {
@@ -737,6 +738,7 @@ func TestGeneratedSizeFollowsTheTypes(t *testing.T) {
 }
 
 func TestGenerateDisambiguatesSamePackageNames(t *testing.T) {
+	t.Parallel()
 	forEachGeneration(t, func(t *testing.T, mini, static bool) {
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
@@ -820,6 +822,7 @@ type (
 )
 
 func TestGenerateMutualRecursiveEmbedding(t *testing.T) {
+	t.Parallel()
 	r := trpcgo.NewRouter()
 	trpcgo.MustQuery(r, "check", func(_ context.Context, in CompositionExtendsA) (CompositionExtendsA, error) { return in, nil })
 	trpcgo.MustQuery(r, "b", func(_ context.Context, in CompositionExtendsB) (CompositionExtendsB, error) { return in, nil })
@@ -1010,6 +1013,7 @@ func main() {
 }
 
 func TestGenerateExcludedFieldDominance(t *testing.T) {
+	t.Parallel()
 	r := trpcgo.NewRouter()
 	trpcgo.MustVoidQuery(r, "check", func(context.Context) (CompositionHiddenDerived, error) { return CompositionHiddenDerived{}, nil })
 	trpcgo.MustVoidQuery(r, "extended", func(context.Context) (CompositionHiddenExtended, error) { return CompositionHiddenExtended{}, nil })
@@ -1053,6 +1057,7 @@ for (const schema of [CompositionHiddenDerivedSchema, CompositionHiddenExtendedS
 }
 
 func TestStaticFieldComposition(t *testing.T) {
+	t.Parallel()
 	// Type-check the same fixture file so reflection and go/types see identical types.
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "testdata/fieldcomposition/types.go", nil, 0)
@@ -1127,6 +1132,7 @@ type GenRecursive[T any] struct {
 }
 
 func TestGenerateRecursiveGenericContracts(t *testing.T) {
+	t.Parallel()
 	for _, mini := range []bool{false, true} {
 		t.Run(zodStyleName(mini), func(t *testing.T) {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -1334,6 +1340,7 @@ if (InputSchema.safeParse({ ...input, needed: { ID: 'one' } }).success) throw ne
 // alias does not stand for what Go sends, the tag names that type instead, as
 // a field of the parameter's type does.
 func TestTagArgumentFollowsAliasOverBytes(t *testing.T) {
+	t.Parallel()
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
@@ -1462,6 +1469,7 @@ export const checks: [
 // The argument of a tag can lead to instances that no field holds. Each is
 // written from its Go type, however many aliases lie between.
 func TestTagArgumentsFollowAliasChains(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	symlinkNodeModules(t, dir)
 	writeTestSources(t, dir, map[string]string{"fixture.go": `package fixture
@@ -1489,6 +1497,7 @@ export const bytes: Equal<Input['x']['p']['g']['p']['h']['p']['i'], string> = tr
 // there. Declarations with different constraints share both. An alias of an
 // instance keeps the arguments it was declared with.
 func TestSharedDeclarationsKeepConstraints(t *testing.T) {
+	t.Parallel()
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
@@ -1548,6 +1557,7 @@ export const checks: [
 // an instance of one, such as type P *List[P], says what the instance stands
 // for, or the alias would refer to itself in a circle.
 func TestRecursivePointersToInstancesCompile(t *testing.T) {
+	t.Parallel()
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)

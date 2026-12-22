@@ -358,6 +358,7 @@ func TestWatchGenerateLoopStopsWhenDoneCloses(t *testing.T) {
 }
 
 func TestGenerateLoadsValidationConfigurationOnEveryPass(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "validation.json")
 	typesPath, zodPath := filepath.Join(dir, "trpc.ts"), filepath.Join(dir, "schemas.ts")

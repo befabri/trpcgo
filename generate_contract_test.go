@@ -22,12 +22,14 @@ import (
 
 // The complete corpus runs in one module to expose interactions between helpers.
 func TestZodValidationContract(t *testing.T) {
+	t.Parallel()
 	testZodValidationCases(t, validationcontract.Cases(), inputPolicyAssertions)
 }
 
 // This module has no fixed arrays. Quoted decoding and scalar refinements
 // must work without the fixed-array helpers being pulled in by another input.
 func TestZodQuotedWireContract(t *testing.T) {
+	t.Parallel()
 	cases := slices.Concat(validationcontract.WireCases, validationcontract.ScalarBoundaryCases, validationcontract.CrossFieldOmissionCases)
 	runZodContract(t, zodContract{cases: cases, absent: []string{"function $goFixedArray"}})
 }
@@ -70,6 +72,7 @@ type NumericTagNumberInput struct {
 
 // numeric on a Go number must compile and keep rejecting nonnumeric object input.
 func TestZodNumericTagContract(t *testing.T) {
+	t.Parallel()
 	for _, mini := range []bool{false, true} {
 		t.Run(zodStyleName(mini), func(t *testing.T) {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -115,6 +118,7 @@ if (typeof unvalidated.id !== 'object') throw new Error('omitted field unexpecte
 `
 
 func TestZodIntegerMapDecodingContract(t *testing.T) {
+	t.Parallel()
 	runTypeGraphContract(t, []string{"IntegerMapInput"}, integerMapContractScript)
 }
 
@@ -163,6 +167,7 @@ for (const values of [{'128':1}, {'-129':1}, {'1':128}, {'1':'bad'}, {'1':1.5}])
 // Named constants come from static analysis only, so this contract has no
 // reflection leg. Accepted values must decode to the same Go value as the input.
 func TestZodDecodedNamedEnumContract(t *testing.T) {
+	t.Parallel()
 	pkg := typeGraphPackage(t)
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		mapper := typemap.NewMapper(map[string]typemap.TypeMeta{
@@ -204,6 +209,7 @@ func TestZodDecodedNamedEnumContract(t *testing.T) {
 // unnamed scalar, whether constants make the type a union or not. The named
 // type itself stays open. Static analysis alone knows the constants.
 func TestZodOneofNarrowsNamedScalars(t *testing.T) {
+	t.Parallel()
 	pkg := typeGraphPackage(t)
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		mapper := typemap.NewMapper(map[string]typemap.TypeMeta{
@@ -285,6 +291,7 @@ console.log(JSON.stringify(results));
 // Integer-key maps must work in a module without fixed arrays. All other
 // regression cases also run in the combined corpus.
 func TestZodIntegerMapObjectContract(t *testing.T) {
+	t.Parallel()
 	testZodValidationCases(t, validationcontract.MapDecodingCases, mapObjectAssertions)
 }
 
@@ -319,6 +326,7 @@ for (const values of [null, [], 'wrong', 1, { 'invalid': 1 }, { '1': 'wrong' }])
 
 // Array padding and zero-value omission also run without integer-map schemas.
 func TestZodFixedArrayContract(t *testing.T) {
+	t.Parallel()
 	testZodValidationCases(t, slices.Concat(validationcontract.FixedArrayCases, validationcontract.ArrayZeroCases), fixedArrayContextAssertions, arrayZeroContextAssertions)
 }
 
@@ -362,6 +370,7 @@ assertArray(allocatedOuter.values[0]?.name === undefined && allocatedOuter.value
 `
 
 func TestZodFixedArrayClientContract(t *testing.T) {
+	t.Parallel()
 	pkg := validationContractTypes(t)
 	forEachGeneration(t, func(t *testing.T, mini, static bool) {
 		dir := t.TempDir()
@@ -496,6 +505,7 @@ void nullable; void nilElement;
 // contract now verifies successful TS compilation, inferred recursive types,
 // and validation of nested values with both mappers and Zod variants.
 func TestZodRecursiveContainerContract(t *testing.T) {
+	t.Parallel()
 	script := `
 import { RecursiveInputSchema, RecursiveMapSchema, RecursiveSliceSchema } from './schemas';
 import type { RecursiveInput } from './trpc';
@@ -548,6 +558,7 @@ void [label, wrong];
 }
 
 func TestZodConcreteGenericContract(t *testing.T) {
+	t.Parallel()
 	script := `
 import { GenericInputSchema } from './schemas';
 import type { GenericInput } from './trpc';
@@ -571,6 +582,7 @@ void [text,number,wrong];
 // The static mapper binds free uses of a type parameter to its argument.
 // Reflection does not retain the parameter name in a tstype tag.
 func TestZodOmittedOverrideNamesTypeParameter(t *testing.T) {
+	t.Parallel()
 	script := `
 import type { output } from 'zod';
 import { PageInputSchema } from './schemas';
@@ -600,6 +612,7 @@ void [assigned, items, first, pick, byKey, element, declared];
 // leaves the name unknown. The argument a tag takes is written as a field of
 // its type is. Reflection does not retain the parameter name in a tstype tag.
 func TestZodTagArgumentsFollowTheirDeclaration(t *testing.T) {
+	t.Parallel()
 	script := `
 import type { output } from 'zod';
 import { ScopedInputSchema } from './schemas';
@@ -643,6 +656,7 @@ void [items, counts, plain, promoted, other, shared, pointer, parsedPointer, byt
 // writes the instance out too. No generated file may name the parameter
 // outside the declaration that has it.
 func TestZodNestedTagArgumentsNameNoParameter(t *testing.T) {
+	t.Parallel()
 	script := `
 import { NestedTagInputSchema } from './schemas';
 import type { NestedTagInput, ScopeItem } from './trpc';
@@ -669,6 +683,7 @@ void [loop, boxed, twice];
 }
 
 func TestZodAnonymousMetadataContract(t *testing.T) {
+	t.Parallel()
 	script := `
 import { InlineInputSchema } from './schemas';
 const input = { optionalName:'',details:{count:1,name:'ok',low:1,high:2},items:[{name:'ok'}],map:{one:{count:1}} };
@@ -694,6 +709,7 @@ void [name,secret];
 }
 
 func TestZodEnumReferencesAndSparseKeysContract(t *testing.T) {
+	t.Parallel()
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		pkg := typeGraphPackage(t)
 		mapper := typemap.NewMapper(map[string]typemap.TypeMeta{
@@ -738,6 +754,7 @@ void open;
 // A named constant type's raw JSON check follows its Go kind: a boolean
 // constant type accepts JSON booleans, and an int8 one keeps its bounds.
 func TestZodNamedConstantWireKinds(t *testing.T) {
+	t.Parallel()
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		pkg := typeGraphPackage(t)
 		mapper := typemap.NewMapper(map[string]typemap.TypeMeta{
@@ -766,6 +783,7 @@ for (const raw of ['{"flag":1,"level":1}', '{"flag":"true","level":1}', '{"flag"
 }
 
 func TestZodGenericProcedureInputIdentity(t *testing.T) {
+	t.Parallel()
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		pkg := typeGraphPackage(t)
 		mapper := typemap.NewMapper(nil)
@@ -853,6 +871,7 @@ void [assigned, same, element, entry, scalar, dropped];
 }
 
 func TestZodOmittedSpecializationsMatchClient(t *testing.T) {
+	t.Parallel()
 	script := `
 import { OmittedPacketInputSchema } from './schemas';
 import type { OmittedPacketInput } from './trpc';
@@ -949,6 +968,7 @@ void [narrowValue,wideValue,childValue,mapValue,wrong];
 }
 
 func TestZodValidationDiagnosticsAgreeAcrossMappers(t *testing.T) {
+	t.Parallel()
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		pkg := typeGraphPackage(t)
 		mapper := typemap.NewMapper(nil)

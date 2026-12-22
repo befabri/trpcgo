@@ -87,6 +87,7 @@ func fixtureZodInputs(t *testing.T, name string) ([]codegen.ProcEntry, []typemap
 // Exported types no procedure mentions validate as inputs would, including
 // the concrete instantiation behind an alias and the types a root reaches.
 func TestZodSchemaForExportedTypes(t *testing.T) {
+	t.Parallel()
 	result, err := analysis.Analyze([]string{"."}, testdataDir("protocol"), analysis.Options{ExportedTypes: true})
 	if err != nil {
 		t.Fatal(err)

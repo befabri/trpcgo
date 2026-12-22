@@ -302,6 +302,7 @@ func TestWriteIfChangedCreatesAndSkipsUnchangedContent(t *testing.T) {
 }
 
 func TestRegenerateFromSourceWritesMiniZodWithTypedInputs(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	typesOut := filepath.Join(dir, "router.ts")
 	zodOut := filepath.Join(dir, "schemas.ts")
@@ -567,6 +568,7 @@ func TestWatcherPreservesValidationConfiguration(t *testing.T) {
 }
 
 func TestRegenerateFromSourceUsesValidationConfiguration(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	opts := watchOpts{dir: filepath.Join(watchAnalysisFixtureDir(t, "basic"), "..", "..", "..", "..", "testdata", "validationconfig"), patterns: []string{"."}, output: filepath.Join(dir, "trpc.ts"), zodOutput: filepath.Join(dir, "schemas.ts"), zodAllowUnknownFields: true, zodValidation: zodconfig.Config{TagName: "binding", Aliases: map[string]string{"requiredText": "required,min=2", "afterStart": "gtfield=Start", "nonemptyList": "min=1,dive,required"}}}
 	regenerateFromSource(opts)

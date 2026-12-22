@@ -293,6 +293,7 @@ func TestZodKeepsSafeUntranslatedKinds(t *testing.T) {
 // its import path, which the build records. Each qualifier of the main
 // package is rewritten, including private members. Quoted tags keep their text.
 func TestReflectTypeIDNamesTheMainPackageByItsImportPath(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ pkgPath, name, mainPath, want string }{
 		{"main", "Box[main.Item]", "example.com/app", "example.com/app.Box[example.com/app.Item]"},
 		{"main", "Pair[map[string]*main.Item,[]main.Other]", "example.com/app", "example.com/app.Pair[map[string]*example.com/app.Item,[]example.com/app.Other]"},

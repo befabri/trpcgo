@@ -299,6 +299,7 @@ func TestGenerateEnhancedDiveArray(t *testing.T) {
 }
 
 func TestZodSchemaFromEnhanced(t *testing.T) {
+	t.Parallel()
 	dir := testdataDir("enhanced")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
@@ -331,6 +332,7 @@ func TestZodSchemaFromEnhanced(t *testing.T) {
 }
 
 func TestZodMiniOutput(t *testing.T) {
+	t.Parallel()
 	dir := testdataDir("enhanced")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
@@ -1131,6 +1133,7 @@ func TestZodOmitTypeParameterShadowsGeneratedType(t *testing.T) {
 // The declaration of an omitted field keeps its type arguments and its
 // partial bases. A base without an object shape leaves the type unknown.
 func TestZodOmitKeepsInheritance(t *testing.T) {
+	t.Parallel()
 	text := typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}
 	extends := func(base typemap.Type) []typemap.Extend { return []typemap.Extend{{Base: base}} }
 	omitted := func(name, id string, args ...typemap.Type) typemap.Field {
@@ -1196,6 +1199,7 @@ void [element, partial, note, scalar, zone];
 }
 
 func TestZodOmitE2E(t *testing.T) {
+	t.Parallel()
 	dir := testdataDir("zodomit")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
@@ -1330,6 +1334,7 @@ func TestPrepareExportedTypeRootsAcrossPackages(t *testing.T) {
 // Doc comments and tsdoc tags are copied into JSDoc, where "*/" would end the
 // block comment and run the rest of the text as code.
 func TestJSDocKeepsCommentsInert(t *testing.T) {
+	t.Parallel()
 	injected := "Kind */ (globalThis as any).injected = true; /* x"
 	defs := []typemap.TypeDef{
 		{Name: "Kind", Kind: typemap.TypeDefUnion, Comment: injected, UnionMembers: []string{`"a"`}},
@@ -1361,6 +1366,7 @@ if ((globalThis as any).injected || item.kind !== "a") throw new Error("a doc co
 }
 
 func TestWriteTypesDeclaresNoRouter(t *testing.T) {
+	t.Parallel()
 	gen := prepareWithExportedTypes(t, testdataDir("protocol"), ".")
 	var buf bytes.Buffer
 	if err := codegen.WriteTypes(&buf, gen.Defs); err != nil {
@@ -1400,6 +1406,7 @@ if (envelope.route.hop !== beats.count) throw new Error("unreachable");
 // Roots a procedure already reaches leave the router untouched, and an output
 // type gains a schema only as a root.
 func TestExportedTypesComposeWithProcedures(t *testing.T) {
+	t.Parallel()
 	plain := func() *codegen.GenerateResult {
 		result, err := analysis.Analyze([]string{"."}, testdataDir("basic"), analysis.Options{})
 		if err != nil {
@@ -1444,6 +1451,7 @@ func TestExportedTypesComposeWithProcedures(t *testing.T) {
 // reserved, so no Go type can take it. A helper added without reserving its
 // name fails here.
 func TestGeneratedDeclarationsAreReserved(t *testing.T) {
+	t.Parallel()
 	result, err := analysis.Analyze([]string{"."}, testdataDir("reservednames"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -1501,6 +1509,7 @@ func TestGeneratedDeclarationsAreReserved(t *testing.T) {
 // keywords and the generated AppRouter and $GoWire declarations produce
 // files that compile and validate.
 func TestReservedTypeNamesGenerateValidTypeScript(t *testing.T) {
+	t.Parallel()
 	result, err := analysis.Analyze([]string{"."}, testdataDir("reservednames"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -1560,6 +1569,7 @@ for (const invalid of [{ ...record, id: "" }, { ...record, errors: [{ message: "
 // exempts it from noUnusedLocals and noUnusedParameters. Strings, comments
 // and property names that merely spell a parameter do not count as a use.
 func TestTypeParametersMarkUnusedParameters(t *testing.T) {
+	t.Parallel()
 	defs := []typemap.TypeDef{
 		{Name: "Kind", Kind: typemap.TypeDefUnion, TypeParams: []string{"P"}, UnionMembers: []string{`"queued"`, `"P"`}, Underlying: typemap.Prim{Name: "string"}},
 		{Name: "ID", Kind: typemap.TypeDefAlias, TypeParams: []string{"T"}, Alias: typemap.Prim{Name: "string"}},
@@ -1613,6 +1623,7 @@ export type Use = [Kind<number>, ID<string>, List<number>, Box<boolean, string>,
 // the ones newer than its own tables. The types are built here because an
 // older Go cannot parse source that names them.
 func TestGeneratedNamesAreTypeScriptIdentifiers(t *testing.T) {
+	t.Parallel()
 	const newer = "\u1C89" // CYRILLIC CAPITAL LETTER TJE, from Unicode 16
 	pkg := types.NewPackage("example.com/names", "names")
 	named := func(name string, underlying types.Type) *types.Named {
@@ -1678,6 +1689,7 @@ if (Input_u1C89Schema.safeParse({ ...input, name: "" }).success) throw new Error
 // The Zod module keeps the private declarations made for it, such as the
 // shape type of a recursive type and the helpers of a fixed array.
 func TestZodModuleDeclaresNonASCIITypeNames(t *testing.T) {
+	t.Parallel()
 	pkg := types.NewPackage("example.com/menú", "menu")
 	named := func(name string) *types.Named {
 		return types.NewNamed(types.NewTypeName(token.NoPos, pkg, name, nil), nil, nil)
@@ -1730,6 +1742,7 @@ if (MenúSchema.safeParse({ ...valid, cafes: [{ nombre: "c" }, { nombre: "" }] }
 // types again from what the schemas know. An alias of a generic instantiation
 // is known to them under its specialization's name, which is no public type.
 func TestAliasOfGenericInstanceKeepsItsPublicType(t *testing.T) {
+	t.Parallel()
 	pkg := types.NewPackage("example.com/pages", "pages")
 	field := func(name string, t types.Type) *types.Var { return types.NewField(token.NoPos, pkg, name, t, false) }
 	user := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "User", nil), types.NewStruct([]*types.Var{
@@ -1770,6 +1783,7 @@ func TestAliasOfGenericInstanceKeepsItsPublicType(t *testing.T) {
 // imports it uses, also where a template literal holds text that would start
 // a comment or a string in code.
 func TestZodModuleKeepsImportsUsedAfterTemplateText(t *testing.T) {
+	t.Parallel()
 	program, err := typemap.CompileValidation(zodconfig.Config{
 		Imports: map[string]string{"hosts": "./hosts", "names": "./names"},
 		Rules: map[string]zodconfig.Rule{
@@ -1813,6 +1827,7 @@ if (LinkSchema.safeParse({ url: "https://example.com/a", name: "don't" }).succes
 // A tstype tag hides the parameter from the declaration alone, and a schema
 // written for that type would name one that does not exist.
 func TestExportedGenericTypesGetSchemasWithoutParameters(t *testing.T) {
+	t.Parallel()
 	gen := prepareWithExportedTypes(t, testdataDir("genericscalars"), ".")
 	for _, root := range []string{"Tagged", "Inline", "Dropped", "ReadOnly"} {
 		if !slices.Contains(gen.Roots, root) {
@@ -1852,6 +1867,7 @@ func TestExportedGenericTypesGetSchemasWithoutParameters(t *testing.T) {
 // like the fixed Zod helpers generate files that compile, also under
 // noUnusedLocals and noUnusedParameters for the types, and validate.
 func TestGenericBasicTypesGenerateValidTypeScript(t *testing.T) {
+	t.Parallel()
 	result, err := analysis.Analyze([]string{"."}, testdataDir("genericscalars"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)

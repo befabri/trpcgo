@@ -29,6 +29,7 @@ func (w failingWriter) Write([]byte) (int, error) {
 }
 
 func TestWriteEnumsEndToEnd(t *testing.T) {
+	t.Parallel()
 	dir := testdataDir("crosspkg")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {

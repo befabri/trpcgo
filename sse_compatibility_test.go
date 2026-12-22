@@ -19,6 +19,7 @@ import (
 )
 
 func TestSSETrackedClientTypes(t *testing.T) {
+	t.Parallel()
 	var static bytes.Buffer
 	result, err := analysis.Analyze([]string{"."}, filepath.Join("testdata", "ssecompat"), analysis.Options{})
 	if err != nil {
@@ -85,6 +86,7 @@ const intEvent: RouterOutputs['bInt'] = { ID: '43', Retry: 5000, Data: 99 };
 }
 
 func TestSSETrackedPrimitiveReflectionOrder(t *testing.T) {
+	t.Parallel()
 	for _, intFirst := range []bool{false, true} {
 		name := "string-first"
 		if intFirst {
@@ -116,6 +118,7 @@ func TestSSETrackedPrimitiveReflectionOrder(t *testing.T) {
 // TestSSEClientCompatibility feeds real handler output through the installed
 // tRPC client; an EventSource stub replaces only network delivery.
 func TestSSEClientCompatibility(t *testing.T) {
+	t.Parallel()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node not available")

@@ -27,6 +27,7 @@ import (
 )
 
 func TestZodRecursiveBaseExtension(t *testing.T) {
+	t.Parallel()
 	for _, mini := range []bool{false, true} {
 		t.Run(zodStyleName(mini), func(t *testing.T) {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -55,6 +56,7 @@ if (forward.safeParse({ value: 'x', children: [{ value: 1, children: [] }] }).su
 }
 
 func TestZodFlattenedBaseRefinements(t *testing.T) {
+	t.Parallel()
 	for _, mini := range []bool{false, true} {
 		t.Run(zodStyleName(mini), func(t *testing.T) {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -75,6 +77,7 @@ if (nested.safeParse({ 'lower-bound': 10, 'upper-bound': 1, label: 2 }).success)
 }
 
 func TestZodEnumConstraintComposition(t *testing.T) {
+	t.Parallel()
 	for _, mini := range []bool{false, true} {
 		t.Run(zodStyleName(mini), func(t *testing.T) {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -114,6 +117,7 @@ type InheritanceOrderSlot struct {
 // A fixed-array element matches keys to fields exactly, promoted fields
 // included, so safeParse rejects a case variant as strict input does.
 func TestZodFixedArrayElementsMatchKeysExactly(t *testing.T) {
+	t.Parallel()
 	r := trpcgo.NewRouter()
 	trpcgo.MustQuery(r, "outer", func(context.Context, InheritanceOrderSlot) (string, error) { return "", nil })
 	_, err := r.RawCall(t.Context(), "outer", json.RawMessage(`{"slot":[{"Ab":7,"ab":1,"arr":[1,2]}]}`))
@@ -143,6 +147,7 @@ type GoDecodingInput struct {
 // Fixed arrays need Go decoding, but only for their own fields. Exported
 // object schemas stay plain objects with the full object API.
 func TestZodGoDecodingKeepsPlainObjectSchemas(t *testing.T) {
+	t.Parallel()
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
 		trpcgo.MustQuery(r, "decoding", func(context.Context, GoDecodingInput) (string, error) { return "", nil })
@@ -207,6 +212,7 @@ type NestedTrackedInput struct {
 }
 
 func TestZodNestedTrackedInput(t *testing.T) {
+	t.Parallel()
 	for _, mini := range []bool{false, true} {
 		t.Run(zodStyleName(mini), func(t *testing.T) {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -255,6 +261,7 @@ type ZodContainerLeaf struct {
 }
 
 func TestZodCaseChecksRuntime(t *testing.T) {
+	t.Parallel()
 	for _, mini := range []bool{false, true} {
 		t.Run(zodStyleName(mini), func(t *testing.T) {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -276,6 +283,7 @@ for (const input of [{ name: 'ALICE' }, { code: 'abc' }, { name: '' }, { code: '
 }
 
 func TestZodMiniOmitemptyEmailRuntime(t *testing.T) {
+	t.Parallel()
 	r := trpcgo.NewRouter(trpcgo.WithZodMini(true))
 	trpcgo.MustQuery(r, "check", func(_ context.Context, input ZodOmitEmailInput) (string, error) {
 		return "ok", nil
@@ -294,6 +302,7 @@ if (schema.safeParse({}).success) throw new Error('missing required count was ac
 }
 
 func TestZodRecursiveSchemaModule(t *testing.T) {
+	t.Parallel()
 	for _, mini := range []bool{false, true} {
 		t.Run(zodStyleName(mini), func(t *testing.T) {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -324,6 +333,7 @@ void [label, wrong, secret];
 }
 
 func TestZodMutualRecursionAndExtendsModule(t *testing.T) {
+	t.Parallel()
 	for _, mini := range []bool{false, true} {
 		t.Run(zodStyleName(mini), func(t *testing.T) {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -346,6 +356,7 @@ if (extended.safeParse({ id: 'root', children: [{ id: 12, children: [] }] }).suc
 }
 
 func TestZodNestedContainersRuntime(t *testing.T) {
+	t.Parallel()
 	for _, mini := range []bool{false, true} {
 		t.Run(zodStyleName(mini), func(t *testing.T) {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -371,6 +382,7 @@ for (const input of [
 }
 
 func TestGenerateZodBasic(t *testing.T) {
+	t.Parallel()
 	r := trpcgo.NewRouter()
 
 	trpcgo.Mutation(r, "auth.login", func(_ context.Context, input ZodLoginInput) (struct {
@@ -407,6 +419,7 @@ raises(item.safeParse({ name: 'a', tags: [], count: 1001 }), 'too_big', 'count')
 }
 
 func TestGenerateZodOptional(t *testing.T) {
+	t.Parallel()
 	r := trpcgo.NewRouter()
 
 	trpcgo.Query(r, "search", func(_ context.Context, input ZodOptionalInput) ([]string, error) {
@@ -426,6 +439,7 @@ func TestGenerateZodOptional(t *testing.T) {
 }
 
 func TestGenerateZodGoKind(t *testing.T) {
+	t.Parallel()
 	r := trpcgo.NewRouter()
 
 	type NumInput struct {
@@ -493,6 +507,7 @@ func TestGenerateZodScalarInputsProduceNothing(t *testing.T) {
 }
 
 func TestGenerateZodMini(t *testing.T) {
+	t.Parallel()
 	r := trpcgo.NewRouter(trpcgo.WithZodMini(true))
 
 	trpcgo.Mutation(r, "auth.login", func(_ context.Context, input ZodLoginInput) (struct {
@@ -528,6 +543,7 @@ func TestGenerateZodMini(t *testing.T) {
 }
 
 func TestGenerateZodExtends(t *testing.T) {
+	t.Parallel()
 	t.Run("basic extends retains inherited fields", func(t *testing.T) {
 		r := trpcgo.NewRouter()
 		trpcgo.Mutation(r, "create", func(_ context.Context, input ZodDerived) (string, error) {
@@ -660,6 +676,7 @@ func TestGenerateZodStaleFileCleanup(t *testing.T) {
 }
 
 func TestGenerateZodUnsupportedComment(t *testing.T) {
+	t.Parallel()
 	r := trpcgo.NewRouter()
 	trpcgo.Mutation(r, "spawn", func(_ context.Context, input ZodUnsupportedInput) (string, error) {
 		return "", nil
@@ -688,6 +705,7 @@ func TestGenerateZodUnsupportedComment(t *testing.T) {
 }
 
 func TestGenerateZodCrossField(t *testing.T) {
+	t.Parallel()
 	r := trpcgo.NewRouter()
 	trpcgo.Mutation(r, "update", func(_ context.Context, input ZodCrossFieldInput) (string, error) {
 		return "", nil
@@ -712,6 +730,7 @@ func TestGenerateZodCrossField(t *testing.T) {
 }
 
 func TestGenerateZodCrossFieldAllOps(t *testing.T) {
+	t.Parallel()
 	r := trpcgo.NewRouter()
 	trpcgo.Mutation(r, "check", func(_ context.Context, input ZodCrossFieldAllOps) (string, error) {
 		return "", nil
@@ -744,6 +763,7 @@ func TestGenerateZodCrossFieldAllOps(t *testing.T) {
 }
 
 func TestGenerateZodInt64Number(t *testing.T) {
+	t.Parallel()
 	for _, mini := range []bool{false, true} {
 		t.Run(zodStyleName(mini), func(t *testing.T) {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -772,6 +792,7 @@ for (const input of [
 }
 
 func TestGenerateZodNewTags(t *testing.T) {
+	t.Parallel()
 	for _, mini := range []bool{false, true} {
 		t.Run(zodStyleName(mini), func(t *testing.T) {
 			r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
@@ -801,6 +822,7 @@ for (const [field, values] of Object.entries(invalid)) {
 }
 
 func TestZodRuntimeValidation(t *testing.T) {
+	t.Parallel()
 	runValidation := func(t *testing.T, zodCode, script string) {
 		t.Helper()
 		dir := t.TempDir()
@@ -1138,6 +1160,7 @@ console.log("All " + passed + " tests passed");
 }
 
 func TestGenerateZodDescribeAndMeta(t *testing.T) {
+	t.Parallel()
 	r := trpcgo.NewRouter()
 	trpcgo.Mutation(r, "configure", func(_ context.Context, input WithTSDoc) (string, error) {
 		return "", nil
@@ -1162,6 +1185,7 @@ func TestGenerateZodDescribeAndMeta(t *testing.T) {
 }
 
 func TestGenerateZodOmit(t *testing.T) {
+	t.Parallel()
 	t.Run("field unvalidated in Zod but kept in TS", func(t *testing.T) {
 		r := trpcgo.NewRouter()
 		trpcgo.Mutation(r, "update", func(_ context.Context, input ZodOmitInput) (string, error) {
@@ -1210,6 +1234,7 @@ func TestGenerateZodOmit(t *testing.T) {
 }
 
 func TestZodConfigurationAppliedBeforeFieldBinding(t *testing.T) {
+	t.Parallel()
 	config := zodconfig.Config{TagName: "binding", Aliases: map[string]string{
 		"requiredText": "required,min=2", "afterStart": "gtfield=Start", "nonemptyList": "min=1,dive,required",
 	}}
@@ -1256,6 +1281,7 @@ for(const input of [
 }
 
 func TestGenerateZodUsesRouterUnknownFieldPolicy(t *testing.T) {
+	t.Parallel()
 	for _, strict := range []bool{false, true} {
 		r := trpcgo.NewRouter(trpcgo.WithStrictInput(strict))
 		trpcgo.MustQuery(r, "input", func(context.Context, fixture.Child) (bool, error) { return true, nil })
@@ -1292,6 +1318,7 @@ func TestInvalidZodConfigurationPreservesFiles(t *testing.T) {
 }
 
 func TestZodCustomValidationContract(t *testing.T) {
+	t.Parallel()
 	assertions := `
 import { setMinimum } from './custom-validators';
 setMinimum(0);
@@ -1320,6 +1347,7 @@ if (schemas.CustomDynamicInputSchema.safeParse({}).success) throw new Error('mis
 // Both mappers run because only the static one keeps a Go alias as a
 // reference.
 func TestZodCustomPredicateImportHygiene(t *testing.T) {
+	t.Parallel()
 	for _, alias := range []string{"check", "value", "result", "data", "integer"} {
 		t.Run(alias, func(t *testing.T) {
 			config := validationcontract.CustomValidation()
@@ -1468,6 +1496,7 @@ for (const test of cases) {
 }
 
 func TestZodSchemaSpecificRecursiveTypes(t *testing.T) {
+	t.Parallel()
 	forEachGeneration(t, func(t *testing.T, mini, static bool) {
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
@@ -1518,6 +1547,7 @@ for (const input of [{ ...leaf, tags: [{ name: '' }] }, { ...leaf, inline: { z: 
 }
 
 func TestZodNonStructExtendsKeepsOtherSchemas(t *testing.T) {
+	t.Parallel()
 	forEachGeneration(t, func(t *testing.T, mini, static bool) {
 		dir := t.TempDir()
 		symlinkNodeModules(t, dir)
@@ -1665,6 +1695,7 @@ type ZodVersionInput struct {
 // maps zod to copies of the installed package whose core reports a version
 // below the floor; the assertion is a type, so the module gains no runtime code.
 func TestZodModuleRejectsOlderZodAtCompileTime(t *testing.T) {
+	t.Parallel()
 	forEachStyle(t, func(t *testing.T, mini bool) {
 		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini))
 		trpcgo.Mutation(r, "user.create", func(_ context.Context, input ZodVersionInput) (string, error) {

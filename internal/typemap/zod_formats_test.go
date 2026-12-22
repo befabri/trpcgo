@@ -21,6 +21,7 @@ import (
 // These are independent standard-library oracles for the exact operations used
 // by validator, plus time.Time's JSON decoding contract.
 func TestGoFormatHelpers(t *testing.T) {
+	t.Parallel()
 	emailPattern := regexp.MustCompile(goEmailPattern)
 	emailOracle := func(value string) bool {
 		_, err := mail.ParseAddress(value)
@@ -141,6 +142,7 @@ func runTypeScript(t *testing.T, script string) {
 // Cover the entire scalar range, including unassigned characters where a newer
 // JavaScript engine's Unicode categories would otherwise change validation.
 func TestGoUnicodeHelpers(t *testing.T) {
+	t.Parallel()
 	var runs [][3]int
 	for point := rune(0); point <= unicode.MaxRune; point++ {
 		mask := 0

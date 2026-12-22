@@ -10,6 +10,7 @@ import (
 )
 
 func TestTypeTreesHoldTheTypesOfEveryFixture(t *testing.T) {
+	t.Parallel()
 	var dirs []string
 	for _, pattern := range []string{"../analysis/testdata/*", "../../testdata/*", "../../examples/start-trpc/server"} {
 		matches, err := filepath.Glob(pattern)

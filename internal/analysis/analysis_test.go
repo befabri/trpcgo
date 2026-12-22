@@ -44,6 +44,7 @@ func isUnknownOutputType(t types.Type) bool {
 }
 
 func TestAnalyzeBasic(t *testing.T) {
+	t.Parallel()
 	dir := testdataDir("basic")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
@@ -109,6 +110,7 @@ func TestAnalyzeBasic(t *testing.T) {
 }
 
 func TestAnalyzeSubscribeWithFinalVariants(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name             string
 		fixture          string
@@ -176,6 +178,7 @@ func TestAnalyzeSubscribeWithFinalVariants(t *testing.T) {
 }
 
 func TestAnalyzeEnhanced(t *testing.T) {
+	t.Parallel()
 	dir := testdataDir("enhanced")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
@@ -286,6 +289,7 @@ func TestAnalyzeEnhanced(t *testing.T) {
 }
 
 func TestAnalyzeCrossPackageEnums(t *testing.T) {
+	t.Parallel()
 	// Status is declared in crosspkg/domain, which "." does not match.
 	dir := testdataDir("crosspkg")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
@@ -347,6 +351,7 @@ func TestAnalyzeCrossPackageEnums(t *testing.T) {
 }
 
 func TestAnalyzeOutputParser(t *testing.T) {
+	t.Parallel()
 	dir := testdataDir("outputparser")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
@@ -564,6 +569,7 @@ func TestAnalyzeOutputParser(t *testing.T) {
 }
 
 func TestAnalyzeMustVariants(t *testing.T) {
+	t.Parallel()
 	dir := testdataDir("must")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
@@ -624,6 +630,7 @@ func TestAnalyzeMustVariants(t *testing.T) {
 }
 
 func TestAnalyzeExportedTypes(t *testing.T) {
+	t.Parallel()
 	dir := testdataDir("protocol")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
@@ -652,6 +659,7 @@ func TestAnalyzeExportedTypes(t *testing.T) {
 }
 
 func TestAnalyzeExportedTypesExcludesImportedPackages(t *testing.T) {
+	t.Parallel()
 	result, err := analysis.Analyze([]string{"."}, testdataDir("crosspkg"), analysis.Options{ExportedTypes: true})
 	if err != nil {
 		t.Fatal(err)
