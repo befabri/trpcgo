@@ -235,8 +235,8 @@ func TestZodExplicitServerOnlyRule(t *testing.T) {
 	if err := WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}}}, []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{f}}}, typemap.ZodStandard, ZodOptions{Validation: p}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "database") {
-		t.Fatal("server-only rule lost its diagnostic")
+	if !strings.Contains(out.String(), "server-only: database") {
+		t.Fatalf("server-only rule lost its diagnostic:\n%s", out.String())
 	}
 }
 
