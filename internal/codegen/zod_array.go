@@ -485,7 +485,7 @@ func writeZodArrayRuleHelpers(m *zodModule, order []string, defs map[string]type
 // breaks a rule has to be there. A client may leave it out all the same, and the
 // type says so.
 function $goOptionalIf<S extends ` + schemaType + `>(schema: S, valid: boolean) {
-  return (valid ? z.optional(schema) : schema) as ` + optionalType + `<S>;
+  return (valid ? z.optional(schema) : Object.assign(z.clone(schema), { unwrap: () => schema })) as unknown as ` + optionalType + `<S>;
 }
 
 // The rules of schema do not apply to a zero value, which only has to be what Go

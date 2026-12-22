@@ -316,6 +316,25 @@ for (let round = 0; round < 3; round++) {
   if (schema.safeParse({ ...valid, billing: { street: 'ab' } }).success || schema.safeParse({ ...valid, sizes: [0, 1] }).success) throw new Error('a broken rule was accepted');
   if (!schema.safeParse(valid).success) throw new Error('a zero value was rejected in round ' + round);
 }
+const limits = schema.shape.limits.unwrap();
+if (!limits.safeParse({ low: 0, high: 0, pair: { start: 0 } }).success) throw new Error('unwrap returned another schema');
+`)
+}
+
+type RequiredByRuleInput struct {
+	Must ComposedRanges `json:"must,omitzero"`
+}
+
+// A client may leave the field out as far as Go's types go, so its schema has the
+// methods of an optional one.
+func TestZodRequiredByRuleKeepsUnwrap(t *testing.T) {
+	t.Parallel()
+	r := trpcgo.NewRouter()
+	trpcgo.MustQuery(r, "must", func(context.Context, RequiredByRuleInput) (string, error) { return "", nil })
+	checkGeneratedZod(t, r, `
+import { RequiredByRuleInputSchema as schema } from './schemas.ts';
+if (schema.safeParse({}).success || !schema.safeParse({ must: { start: 1 } }).success) throw new Error('the rule was lost');
+if (!schema.shape.must.unwrap().safeParse({ start: 1 }).success) throw new Error('unwrap returned another schema');
 `)
 }
 
