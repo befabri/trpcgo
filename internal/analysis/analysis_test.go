@@ -661,6 +661,11 @@ func TestAnalyzeConstantPaths(t *testing.T) {
 		"handler.nil":           "query Input Item",
 		"handler.stream":        "subscription void Item",
 		"handler.parenthesized": "query Input Item",
+		// The names in the handler are those of the client.
+		"handler.explicit":       "query InputAlias ItemAlias",
+		"handler.explicitStream": "subscription void ItemAlias",
+		"handler.generic":        "query InputAlias Item",
+		"handler.inferred":       "query InputAlias Item",
 	}
 	for path := range want {
 		if got[path] != want[path] {

@@ -612,12 +612,22 @@ func hasCode(file *ast.File, line func(token.Pos) int, at int) bool {
 func readProcedure(call *ast.CallExpr, path string, info *types.Info, varDefs map[types.Object]ast.Expr) Procedure {
 	id := funcIdent(call.Fun)
 	proc := Procedure{Path: path, Type: registrationFuncs[id.Name]}
-	// The handler's own type may be a named one or an alias, and nil has none.
 	// What the call instantiates is the same however the handler is written.
 	args := info.Instances[id].TypeArgs
 	proc.OutputType = args.At(args.Len() - 1)
 	if args.Len() == 2 {
 		proc.InputType = args.At(0)
+	}
+	// The aliases that the handler names are declared, as a tag may refer to
+	// them. Explicit type arguments need not repeat them, and nil names none.
+	if handler, ok := info.TypeOf(call.Args[2]).Underlying().(*types.Signature); ok {
+		if proc.InputType != nil {
+			proc.InputType = handler.Params().At(1).Type()
+		}
+		proc.OutputType = handler.Results().At(0).Type()
+		if stream, ok := types.Unalias(proc.OutputType).(*types.Chan); ok && proc.Type == "subscription" {
+			proc.OutputType = stream.Elem()
+		}
 	}
 
 	parserInfo := extractOutputParserInfo(call.Args[3:], info, varDefs)

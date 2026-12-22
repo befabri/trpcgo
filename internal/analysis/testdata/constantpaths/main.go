@@ -21,6 +21,8 @@ type (
 	Handler      func(context.Context, Input) (Item, error)
 	HandlerAlias = func(context.Context, Input) (Item, error)
 	Stream       = <-chan Item
+	InputAlias   = Input
+	ItemAlias    = Item
 )
 
 const prefix = "item."
@@ -39,10 +41,18 @@ func Paths(r *trpcgo.Router) {
 	trpcgo.MustQuery(r, `item.raw`, get)
 }
 
+func getAlias(context.Context, InputAlias) (ItemAlias, error)        { return Item{}, nil }
+func watchAlias(context.Context) (<-chan ItemAlias, error)           { return nil, nil }
+func generic[I, O any](ctx context.Context, in I) (out O, err error) { return out, nil }
+
 func Handlers(r *trpcgo.Router, named Handler, alias HandlerAlias) {
 	trpcgo.MustQuery(r, "handler.named", named)
 	trpcgo.MustQuery(r, "handler.alias", alias)
 	trpcgo.MustQuery[Input, Item](r, "handler.nil", nil)
 	trpcgo.MustVoidSubscribe(r, "handler.stream", watch)
 	(trpcgo.MustQuery[Input, Item])(r, "handler.parenthesized", get)
+	trpcgo.MustQuery[Input](r, "handler.explicit", getAlias)
+	trpcgo.MustVoidSubscribe[Item](r, "handler.explicitStream", watchAlias)
+	trpcgo.MustQuery(r, "handler.generic", generic[InputAlias, Item])
+	trpcgo.MustQuery[InputAlias, Item](r, "handler.inferred", generic)
 }
