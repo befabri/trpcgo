@@ -301,6 +301,24 @@ for (const io of ['input', 'output'] as const) {
 	})
 }
 
+// Zod's compiled mode replaces the parser of a schema when it first runs, and
+// the omission has to survive that.
+func TestZodOmissionInCompiledMode(t *testing.T) {
+	t.Parallel()
+	r := trpcgo.NewRouter()
+	trpcgo.MustQuery(r, "composed", func(context.Context, ComposedInput) (string, error) { return "", nil })
+	checkGeneratedZod(t, r, `
+import 'zod/compile';
+import { ComposedInputSchema as schema } from './schemas.ts';
+const address = { street: 'a', email: 'a@example.com' }, zero = { street: '', email: '' };
+const valid = { name: 'n', home: address, billing: zero, sizes: [0, 0] };
+for (let round = 0; round < 3; round++) {
+  if (schema.safeParse({ ...valid, billing: { street: 'ab' } }).success || schema.safeParse({ ...valid, sizes: [0, 1] }).success) throw new Error('a broken rule was accepted');
+  if (!schema.safeParse(valid).success) throw new Error('a zero value was rejected in round ' + round);
+}
+`)
+}
+
 type StructRuleInput struct {
 	Range   ComposedRange `json:"range,omitzero"`
 	Skipped ComposedRange `json:"skipped" validate:"omitempty"`

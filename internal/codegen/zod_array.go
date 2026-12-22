@@ -489,11 +489,13 @@ function $goOptionalIf<S extends ` + schemaType + `>(schema: S, valid: boolean) 
 }
 
 // The rules of schema do not apply to a zero value, which only has to be what Go
-// decodes: the schema wire checks that. A copy of schema that is made without a
-// change, as describe makes one, does the same.
+// decodes: the schema wire checks that. The parser is that of schema itself, as
+// Zod's compiled mode replaces the one of a copy when it first runs. A copy that
+// is made without a change, as describe makes one, does the same.
 function $goOmitZero<S extends z.core.$ZodType>(schema: S, wire: z.core.$ZodType, zero: (value: unknown) => boolean): S {
-  const omitting = z.clone(schema), { run, constr, def } = omitting._zod;
-  omitting._zod.run = (payload, context) => zero(payload.value) ? wire._zod.run(payload, context) as ReturnType<typeof run> : run(payload, context);
+  const omitting = z.clone(schema), { constr, def } = omitting._zod;
+  const run: z.core.$ZodType["_zod"]["run"] = (payload, context) => (zero(payload.value) ? wire : schema as z.core.$ZodType)._zod.run(payload, context);
+  omitting._zod.run = run as typeof omitting._zod.run;
   omitting._zod.constr = function (next: typeof def) { return next === def ? $goOmitZero(schema, wire, zero) : new constr(next); } as unknown as typeof constr;
   return omitting;
 }
