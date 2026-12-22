@@ -21,6 +21,7 @@ Checks follow validator v10.30.6 or newer and are tested on Go 1.26 and Go 1.27.
 
 - `validate:"omitempty"` does not make a key optional; only an optional TypeScript property does. See [Struct Tags](/struct-tags/#json-tags).
 - Rules before an omission tag always run: `required,omitempty,min=3` rejects `""` through `required` and skips only `min`.
+- `omitempty` and `omitzero` on a struct skip its own rules while no field is set. Without them, a struct that is left out is validated as the zero value Go creates.
 - `omitnil` skips nil pointers, maps, and slices, and still validates scalar zero values.
 - `omitempty` on a map or slice skips only nil. A present empty collection still runs the later rules.
 - `omitzero` looks through pointers: a pointer to `0` or `""` skips the later rules, and so does an empty map or slice.
