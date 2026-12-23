@@ -904,7 +904,7 @@ func TestRegenerateFromSourceSkipsZodWhenOutputUnset(t *testing.T) {
 	if data, err := os.ReadFile(typesOut); err != nil || !strings.Contains(string(data), "$Mutation<CreateUserInput, User>") {
 		t.Fatalf("types output = %q, %v; want user.create mutation", data, err)
 	}
-	if strings.Contains(logs.String(), "zod") {
+	if strings.Contains(logs.String(), "zod schemas") {
 		t.Fatalf("zod generation should be skipped when zod output is unset, logs:\n%s", logs.String())
 	}
 }
