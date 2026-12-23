@@ -892,6 +892,28 @@ func TestPropertyQuotingInTreeNodes(t *testing.T) {
 	}
 }
 
+// The declarations keep their place when a procedure or a package moves.
+func TestDeclarationsAreSortedByName(t *testing.T) {
+	var names, packages []string
+	result, err := analysis.Analyze([]string{"."}, testdataDir("crosspkg"), analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, def := range codegen.Prepare(result, result.TypeMetas, nil).Defs {
+		packages = append(packages, def.PkgPath)
+	}
+	for _, declaration := range regexp.MustCompile(`(?m)^export (?:interface|type) (\w+)`).FindAllStringSubmatch(generateFromFixture(t, "crosspkg"), -1) {
+		names = append(names, declaration[1])
+	}
+	names = names[:slices.Index(names, "AppRouter")]
+	if slices.IsSorted(packages) || len(names) != len(packages) {
+		t.Fatalf("the types %v of the packages %v show no order", names, packages)
+	}
+	if !slices.IsSorted(names) {
+		t.Errorf("declarations are in the order %v", names)
+	}
+}
+
 // Paths that share a segment share a namespace, however the procedures between
 // them are ordered.
 func TestProceduresNestByPath(t *testing.T) {
