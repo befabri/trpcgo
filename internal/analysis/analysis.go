@@ -27,8 +27,9 @@ type Procedure struct {
 	InputType  types.Type // nil for void input
 	OutputType types.Type
 	Pos        token.Position // of the registration
-	// Others are the later registrations of Path, which need the same client.
-	// Their types may name aliases that the types of this one do not.
+	// Others need the same client: the later registrations of Path, and other
+	// ways in which the source writes these types. Theirs may name aliases that
+	// these do not.
 	Others []Procedure
 }
 
@@ -365,7 +366,7 @@ func onePerPath(procedures []Procedure) ([]Procedure, []problem) {
 		if kept := first[i]; p.Type != kept.Type || !typemap.SameClient(p.InputType, kept.InputType) || !sameOutput(p.Type, p.OutputType, kept.OutputType) {
 			problems = append(problems, problem{p.Pos, fmt.Sprintf("%q has another kind or other types at %s: narrow the patterns or skip one of the two", p.Path, kept.Pos)})
 		}
-		first[i].Others = append(first[i].Others, p)
+		first[i].Others = append(append(first[i].Others, p), p.Others...)
 	}
 	return first, problems
 }
@@ -447,6 +448,14 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 			if typemap.WritesTypeParameter(proc.InputType, true, metas) || typemap.WritesTypeParameter(proc.OutputType, false, metas) {
 				report(call.Pos(), "the types of %q depend on a type parameter", proc.Path)
 				continue
+			}
+			for i, other := range proc.Others { // Of these, only the names matter.
+				if typemap.WritesTypeParameter(other.InputType, true, metas) {
+					proc.Others[i].InputType = proc.InputType
+				}
+				if typemap.WritesTypeParameter(other.OutputType, false, metas) {
+					proc.Others[i].OutputType = proc.OutputType
+				}
 			}
 			procedures = append(procedures, proc)
 		}
@@ -632,24 +641,31 @@ func hasCode(file *ast.File, line func(token.Pos) int, at int) bool {
 // handler returns.
 func readProcedure(call *ast.CallExpr, path string, info *types.Info) Procedure {
 	id := funcIdent(call.Fun)
-	proc := Procedure{Path: path, Type: registrationFuncs[id.Name]}
 	// What the call instantiates is the same however the handler is written.
 	args := info.Instances[id].TypeArgs
-	proc.OutputType = args.At(args.Len() - 1)
+	written := Procedure{Path: path, Type: registrationFuncs[id.Name], OutputType: args.At(args.Len() - 1)}
 	if args.Len() == 2 {
-		proc.InputType = args.At(0)
+		written.InputType = args.At(0)
 	}
-	// The aliases that the handler names are declared, as a tag may refer to
-	// them. Explicit type arguments need not repeat them, and nil names none.
-	if handler, ok := info.TypeOf(call.Args[2]).Underlying().(*types.Signature); ok {
-		if proc.InputType != nil {
-			proc.InputType = handler.Params().At(1).Type()
-		}
-		proc.OutputType = handler.Results().At(0).Type()
-		if stream, ok := types.Unalias(proc.OutputType).(*types.Chan); ok && proc.Type == "subscription" {
-			proc.OutputType = stream.Elem()
-		}
+	handler, ok := info.TypeOf(call.Args[2]).Underlying().(*types.Signature)
+	if !ok { // nil
+		return written
 	}
+	// The names in the handler come first. A tag may refer to an alias that only
+	// one of the two names.
+	proc := written
+	if proc.InputType != nil {
+		proc.InputType = handler.Params().At(1).Type()
+	}
+	proc.OutputType = handler.Results().At(0).Type()
+	if stream, ok := types.Unalias(proc.OutputType).(*types.Chan); ok && proc.Type == "subscription" {
+		proc.OutputType = stream.Elem()
+	}
+	proc.Others = []Procedure{written}
+	if proc.InputType != nil {
+		proc.InputType = typemap.BindTags(proc.InputType, written.InputType)
+	}
+	proc.OutputType = typemap.BindTags(proc.OutputType, written.OutputType)
 	return proc
 }
 

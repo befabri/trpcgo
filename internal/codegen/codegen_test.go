@@ -984,8 +984,8 @@ func TestAliasesThatHandlersNameAreDeclared(t *testing.T) {
 		t.Fatal(err)
 	}
 	gen := codegen.Prepare(result, result.TypeMetas, nil)
-	if len(gen.Procs) != 2 {
-		t.Errorf("got %d procedures, want 2", len(gen.Procs))
+	if len(gen.Procs) != 13 {
+		t.Errorf("got %d procedures, want 13", len(gen.Procs))
 	}
 	var router, schemas bytes.Buffer
 	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
@@ -994,12 +994,12 @@ func TestAliasesThatHandlersNameAreDeclared(t *testing.T) {
 	if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range []string{"explicit: $Query<ID, Item>;", "twice: $Query<string, Item>;"} {
+	for _, line := range []string{"explicit: $Query<ID, Item>;", "twice: $Query<string, Item>;", "named: $Query<string, Named>;", "label: $Query<string, string>;", "event: $Query<void, Event<string>>;", "handled: $Query<void, Event<string>>;", "events: $Query<void, Event<string>[]>;", "page: $Query<void, Page<number>>;", "export type Label = string;", "export type Key = string;", "raw: $Query<void, Event<number>>;", "export type Slot = string;"} {
 		if !containsLine(router.String(), line) {
 			t.Errorf("types lack %q:\n%s", line, router.String())
 		}
 	}
-	for _, schema := range []string{"IDSchema", "SlugSchema"} {
+	for _, schema := range []string{"IDSchema", "SlugSchema", "NameSchema", "CodeSchema"} {
 		if !strings.Contains(schemas.String(), "export const "+schema+" = ") {
 			t.Errorf("schemas lack %s:\n%s", schema, schemas.String())
 		}
