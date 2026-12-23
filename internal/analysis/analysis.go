@@ -445,7 +445,11 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 				report(call.Pos(), "the options of %q may hold the output parser at %s: write the parser on the registration, or trpcgo.WithOutputParser(nil) last if it has none", path, strings.Join(at, " and at "))
 				continue
 			}
-			if typemap.WritesTypeParameter(proc.InputType, true, metas) || typemap.WritesTypeParameter(proc.OutputType, false, metas) {
+			sent := proc.OutputType
+			if proc.Type == "subscription" {
+				sent = typemap.SubscriptionPayload(sent)
+			}
+			if typemap.WritesTypeParameter(proc.InputType, true, metas) || typemap.WritesTypeParameter(sent, false, metas) {
 				report(call.Pos(), "the types of %q depend on a type parameter", proc.Path)
 				continue
 			}

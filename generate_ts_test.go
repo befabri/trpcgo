@@ -1766,12 +1766,20 @@ func TestGenerateTSTrackedEventWrapper(t *testing.T) {
 	trpcgo.VoidSubscribe(router, "notifications", func(ctx context.Context) (<-chan trpcgo.TrackedEvent[Notification], error) {
 		return nil, nil
 	})
+	type Embedded struct {
+		trpcgo.TrackedEvent[Notification]
+	}
+	trpcgo.VoidSubscribe(router, "embedded", func(ctx context.Context) (<-chan *Embedded, error) {
+		return nil, nil
+	})
 
 	output := generateTS(t, router)
 
 	// The subscription output must match httpSubscriptionLink's onData value.
-	if !strings.Contains(output, "$Subscription<void, { id: string; data: Notification }>") {
-		t.Errorf("TrackedEvent should expose the client tracking wrapper:\n%s", output)
+	for _, path := range []string{"notifications", "embedded"} {
+		if !strings.Contains(output, path+": $Subscription<void, { id: string; data: Notification }>") {
+			t.Errorf("%s should expose the client tracking wrapper:\n%s", path, output)
+		}
 	}
 	if strings.Contains(output, "TrackedEvent") {
 		t.Errorf("TrackedEvent should not appear in output:\n%s", output)

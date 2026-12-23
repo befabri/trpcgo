@@ -233,6 +233,15 @@ func (m *Mapper) SubscriptionOutputTree(t types.Type) Type {
 	return m.Tree(t)
 }
 
+// SubscriptionPayload returns the type of what a subscription sends for a value
+// of type t.
+func SubscriptionPayload(t types.Type) types.Type {
+	if payload, ok := trackedEventPayload(t); ok {
+		return payload
+	}
+	return t
+}
+
 func SubscriptionEvent(data Type) Type {
 	return Object{Fields: []Field{{Name: "id", Tree: Prim{Name: "string"}}, {Name: "data", Tree: data}}}
 }
@@ -503,20 +512,19 @@ func (m *Mapper) tagArgument(t Type) Type {
 	})
 }
 
-// trackedEventPayload returns T for a trpcgo.TrackedEvent[T] or a pointer to
-// one.
+// trackedEventPayload returns T if the server unwraps a value of type t as a
+// trpcgo.TrackedEvent[T]. It does so for one with this method, which a pointer to
+// an event has as well, and a struct that embeds one.
 func trackedEventPayload(t types.Type) (types.Type, bool) {
-	unwrapped := types.Unalias(t)
-	if ptr, ok := unwrapped.(*types.Pointer); ok {
-		unwrapped = types.Unalias(ptr.Elem())
+	method := types.NewMethodSet(t).Lookup(types.NewPackage("github.com/befabri/trpcgo", "trpcgo"), "trackData")
+	if method == nil || types.IsInterface(t) {
+		return nil, false
 	}
-	if named, ok := unwrapped.(*types.Named); ok {
-		obj := named.Obj()
-		if obj.Pkg() != nil && obj.Pkg().Path() == "github.com/befabri/trpcgo" && obj.Name() == "TrackedEvent" && named.TypeArgs().Len() == 1 {
-			return named.TypeArgs().At(0), true
-		}
+	event, ok := types.Unalias(method.Obj().(*types.Func).Signature().Recv().Type()).(*types.Named)
+	if !ok || event.TypeArgs().Len() != 1 {
+		return nil, false
 	}
-	return nil, false
+	return event.TypeArgs().At(0), true
 }
 
 // Tree maps t to its public and schema types and collects the declarations it

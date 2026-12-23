@@ -693,6 +693,12 @@ func generic[T any](r *trpcgo.Router) {
 	}
 	trpcgo.MustVoidQuery(r, "generic.outer", func(context.Context) (Mixed[int], error) { panic("") }) // want: the types of "generic.outer" depend on a type parameter
 
+	// The server unwraps an event that JSON would leave out.
+	type Unwrapped struct {
+		trpcgo.TrackedEvent[T] ` + "`json:\"-\"`" + `
+	}
+	trpcgo.MustVoidSubscribe(r, "generic.unwrapped", func(context.Context) (<-chan Unwrapped, error) { panic("") }) // want: the types of "generic.unwrapped" depend on a type parameter
+
 	// The Go type of an event does not hold T, and its client type names it.
 	trpcgo.MustVoidQuery(r, "generic.event", func(context.Context) (Event[T], error) { return Event[T]{}, nil }) // want: the types of "generic.event" depend on a type parameter
 	trpcgo.MustVoidQuery(r, "generic.events", func(context.Context) ([]Login[T], error) { return nil, nil }) // want: the types of "generic.events" depend on a type parameter
@@ -757,6 +763,7 @@ func pointer(context.Context) (*Stamp, error)         { return nil, nil }
 
 func event(context.Context) (<-chan trpcgo.TrackedEvent[Input], error)      { return nil, nil }
 func oneEvent(context.Context) (<-chan *trpcgo.TrackedEvent[Alias], error)  { return nil, nil }
+func embeddedEvent(context.Context) (<-chan struct{ trpcgo.TrackedEvent[Input] }, error) { return nil, nil }
 func deepEvent(context.Context) (<-chan **trpcgo.TrackedEvent[Input], error) { return nil, nil }
 
 func twice(r *trpcgo.Router, dev bool) {
@@ -783,6 +790,7 @@ func twice(r *trpcgo.Router, dev bool) {
 	// The method of the pointer writes text, and the plain value is an object.
 	trpcgo.MustVoidQuery(r, "twice.method", pointer) // want: "twice.method" has another kind or other types at twice.go:37:3: narrow the patterns or skip one of the two
 	trpcgo.MustVoidSubscribe(r, "twice.event", oneEvent)
+	trpcgo.MustVoidSubscribe(r, "twice.event", embeddedEvent)
 	// An event behind two pointers is not unwrapped.
 	trpcgo.MustVoidSubscribe(r, "twice.event", deepEvent) // want: "twice.event" has another kind or other types at twice.go:38:3: narrow the patterns or skip one of the two
 	trpcgo.MustQuery(r, "twice.packages", get) // want: "twice.packages" has another kind or other types at other/other.go:9:35: narrow the patterns or skip one of the two
