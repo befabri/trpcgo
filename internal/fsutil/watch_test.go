@@ -227,6 +227,23 @@ func TestSourceWatcherSeesEditsMadeWhileItStarts(t *testing.T) {
 	}
 }
 
+// An import that "go get" adds a module for is saved before the module is there.
+func TestSourceWatcherFollowsModuleFiles(t *testing.T) {
+	dir := writeSourceModules(t)
+	w, _ := watchSource(t, dir, "./api")
+	for _, name := range []string{"go.mod", "go.sum", "go.work"} {
+		source, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil && name == "go.mod" {
+			t.Fatal(err)
+		}
+		if name == "go.work" {
+			source = []byte("go 1.26\n\nuse .\n")
+		}
+		writeTree(t, dir, map[string]string{name: string(source) + "\n"})
+		next(t, w, name)
+	}
+}
+
 // While go.mod does not parse nothing loads, which must not lose the source.
 func TestSourceWatcherKeepsItsSourceWhileNothingLoads(t *testing.T) {
 	dir := writeSourceModules(t)
@@ -274,6 +291,8 @@ func TestSourceWatcherConcerns(t *testing.T) {
 		{tree, "api/.#api.go", fsnotify.Create, false},
 		{tree, "api/_api.go", fsnotify.Write, false},
 		{tree, "api/api.go.tmp", fsnotify.Write, false},
+		{tree, "go.mod", fsnotify.Chmod, false},
+		{tree, "go.work.sum", fsnotify.Write, false}, // which the go command writes itself
 		{tree, "web/page.ts", fsnotify.Write, false},
 		{tree, "web/page.go", fsnotify.Create, true},
 		{tree, "api", fsnotify.Write, false}, // as Windows reports a file in it

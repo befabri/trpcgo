@@ -130,7 +130,7 @@ func (w *SourceWatcher) concerns(event fsnotify.Event) bool {
 	switch {
 	case w.ctx.Err() != nil || !moved && !event.Has(fsnotify.Write):
 		return false
-	case slices.Contains(w.files, event.Name) || isGoFile(event.Name) && w.source[filepath.Dir(event.Name)]:
+	case slices.Contains(w.files, event.Name) || isModuleFile(event.Name) || isGoFile(event.Name) && w.source[filepath.Dir(event.Name)]:
 		return true
 	case !moved: // Windows reports a write to a directory for every file in it.
 		return false
@@ -380,6 +380,13 @@ func isWithin(root, path string) bool {
 // put lock files such as .#api.go beside the source.
 func isGoFile(path string) bool {
 	return filepath.Ext(path) == ".go" && !isHidden(filepath.Base(path))
+}
+
+// isModuleFile reports whether a file of that name tells the go command which
+// modules to load, as "go get" changes them.
+func isModuleFile(path string) bool {
+	name := filepath.Base(path)
+	return name == "go.mod" || name == "go.sum" || name == "go.work"
 }
 
 // isHidden reports whether the go command ignores a file or a directory of

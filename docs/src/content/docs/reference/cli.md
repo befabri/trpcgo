@@ -135,6 +135,6 @@ The CLI replaces the output files once all of them have been generated. If one c
 
 Watch mode runs generation once, then follows the packages that the patterns match, the packages those import from your modules, and new directories below a `/...` pattern. It does not look for new packages in directories named `vendor`, `node_modules`, `testdata`, `dist`, `build`, or `coverage`, or in those whose name starts with `.` or `_`.
 
-Only changes to `.go` files and to the `--zod-config` file trigger regeneration.
+Changes to `.go` files, to `go.mod`, `go.sum`, and `go.work`, and to the `--zod-config` file trigger regeneration.
 
 The initial generation must succeed before watching starts. Later generation errors are logged, and the watcher continues running so it can retry after the next edit.
