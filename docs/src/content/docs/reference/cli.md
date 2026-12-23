@@ -78,6 +78,7 @@ Procedure paths must be constant strings: a literal, a named constant of any pac
 - The registration function is used as a value instead of being called.
 - The generated type of the input or output names a type parameter of the enclosing function.
 - Another registration has the same path and a different kind, input or output. Two that agree, such as those of two routers, are one procedure.
+- The options may or may not hold an output parser, which changes the output type.
 - The path is below another procedure, as `user.get` is below `user`. The router serves both, and a tRPC client cannot reach the lower one.
 
 ```go
@@ -89,6 +90,18 @@ trpcgo.MustQuery(router, path, getUser) // error
 ```
 
 Register each procedure where its path and types are known, and share options with [`Procedure()`](/procedures/#base-procedures) instead of a helper that registers. Generate two routers that disagree on a path one at a time, with narrower patterns.
+
+The analyzer follows [options](/procedures/#procedure-options) through variables, parameters, struct fields, and the results of functions. If an option may have several values, all of them have to lead to the same output type. A struct field may always be nil, so a parser in one is an error. The analyzer cannot follow the elements of a slice or a map, or a call through an interface or a function value. A registration with such an option is an error if an output parser that is written elsewhere could change its output type. It knows the matched packages and those they import. If another package passes options or type arguments to them, match it too.
+
+Write the parser on the registration, or `trpcgo.WithOutputParser(nil)` as the last option if the procedure has none:
+
+```go
+trpcgo.MustQuery(router, "user.get", getUser, options...) // error
+
+trpcgo.MustQuery(router, "user.get", getUser,
+    trpcgo.Procedure(options...).With(trpcgo.OutputParser(toPublicUser)), // generated
+)
+```
 
 To leave a procedure out of the generated client, put `//trpcgo:skip` on the line directly above the call or at the end of it:
 

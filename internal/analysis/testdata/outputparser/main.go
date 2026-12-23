@@ -25,7 +25,16 @@ func getUser(_ context.Context, _ GetInput) (User, error) { return User{}, nil }
 func listUsers(_ context.Context) (User, error)           { return User{}, nil }
 func noParser(_ context.Context) (User, error)            { return User{}, nil }
 
+func untyped(parse func(any) (any, error)) trpcgo.ProcedureOption {
+	return trpcgo.WithOutputParser(parse)
+}
+
 func Setup(router *trpcgo.Router) {
+	// Each call of a function has its own arguments.
+	typed := trpcgo.OutputParser(func(u User) (PublicUser, error) { return PublicUser{ID: u.ID}, nil })
+	trpcgo.MustVoidQuery(router, "user.calledwithnil", listUsers, typed, untyped(nil))
+	trpcgo.MustVoidQuery(router, "user.calledwithparser", listUsers, typed, untyped(func(v any) (any, error) { return v, nil }))
+
 	// Explicit type args: OutputParser[User, PublicUser](fn)
 	trpcgo.MustQuery(router, "user.get", getUser,
 		trpcgo.OutputParser[User, PublicUser](func(u User) (PublicUser, error) {

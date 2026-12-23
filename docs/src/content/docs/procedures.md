@@ -179,5 +179,5 @@ trpcgo.MustQuery(router, "user.get", getUser,
 For subscriptions, hooks run on each item and receive the full `TrackedEvent[T]` wrapper. They also run on non-nil [final values](/subscriptions/#final-values). If a hook fails, the server sends an SSE `serialized-error` event and closes the stream.
 
 :::caution
-Untyped `WithOutputParser` changes runtime output but cannot describe the resulting shape to the generator. Use `OutputParser[O, P]` when the TypeScript output type should change.
+Untyped `WithOutputParser` changes runtime output but cannot describe the resulting shape to the generator. Use `OutputParser[O, P]` when the TypeScript output type should change. Generation fails if a procedure [may or may not have a parser](/reference/cli/#detection-rules).
 :::

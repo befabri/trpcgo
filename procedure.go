@@ -142,7 +142,8 @@ func OutputValidator[O any](fn func(O) error) ProcedureOption {
 //
 // Use [OutputParser] for a typed alternative. Because the
 // parser takes and returns any, generated types fall back to unknown unless a
-// typed [OutputParser] override is also present.
+// typed [OutputParser] follows. A nil fn removes the parser of the options
+// before it.
 func WithOutputParser(fn func(any) (any, error)) ProcedureOption {
 	return procedureOptionFunc(func(c *procedureConfig) {
 		c.parsedOutputType = nil
@@ -256,9 +257,8 @@ func (b *ProcedureBuilder) WithMeta(meta any) *ProcedureBuilder {
 // Unlike [Use] (middleware-only), With accepts any [ProcedureOption], including
 // [OutputValidator] and [OutputParser]. The receiver is not modified.
 //
-// [trpcgo generate] can discover [OutputParser] calls passed directly to With.
-// [WithOutputParser] (untyped) degrades codegen to unknown — use a typed
-// [OutputParser] when the output type changes.
+// The generated output type is that of the last [OutputParser], and unknown
+// after a [WithOutputParser].
 func (b *ProcedureBuilder) With(opts ...ProcedureOption) *ProcedureBuilder {
 	return &ProcedureBuilder{opts: slices.Concat(b.opts, opts)}
 }
@@ -272,7 +272,7 @@ func (b *ProcedureBuilder) WithOutputValidator(fn func(any) error) *ProcedureBui
 
 // WithOutputParser returns a new [ProcedureBuilder] with an untyped output
 // parser set. The receiver is not modified. Generated output types fall back to
-// unknown unless a typed [OutputParser] is also present.
+// unknown unless a typed [OutputParser] follows.
 func (b *ProcedureBuilder) WithOutputParser(fn func(any) (any, error)) *ProcedureBuilder {
 	next := append(slices.Clone(b.opts), WithOutputParser(fn))
 	return &ProcedureBuilder{opts: next}

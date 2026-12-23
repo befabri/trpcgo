@@ -80,6 +80,7 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	}
 
 	metas := TypeMetas(pkgs)
+	options := followOptions(pkgs)
 	var procedures []Procedure
 	var problems []problem
 	var exported []ExportedType
@@ -90,7 +91,7 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 		}
 		// The Must functions of trpcgo itself register the path they are given.
 		if pkg.PkgPath != trpcgoPkgPath {
-			found, unread := registrations(pkg, metas)
+			found, unread := registrations(pkg, metas, options)
 			procedures = append(procedures, found...)
 			problems = append(problems, unread...)
 		}
@@ -106,7 +107,7 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	// between runs.
 	slices.SortFunc(exported, func(a, b ExportedType) int { return cmp.Compare(a.ID, b.ID) })
 
-	return &Result{Procedures: procedures, TypeMetas: metas, ExportedTypes: exported, Warnings: unmatchedWarnings(pkgs, patterns, procedures)}, nil
+	return &Result{Procedures: procedures, TypeMetas: metas, ExportedTypes: exported, Warnings: unmatchedWarnings(pkgs, patterns, procedures, options)}, nil
 }
 
 // sourceError returns the first error of the matched packages and of what they
@@ -400,14 +401,13 @@ func belowProcedures(procedures []Procedure) []problem {
 
 // registrations returns the procedures pkg registers, except those a skip
 // comment leaves out, and what keeps it from reading the others. metas describes
-// the types.
-func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta) ([]Procedure, []problem) {
+// the types, and options the procedure options.
+func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, options *optionFlow) ([]Procedure, []problem) {
 	var procedures []Procedure
 	var problems []problem
 	report := func(pos token.Pos, format string, args ...any) {
 		problems = append(problems, problem{pkg.Fset.Position(pos), fmt.Sprintf(format, args...)})
 	}
-	varDefs := buildVarDefs(pkg.Syntax, pkg.TypesInfo)
 	for _, file := range pkg.Syntax {
 		uses := registrationUses(file, pkg.TypesInfo)
 		skipped := skippedUses(file, pkg.Fset, uses, report)
@@ -432,8 +432,17 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta) ([]
 				report(call.Args[1].Pos(), "the path %q is not valid UTF-8", path)
 				continue
 			}
-			proc := readProcedure(call, path, pkg.TypesInfo, varDefs)
+			proc := readProcedure(call, path, pkg.TypesInfo)
 			proc.Pos = pkg.Fset.Position(call.Pos())
+			parsers := options.setOutput(&proc, call, pkg.TypesInfo)
+			if len(parsers) > 0 {
+				var at []string
+				for _, p := range parsers {
+					at = append(at, p.pos.String())
+				}
+				report(call.Pos(), "the options of %q may hold the output parser at %s: write the parser on the registration, or trpcgo.WithOutputParser(nil) last if it has none", path, strings.Join(at, " and at "))
+				continue
+			}
 			if typemap.WritesTypeParameter(proc.InputType, true, metas) || typemap.WritesTypeParameter(proc.OutputType, false, metas) {
 				report(call.Pos(), "the types of %q depend on a type parameter", proc.Path)
 				continue
@@ -448,7 +457,7 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta) ([]
 // import and that registers a path missing from generated, or one that cannot be
 // read, without being matched. Patterns are how a module with several routers
 // picks one, so this is no error.
-func unmatchedWarnings(matched []*packages.Package, patterns []string, generated []Procedure) []string {
+func unmatchedWarnings(matched []*packages.Package, patterns []string, generated []Procedure, options *optionFlow) []string {
 	// The go command takes files or packages, not both.
 	files := slices.ContainsFunc(patterns, func(pattern string) bool {
 		return strings.HasSuffix(pattern, ".go") && !strings.HasPrefix(pattern, "file=")
@@ -476,7 +485,7 @@ func unmatchedWarnings(matched []*packages.Package, patterns []string, generated
 		obstacle := ""
 		if len(pkg.Errors) > 0 {
 			obstacle = pkg.Errors[0].Error()
-		} else if _, unread := registrations(pkg, TypeMetas([]*packages.Package{pkg})); len(unread) > 0 {
+		} else if _, unread := registrations(pkg, TypeMetas([]*packages.Package{pkg}), options); len(unread) > 0 {
 			obstacle = fmt.Sprintf("%s: %s", unread[0].pos, unread[0].message)
 		}
 		switch warning := pkg.PkgPath + " registers procedures that the generated client lacks"; {
@@ -514,20 +523,16 @@ func constantPath(use ast.Node, info *types.Info) (string, bool) {
 func registrationUses(file *ast.File, info *types.Info) []ast.Node {
 	var uses []ast.Node
 	called := make(map[*ast.Ident]bool)
-	registers := func(id *ast.Ident) bool {
-		name, pkgPath := resolveFuncCall(id, info)
-		return pkgPath == trpcgoPkgPath && registrationFuncs[name] != ""
-	}
 	ast.Inspect(file, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
 			// Inspect reaches the call before the name of its function.
-			if id := funcIdent(n.Fun); id != nil && registers(id) {
+			if id := funcIdent(n.Fun); registers(funcNamed(id, info)) {
 				called[id] = true
 				uses = append(uses, n)
 			}
 		case *ast.Ident:
-			if !called[n] && registers(n) {
+			if !called[n] && registers(funcNamed(n, info)) {
 				uses = append(uses, n)
 			}
 		}
@@ -622,8 +627,9 @@ func hasCode(file *ast.File, line func(token.Pos) int, at int) bool {
 	return found
 }
 
-// readProcedure returns the procedure that call registers at path.
-func readProcedure(call *ast.CallExpr, path string, info *types.Info, varDefs map[types.Object]ast.Expr) Procedure {
+// readProcedure returns the procedure that call registers at path, with what its
+// handler returns.
+func readProcedure(call *ast.CallExpr, path string, info *types.Info) Procedure {
 	id := funcIdent(call.Fun)
 	proc := Procedure{Path: path, Type: registrationFuncs[id.Name]}
 	// What the call instantiates is the same however the handler is written.
@@ -643,278 +649,35 @@ func readProcedure(call *ast.CallExpr, path string, info *types.Info, varDefs ma
 			proc.OutputType = stream.Elem()
 		}
 	}
-
-	parserInfo := extractOutputParserInfo(call.Args[3:], info, varDefs)
-	if parserInfo.active {
-		if parserInfo.lastWasUntyped {
-			proc.OutputType = anyType()
-		} else if parserInfo.lastTypedOverride != nil {
-			proc.OutputType = parserInfo.lastTypedOverride
-		}
-	}
 	return proc
 }
 
-type outputParserInfo struct {
-	active            bool
-	lastTypedOverride types.Type
-	lastWasUntyped    bool
+// registers reports whether fn is a function that registers a procedure.
+func registers(fn *types.Func) bool {
+	return fromTrpcgo(fn) && fn.Signature().Recv() == nil && registrationFuncs[fn.Name()] != ""
 }
 
-type walkState struct {
-	exprs map[ast.Expr]bool
-	objs  map[types.Object]bool
+func fromTrpcgo(fn *types.Func) bool {
+	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == trpcgoPkgPath
 }
 
-func newWalkState() *walkState {
-	return &walkState{
-		exprs: make(map[ast.Expr]bool),
-		objs:  make(map[types.Object]bool),
-	}
-}
-
-func (s *walkState) enterExpr(expr ast.Expr) bool {
-	if expr == nil {
-		return false
-	}
-	if s.exprs[expr] {
-		return false
-	}
-	s.exprs[expr] = true
-	return true
-}
-
-func (s *walkState) leaveExpr(expr ast.Expr) {
-	if expr == nil {
-		return
-	}
-	delete(s.exprs, expr)
-}
-
-func (s *walkState) enterObj(obj types.Object) bool {
-	if obj == nil {
-		return false
-	}
-	if s.objs[obj] {
-		return false
-	}
-	s.objs[obj] = true
-	return true
-}
-
-func (s *walkState) leaveObj(obj types.Object) {
-	if obj == nil {
-		return
-	}
-	delete(s.objs, obj)
-}
-
-// extractOutputParserInfo scans option arguments in runtime application order.
-// The last parser wins: OutputParser[O, P] sets the output type to P, and
-// WithOutputParser, whose result type is unknown, sets it to any.
-func extractOutputParserInfo(args []ast.Expr, info *types.Info, varDefs map[types.Object]ast.Expr) outputParserInfo {
-	var out outputParserInfo
-	state := newWalkState()
-	for _, arg := range args {
-		scanOptionExpr(arg, info, varDefs, &out, state)
-	}
-	return out
-}
-
-// outputParserResultType returns P of an OutputParser[O, P] call, whether its
-// type arguments are explicit or inferred, or nil if it cannot tell.
-func outputParserResultType(call *ast.CallExpr, info *types.Info) types.Type {
-	inst, ok := info.Instances[funcIdent(call.Fun)]
-	if !ok || inst.TypeArgs == nil || inst.TypeArgs.Len() < 2 {
+// calledFunc returns the declaration of the function or method that call names,
+// or nil if it calls a value or a method expression, which takes the receiver
+// as an argument.
+func calledFunc(call *ast.CallExpr, info *types.Info) *types.Func {
+	if method, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && info.Types[method.X].IsType() {
 		return nil
 	}
-	return inst.TypeArgs.At(1)
+	return funcNamed(funcIdent(call.Fun), info)
 }
 
-// scanOptionExpr records in out the output parsers expr applies, in the order
-// the runtime applies them. It follows Procedure arguments, ProcedureBuilder
-// chains and their With arguments, and variables bound in varDefs.
-func scanOptionExpr(expr ast.Expr, info *types.Info, varDefs map[types.Object]ast.Expr, out *outputParserInfo, state *walkState) {
-	if !state.enterExpr(expr) {
-		return
+// funcNamed returns the declaration of the function or method that name stands
+// for, or nil.
+func funcNamed(name *ast.Ident, info *types.Info) *types.Func {
+	if fn, ok := info.Uses[name].(*types.Func); ok {
+		return fn.Origin()
 	}
-	defer state.leaveExpr(expr)
-	switch e := expr.(type) {
-	case *ast.CallExpr:
-		name, pkg := resolveFuncCall(e.Fun, info)
-		if pkg == trpcgoPkgPath {
-			switch name {
-			case "OutputParser":
-				out.active = true
-				out.lastWasUntyped = false
-				if t := outputParserResultType(e, info); t != nil {
-					out.lastTypedOverride = t
-				}
-				return
-			case "WithOutputParser":
-				if withOutputParserIsNilArg(e, info, varDefs) {
-					out.active = false
-					out.lastWasUntyped = false
-					out.lastTypedOverride = nil
-				} else {
-					out.active = true
-					out.lastWasUntyped = true
-					out.lastTypedOverride = nil
-				}
-				return
-			case "Procedure":
-				for _, arg := range e.Args {
-					scanOptionExpr(arg, info, varDefs, out, state)
-				}
-				return
-			}
-		}
-		if sel, ok := e.Fun.(*ast.SelectorExpr); ok {
-			scanOptionExpr(sel.X, info, varDefs, out, state)
-			if isProcedureBuilder(sel.X, info) {
-				switch sel.Sel.Name {
-				case "With":
-					for _, arg := range e.Args {
-						scanOptionExpr(arg, info, varDefs, out, state)
-					}
-				case "WithOutputParser":
-					if withOutputParserIsNilArg(e, info, varDefs) {
-						out.active = false
-						out.lastWasUntyped = false
-						out.lastTypedOverride = nil
-					} else {
-						out.active = true
-						out.lastWasUntyped = true
-						out.lastTypedOverride = nil
-					}
-				}
-			}
-		}
-
-	case *ast.Ident:
-		if obj := info.Uses[e]; obj != nil {
-			if !state.enterObj(obj) {
-				return
-			}
-			defer state.leaveObj(obj)
-			if rhs, ok := varDefs[obj]; ok {
-				scanOptionExpr(rhs, info, varDefs, out, state)
-			}
-		}
-	}
-}
-
-func withOutputParserIsNilArg(call *ast.CallExpr, info *types.Info, varDefs map[types.Object]ast.Expr) bool {
-	if len(call.Args) == 0 {
-		return false
-	}
-	return isDefinitelyNilExpr(call.Args[0], info, varDefs, newWalkState())
-}
-
-func isDefinitelyNilExpr(expr ast.Expr, info *types.Info, varDefs map[types.Object]ast.Expr, state *walkState) bool {
-	if !state.enterExpr(expr) {
-		return false
-	}
-	defer state.leaveExpr(expr)
-	switch e := expr.(type) {
-	case *ast.Ident:
-		if e.Name == "nil" {
-			return true
-		}
-		if obj := info.Uses[e]; obj != nil {
-			if !state.enterObj(obj) {
-				return false
-			}
-			defer state.leaveObj(obj)
-			if rhs, ok := varDefs[obj]; ok {
-				return isDefinitelyNilExpr(rhs, info, varDefs, state)
-			}
-		}
-	case *ast.CallExpr:
-		// Typed nil conversion, e.g. (func(any) (any, error))(nil).
-		if len(e.Args) == 1 {
-			if tv, ok := info.Types[e.Fun]; ok && tv.IsType() {
-				return isDefinitelyNilExpr(e.Args[0], info, varDefs, state)
-			}
-		}
-	}
-	return false
-}
-
-func anyType() types.Type {
-	if obj := types.Universe.Lookup("any"); obj != nil {
-		return obj.Type()
-	}
-	return types.NewInterfaceType(nil, nil).Complete()
-}
-
-// isProcedureBuilder reports whether expr is a trpcgo.ProcedureBuilder or a
-// pointer to one.
-func isProcedureBuilder(expr ast.Expr, info *types.Info) bool {
-	t := exprType(info, expr)
-	if t == nil {
-		return false
-	}
-	if ptr, ok := t.(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	named, ok := t.(*types.Named)
-	if !ok {
-		return false
-	}
-	obj := named.Obj()
-	return obj.Pkg() != nil && obj.Pkg().Path() == trpcgoPkgPath && obj.Name() == "ProcedureBuilder"
-}
-
-// buildVarDefs maps each variable to the expression it is declared with, so
-// scanOptionExpr can follow options bound to variables:
-//
-//	parser := trpcgo.OutputParser(fn)
-//	proc   := trpcgo.Procedure(parser)
-//
-// Reassignments and multi-value declarations are not tracked, so the map is
-// best-effort.
-func buildVarDefs(files []*ast.File, info *types.Info) map[types.Object]ast.Expr {
-	defs := make(map[types.Object]ast.Expr)
-	for _, file := range files {
-		ast.Inspect(file, func(n ast.Node) bool {
-			switch s := n.(type) {
-			case *ast.AssignStmt:
-				if len(s.Lhs) == len(s.Rhs) {
-					for i, lhs := range s.Lhs {
-						ident, ok := lhs.(*ast.Ident)
-						if !ok {
-							continue
-						}
-						if obj := info.Defs[ident]; obj != nil {
-							defs[obj] = s.Rhs[i]
-						}
-					}
-				}
-			case *ast.ValueSpec:
-				for i, name := range s.Names {
-					if i >= len(s.Values) {
-						break
-					}
-					if obj := info.Defs[name]; obj != nil {
-						defs[obj] = s.Values[i]
-					}
-				}
-			}
-			return true
-		})
-	}
-	return defs
-}
-
-// resolveFuncCall returns the name and package of the function that expr, the
-// function of a call, stands for. A method or a function value has neither.
-func resolveFuncCall(expr ast.Expr, info *types.Info) (name string, pkgPath string) {
-	fn, ok := info.Uses[funcIdent(expr)].(*types.Func)
-	if !ok || fn.Pkg() == nil || fn.Signature().Recv() != nil {
-		return "", ""
-	}
-	return fn.Name(), fn.Pkg().Path()
+	return nil
 }
 
 // funcIdent returns the identifier that names the function of a call, or nil.
@@ -935,24 +698,4 @@ func funcIdent(expr ast.Expr) *ast.Ident {
 			return nil
 		}
 	}
-}
-
-func exprType(info *types.Info, expr ast.Expr) types.Type {
-	if tv, ok := info.Types[expr]; ok {
-		return tv.Type
-	}
-	if ident, ok := expr.(*ast.Ident); ok {
-		if obj := info.ObjectOf(ident); obj != nil {
-			return obj.Type()
-		}
-	}
-	if sel, ok := expr.(*ast.SelectorExpr); ok {
-		if s, ok := info.Selections[sel]; ok {
-			return s.Type()
-		}
-		if obj := info.ObjectOf(sel.Sel); obj != nil {
-			return obj.Type()
-		}
-	}
-	return nil
 }
