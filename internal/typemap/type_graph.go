@@ -167,7 +167,7 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 		info.HasRules = hasRules(t, m.validation, m.withRules)
 	}
 	if n, ok := t.(*types.Named); ok {
-		id := TypeID(n.Obj())
+		id := m.typeID(n.Obj())
 		info.EnumValues = slices.Clone(m.metas[id].ConstValues)
 		if m.stopsAt(t) {
 			return info
@@ -474,7 +474,7 @@ func refersTo(t types.Type, match func(types.Type) bool, deep bool, seen map[typ
 }
 
 func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string) {
-	id := InstanceID(t)
+	id := m.instanceID(t)
 	if _, exists := m.specializations[id]; exists {
 		return
 	}
@@ -651,7 +651,7 @@ func specializationSuffix(id string) string {
 // specialization, or the bare origin for an instance over a basic type.
 func (m *Mapper) instanceTree(t *types.Named) Type {
 	origin := t.Origin()
-	originID, name := TypeID(origin.Obj()), origin.Obj().Name()
+	originID, name := m.typeID(origin.Obj()), origin.Obj().Name()
 	m.namedTree(origin, false)
 	if !m.seen[originID] {
 		return m.Tree(t.Underlying())
@@ -662,7 +662,7 @@ func (m *Mapper) instanceTree(t *types.Named) Type {
 		ref.Zod = Ref{ID: originID}
 	case !ContainsTypeParameter(t):
 		m.resolveSpecialization(t, ref, name)
-		id := InstanceID(t)
+		id := m.instanceID(t)
 		ref.Zod = Ref{ID: id}
 	}
 	return ref

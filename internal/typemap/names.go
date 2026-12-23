@@ -17,7 +17,8 @@ import (
 // a/models.User and b/models.User become AModelsUser and BModelsUser. A type
 // named after a reserved name is prefixed the same way, so wire.Error becomes
 // WireError. A prefixed name that still matches another type's name, or a
-// reserved one, takes a numeric suffix in sorted id order. Every name is an
+// reserved one, takes a numeric suffix in sorted id order. So do types of one
+// name in a package, which its functions declare. Every name is an
 // identifier TypeScript accepts, as [typeScriptIdentifier] makes it.
 func UniqueTypeNames(ids []string, shortName, pkgPath func(id string) string) map[string]string {
 	result := make(map[string]string, len(ids))
@@ -26,17 +27,21 @@ func UniqueTypeNames(ids []string, shortName, pkgPath func(id string) string) ma
 		name := typeScriptIdentifier(shortName(id))
 		groups[name] = append(groups[name], id)
 	}
+	goName := func(id string) string { return pkgPath(id) + "." + shortName(id) }
 	renamed := make(map[string]bool)
 	for name, group := range groups {
-		if len(group) == 1 && !reservedTypeNames[name] {
-			result[group[0]] = name
+		slices.Sort(group)
+		oneName := !slices.ContainsFunc(group, func(id string) bool { return goName(id) != goName(group[0]) })
+		if oneName && !reservedTypeNames[name] {
+			for i, id := range group {
+				result[id], renamed[id] = name, i > 0
+			}
 			continue
 		}
-		slices.Sort(group)
 		for depth := 1; ; depth++ {
 			candidates := make(map[string]string, len(group))
-			counts := make(map[string]int, len(group))
-			deeper := false
+			owners := make(map[string]string, len(group)) // the Go name behind each candidate
+			distinct, deeper := true, false
 			for _, id := range group {
 				segments := packageNameSegments(pkgPath(id))
 				if depth < len(segments) {
@@ -44,14 +49,10 @@ func UniqueTypeNames(ids []string, shortName, pkgPath func(id string) string) ma
 				}
 				candidate := strings.Join(segments[max(0, len(segments)-depth):], "") + name
 				candidates[id] = candidate
-				counts[candidate]++
-			}
-			distinct := true
-			for _, candidate := range candidates {
-				if counts[candidate] > 1 {
+				if owner, taken := owners[candidate]; taken && owner != goName(id) {
 					distinct = false
-					break
 				}
+				owners[candidate] = goName(id)
 			}
 			if distinct || !deeper {
 				for id, candidate := range candidates {

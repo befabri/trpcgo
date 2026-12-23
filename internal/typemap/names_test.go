@@ -47,6 +47,25 @@ func TestUniqueTypeNamesFallsBackToSuffix(t *testing.T) {
 	}
 }
 
+// Functions of a package may declare types of one name. Only the first keeps it,
+// unless a package elsewhere has one as well.
+func TestUniqueTypeNamesInOnePackage(t *testing.T) {
+	pkg := func(id string) string { return id[:strings.LastIndexByte(id, '.')] }
+	short := func(id string) string {
+		name, _, _ := strings.Cut(id[strings.LastIndexByte(id, '.')+1:], "\u00b7")
+		return name
+	}
+	for _, want := range []map[string]string{
+		{"x/api.User": "User", "x/api.User\u00b72": "User2", "x/api.User\u00b73": "User3"},
+		{"x/api.User": "User", "x/api.User\u00b72": "User3", "z/api.User2": "User2"},
+		{"x/api.User": "ApiUser", "x/api.User\u00b72": "ApiUser2", "x/db.User": "DbUser"},
+	} {
+		if got := UniqueTypeNames(slices.Collect(maps.Keys(want)), short, pkg); !maps.Equal(got, want) {
+			t.Errorf("got %v, want %v", got, want)
+		}
+	}
+}
+
 // A Go type named after a TypeScript keyword, built-in or generated name takes
 // its package prefix, as a colliding type does, and the rest keep their names.
 func TestUniqueTypeNamesPrefixesReservedNames(t *testing.T) {

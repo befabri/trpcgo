@@ -127,6 +127,7 @@ type Mapper struct {
 	defs            map[string]TypeDef        // key = TypeID (fully-qualified)
 	seen            map[string]bool           // key = TypeID (fully-qualified)
 	names           map[string]string         // TypeID → short name (for display name resolution)
+	declared        map[string]types.Object   // by the identity typeID gives
 	metas           map[string]TypeMeta       // AST metadata keyed by TypeID
 	resolved        map[string]string         // cached: TypeID → display name
 	specializations map[string]specialization // Fully qualified instantiated type → concrete schema definition.
@@ -273,6 +274,7 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 		defs:            make(map[string]TypeDef),
 		seen:            make(map[string]bool),
 		names:           make(map[string]string),
+		declared:        make(map[string]types.Object),
 		metas:           metas,
 		specializations: make(map[string]specialization),
 		expansions:      make(map[string]Ref),
@@ -589,7 +591,7 @@ func (m *Mapper) kindShape(t types.Type, written bool) Type {
 		return Array{Elem: child(t.Elem())}
 	case *types.Map:
 		record := Record{Key: m.keyTree(t.Key(), written), Value: child(t.Elem())}
-		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[TypeID(named.Obj())].ConstValues) > 0 && keyFormOf(named).ByKind() && formOf(named, false).ByKind() {
+		if named, ok := types.Unalias(t.Key()).(*types.Named); ok && len(m.metas[m.typeID(named.Obj())].ConstValues) > 0 && keyFormOf(named).ByKind() && formOf(named, false).ByKind() {
 			record.Partial = true // The declaration of the key lists its constants.
 		}
 		return record
@@ -651,7 +653,7 @@ func (m *Mapper) bindTypeArguments(t, origin Type, params *types.TypeParamList, 
 func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 	obj := t.Obj()
 	name := obj.Name()
-	id := TypeID(obj)
+	id := m.typeID(obj)
 	if ts := wellKnownTSTypes[id]; ts != "" {
 		return Prim{Name: ts}
 	}
@@ -767,7 +769,7 @@ func leadsTo(t types.Type, target *types.Named, seen *typeutil.Map) bool {
 func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 	obj := t.Obj()
 	name := obj.Name()
-	id := TypeID(obj)
+	id := m.typeID(obj)
 	if ts := wellKnownTSTypes[id]; ts != "" {
 		return Prim{Name: ts}
 	}

@@ -892,6 +892,37 @@ func TestPropertyQuotingInTreeNodes(t *testing.T) {
 	}
 }
 
+// Functions of one package may declare types of one name, which are as different
+// as any others.
+func TestTypesThatFunctionsDeclare(t *testing.T) {
+	t.Parallel()
+	result, err := analysis.Analyze([]string{"."}, testdataDir("localtypes"), analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	var router, schemas bytes.Buffer
+	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
+		t.Fatal(err)
+	}
+	if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, typemap.ZodStandard, codegen.ZodOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	tstest.Compile(t, map[string]string{"trpc.ts": router.String(), "zod.ts": schemas.String(), "use.ts": `import type { inferRouterInputs, inferRouterOutputs } from '@trpc/server';
+import type { AppRouter } from './trpc';
+type In = inferRouterInputs<AppRouter>;
+type Out = inferRouterOutputs<AppRouter>;
+export const first: [In['first'], Out['first']] = [{ ID: 1 }, { Items: [{ Number: 1 }], Status: 'any text' }];
+export const second: [In['second'], Out['second']] = [{ Name: '' }, { Items: [{ Text: '' }], Status: 'any text' }];
+export const outside: [In['outside'], Out['outside']] = [{ Flag: true }, { Items: [{ Flag: true }], Status: 'open' }];
+`}, nil)
+	for _, schema := range []string{"InputSchema", "Input2Schema", "Input3Schema"} {
+		if !strings.Contains(schemas.String(), "export const "+schema+" = ") {
+			t.Errorf("schemas lack %s:\n%s", schema, schemas.String())
+		}
+	}
+}
+
 // The declarations keep their place when a procedure or a package moves.
 func TestDeclarationsAreSortedByName(t *testing.T) {
 	var names, packages []string
