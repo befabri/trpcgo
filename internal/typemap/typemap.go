@@ -752,35 +752,21 @@ func leadsTo(t types.Type, target *types.Named, seen *typeutil.Map) bool {
 	if seen.Set(t, true) != nil {
 		return false
 	}
+	parts := partsOf(t)
 	switch t := t.(type) {
+	case *types.Chan, *types.Signature: // JSON has neither.
+		return false
+	case *types.Struct:
+		parts = fieldTypes(t)
 	case *types.Named:
 		if t.Origin() == target {
 			return true
 		}
-		if ptr, ok := t.Underlying().(*types.Pointer); ok && leadsTo(ptr.Elem(), target, seen) {
-			return true
-		}
-		for arg := range t.TypeArgs().Types() {
-			if leadsTo(arg, target, seen) {
-				return true
-			}
-		}
-	case *types.Pointer:
-		return leadsTo(t.Elem(), target, seen)
-	case *types.Slice:
-		return leadsTo(t.Elem(), target, seen)
-	case *types.Array:
-		return leadsTo(t.Elem(), target, seen)
-	case *types.Map:
-		return leadsTo(t.Key(), target, seen) || leadsTo(t.Elem(), target, seen)
-	case *types.Struct:
-		for _, field := range fieldTypes(t) {
-			if leadsTo(field, target, seen) {
-				return true
-			}
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			parts = append(parts, ptr.Elem())
 		}
 	}
-	return false
+	return slices.ContainsFunc(parts, func(part types.Type) bool { return leadsTo(part, target, seen) })
 }
 
 // A generic alias has no concrete schema of its own. Validate its right-hand
