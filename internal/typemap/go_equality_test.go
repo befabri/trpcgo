@@ -55,6 +55,18 @@ func TestGoUniqueSelectionDoesNotRequireComparableParent(t *testing.T) {
 	}
 }
 
+// Go selects the outer of two fields with one name, as JSON does.
+func TestGoUniqueSelectsTheFieldThatHidesAnother(t *testing.T) {
+	pkg := graphTypes(t, "type Titled struct { Name string; Page int }; type Chapter struct { Titled; Name string }")
+	field := Field{
+		Tree:     Array{Elem: Prim{Go: &GoInfo{Equality: DescribeEquality(pkg.Scope().Lookup("Chapter").Type())}}, Go: &GoInfo{GoKind: "slice"}},
+		Validate: []ValidateRule{{Tag: "unique", Param: "Name"}},
+	}
+	if err := ValidateZodFieldRules(field); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestResolveFieldClonesEqualityMetadata(t *testing.T) {
 	original := Field{Tree: Prim{Go: &GoInfo{Equality: elementEquality(t, "struct { Value [1]int }")}}}
 	cloned := ResolveField(original, nil)

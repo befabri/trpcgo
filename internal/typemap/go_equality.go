@@ -105,7 +105,10 @@ func DescribeEquality(root types.Type) *GoEqualityType {
 				for _, parent := range path[:max(0, len(path)-1)] {
 					selectedOwner, _, _ = embeddedStruct(selectedOwner.Underlying().(*types.Struct).Field(parent).Type())
 				}
-				selection[field.Name()+"\x00"+name] = selectable && selected.Exported() && selectedOwner == owner && path[len(path)-1] == index
+				if selectable && selected.Exported() && selectedOwner == owner && path[len(path)-1] == index {
+					// A field that it hides can have the same names.
+					selection[field.Name()+"\x00"+name] = true
+				}
 				child := describe(field.Type(), pointers)
 				quoted := JSONStringOption(tag, child.Kind)
 				if quoted && child.Kind == "json.Number" {

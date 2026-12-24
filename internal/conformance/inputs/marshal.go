@@ -33,7 +33,7 @@ func init() {
 		judge.Of[LaterSeverityInput](`{"from":"s3","to":"s0"}`, `{"from":"s0","to":"s3"}`),
 		judge.Of[TaggedListsInput](), judge.Of[TaggedRingInput](), judge.OneWay[TaggedPairInput](`{"pair":[]}`),
 		judge.OneWay[SettingsKeysInput](), judge.OneWay[QueryInput](`"a=1"`), judge.OneWay[ReadOnlyBoxesInput](), judge.OneWay[PairsOfPointersInput](),
-		judge.OneWay[TwoReadBasesInput](`{"both":{"a":"","b":"abc","x":1}}`, `{"both":{"a":"abc","b":"abc","x":1}}`), judge.Of[UniqueFieldInput](), judge.Of[ShortPairInput](`[]`, `[{"id":"s1","name":"a"}]`), judge.Of[ShortFieldInput](`{"pair":[]}`, `{"pair":[{"id":"s1","name":"a"}],"free":[]}`),
+		judge.OneWay[TwoReadBasesInput](`{"both":{"a":"","b":"abc","x":1}}`, `{"both":{"a":"abc","b":"abc","x":1}}`), judge.Of[UniqueFieldInput](), judge.Of[UniqueChaptersInput](`{"list":[{"name":"a","page":1},{"name":"a","page":2}]}`, `{"list":[{"name":"a","page":1},{"name":"b","page":1}]}`), judge.Of[ShortPairInput](`[]`, `[{"id":"s1","name":"a"}]`), judge.Of[ShortFieldInput](`{"pair":[]}`, `{"pair":[{"id":"s1","name":"a"}],"free":[]}`),
 		judge.OneWay[Token](`"a"`), judge.OneWay[Logged](`{"name":"a"}`),
 		judge.Of[UniquePillsInput](), judge.Of[UniqueShadesInput](), judge.Of[UniqueBoxesInput](), judge.Of[UniqueNothingInput](`{"hidden":[{},{}]}`, `{"empty":[{},{}]}`),
 	)
@@ -397,6 +397,21 @@ type TwoReadBasesInput struct {
 
 type UniqueFieldInput struct {
 	List []Amount `json:"list" validate:"unique=Value"`
+}
+
+type Titled struct {
+	Name string `json:"name"`
+	Page int    `json:"page"`
+}
+
+// Chapter has a name that hides the one of what it embeds.
+type Chapter struct {
+	Titled
+	Name string `json:"name"`
+}
+
+type UniqueChaptersInput struct {
+	List []Chapter `json:"list" validate:"unique=Name"`
 }
 
 // Logged is written by a method and read by its fields.
