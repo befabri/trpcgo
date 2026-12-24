@@ -69,7 +69,7 @@ func TestGoUniqueSelectsTheFieldThatHidesAnother(t *testing.T) {
 
 func TestResolveFieldClonesEqualityMetadata(t *testing.T) {
 	original := Field{Tree: Prim{Go: &GoInfo{Equality: elementEquality(t, "struct { Value [1]int }")}}}
-	cloned := ResolveField(original, nil)
+	cloned := resolveField(original, nil)
 	cloned.Go().Equality.Fields[0].Type.Element.Kind = "string"
 	if original.Go().Equality.Fields[0].Type.Element.Kind != "int" {
 		t.Fatal("resolved metadata mutated mapper metadata")

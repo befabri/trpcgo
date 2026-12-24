@@ -200,11 +200,11 @@ func TypeScriptIdentifiers(s string) map[string]bool {
 	return scanner.identifiers
 }
 
-// TypeScriptTypeReferences returns the identifiers a TypeScript type refers
+// typeScriptTypeReferences returns the identifiers a TypeScript type refers
 // to: those TypeScriptIdentifiers finds, without the names of object members,
 // parameters and tuple labels. In { T: string } the member T is a name of its
 // own, whatever else is called T.
-func TypeScriptTypeReferences(s string) map[string]bool {
+func typeScriptTypeReferences(s string) map[string]bool {
 	scanner := identifierScanner{source: s, identifiers: make(map[string]bool), typeOnly: true}
 	scanner.code(false)
 	return scanner.identifiers
@@ -261,7 +261,7 @@ func (sc *typeScope) avoidCapture(replaced map[int]string) {
 	taken := TypeScriptIdentifiers(sc.source)
 	conflict := make(map[string]bool)
 	for i, to := range replaced {
-		refs := TypeScriptTypeReferences(to)
+		refs := typeScriptTypeReferences(to)
 		maps.Copy(taken, refs)
 		for _, b := range sc.bindings {
 			if b.contains(sc.tokens[i]) && refs[b.name] {

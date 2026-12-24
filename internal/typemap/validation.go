@@ -51,7 +51,7 @@ func CompileValidation(c zodconfig.Config) (*ValidationProgram, error) {
 		if err := p.annotate(rules, false); err != nil {
 			return nil, fmt.Errorf("validation alias %q: %w", name, err)
 		}
-		if _, err := ParseValidationScope(rules); err != nil {
+		if _, err := parseValidationScope(rules); err != nil {
 			return nil, fmt.Errorf("validation alias %q: %w", name, err)
 		}
 		p.aliases[name] = cloneValidationRules(rules)
@@ -133,8 +133,8 @@ func (p *ValidationProgram) rules(tag string) ([]ValidateRule, error) {
 	return rules, nil
 }
 
-// TagRules returns the rules of a struct tag, or nil when it is malformed.
-func (p *ValidationProgram) TagRules(tag string) []ValidateRule {
+// tagRules returns the rules of a struct tag, or nil when it is malformed.
+func (p *ValidationProgram) tagRules(tag string) []ValidateRule {
 	rules, err := p.rules(tag)
 	if err != nil {
 		return nil
@@ -180,13 +180,13 @@ type ValidationScope struct {
 	Root bool
 }
 
-// ParseValidationScope compiles the structural part of validator's grammar.
+// parseValidationScope compiles the structural part of validator's grammar.
 // Invalid key boundaries are errors instead of being applied to map values.
-func ParseValidationScope(rules []ValidateRule) (ValidationScope, error) {
+func parseValidationScope(rules []ValidateRule) (ValidationScope, error) {
 	if err := validateScopeGrammar(rules, validateTagText(rules), false); err != nil {
 		return ValidationScope{}, err
 	}
-	return parseValidationScope(rules)
+	return parseScope(rules)
 }
 
 // validateTagText writes rules back in validate tag syntax for diagnostics.
@@ -235,8 +235,8 @@ func validateScopeGrammar(rules []ValidateRule, text string, alternative bool) e
 	return nil
 }
 
-func parseValidationScope(rules []ValidateRule) (ValidationScope, error) {
-	prefix, rest := SplitAtDive(rules)
+func parseScope(rules []ValidateRule) (ValidationScope, error) {
+	prefix, rest := splitAtDive(rules)
 	scope := ValidationScope{Rules: prefix}
 	for _, rule := range prefix {
 		if rule.Tag == "keys" || rule.Tag == "endkeys" {
@@ -263,14 +263,14 @@ func parseValidationScope(rules []ValidateRule) (ValidationScope, error) {
 		if end < 0 {
 			return scope, fmt.Errorf("keys requires a matching endkeys")
 		}
-		keys, err := parseValidationScope(rest[1:end])
+		keys, err := parseScope(rest[1:end])
 		if err != nil {
 			return scope, fmt.Errorf("map keys: %w", err)
 		}
 		scope.Keys = &keys
 		rest = rest[end+1:]
 	}
-	element, err := parseValidationScope(rest)
+	element, err := parseScope(rest)
 	if err != nil {
 		return scope, fmt.Errorf("container elements: %w", err)
 	}
@@ -282,31 +282,26 @@ func parseValidationScope(rules []ValidateRule) (ValidationScope, error) {
 // boundaries while callers migrate to the structured scope representation.
 func FieldValidationScope(f Field) (ValidationScope, error) {
 	if f.ElementValidate == nil {
-		return ParseValidationScope(f.Validate)
+		return parseValidationScope(f.Validate)
 	}
 	rules := make([]ValidateRule, 0, len(f.Validate)+len(f.ElementValidate)+1)
 	rules = append(rules, f.Validate...)
 	rules = append(rules, ValidateRule{Tag: "dive"})
 	rules = append(rules, f.ElementValidate...)
-	return ParseValidationScope(rules)
+	return parseValidationScope(rules)
 }
 
-// ApplyValidateRules attaches the ordered rule program and its diagnostics to
+// applyValidateRules attaches the ordered rule program and its diagnostics to
 // a field whose Go type metadata is already available, so rules on map keys and
 // nested elements are checked against the Go kinds that the schema emitter
 // will use.
-func ApplyValidateRules(f *Field, tag string) {
-	rules := ParseValidateTag(tag)
-	applyValidateRules(f, rules)
-}
-
 func applyValidateRules(f *Field, rules []ValidateRule) {
-	rules = TruncateAtStructOnly(rules)
-	f.Validate, f.ElementValidate = SplitAtDive(rules)
+	rules = truncateAtStructOnly(rules)
+	f.Validate, f.ElementValidate = splitAtDive(rules)
 	f.UnsupportedZod = UnsupportedZodRules(rules)
 	f.InvalidZod = nil
 	f.ValidateOmitempty = false
-	if ValidationRequiresPresence(f.Validate) {
+	if validationRequiresPresence(f.Validate) {
 		f.Optional = false
 	}
 	for _, rule := range f.Validate {
@@ -314,7 +309,7 @@ func applyValidateRules(f *Field, rules []ValidateRule) {
 			f.ValidateOmitempty = true
 		}
 	}
-	scope, err := ParseValidationScope(rules)
+	scope, err := parseValidationScope(rules)
 	if err != nil {
 		// The writer reports the malformed tag at the field's path before
 		// writing any output, so no scalar diagnostics are inferred from it.
@@ -351,11 +346,11 @@ func ZodFieldOptional(f Field) bool {
 	return f.Optional && (!f.Required || len(f.WhenAnyPresent) > 0)
 }
 
-// TruncateAtStructOnly drops the rules after structonly or nostructlevel.
+// truncateAtStructOnly drops the rules after structonly or nostructlevel.
 // validator stops traversing a field at either directive, so later rules,
 // including dive, never run; the directive itself is kept so struct-typed
 // fields can report that their nested validation is skipped.
-func TruncateAtStructOnly(rules []ValidateRule) []ValidateRule {
+func truncateAtStructOnly(rules []ValidateRule) []ValidateRule {
 	for i, rule := range rules {
 		if StructOnlyZodTag(rule.Tag) {
 			return rules[:i+1]

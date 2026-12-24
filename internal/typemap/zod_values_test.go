@@ -20,7 +20,7 @@ func TestHoistZodRuntimeHelpers(t *testing.T) {
 		}
 	})
 	t.Run("shared across kinds and occurrences", func(t *testing.T) {
-		source := ZodQuotedFloatValue("left", "float64") + " === " + ZodQuotedFloatValue("right", "float32")
+		source := zodQuotedFloatValue("left", "float64") + " === " + zodQuotedFloatValue("right", "float32")
 		declarations, body := HoistZodRuntimeHelpers(source)
 		if count := strings.Count(declarations, goQuotedFloatDecoder); count != 1 {
 			t.Fatalf("helper declaration count=%d; want 1", count)

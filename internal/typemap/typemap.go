@@ -1000,7 +1000,7 @@ func genericBody(t types.Type) types.Type {
 // collectFields returns what [collectJSONFields] finds in st, with the TypeScript
 // type of each field. Those of the struct itself have fieldComments by their index.
 func (m *Mapper) collectFields(st *types.Struct, allowExtends bool, fieldComments map[int]string) ([]Field, []Extend, []int, []Refinement) {
-	collector := fieldCollector{base: m.Tree, rules: m.validation.TagRules}
+	collector := fieldCollector{base: m.Tree, rules: m.validation.tagRules}
 	collector.mapField = func(owner types.Type, index int, name string, omitted bool, tag tsTypeTag, hasTag bool) Field {
 		inner := owner.Underlying().(*types.Struct)
 		var comments map[int]string
@@ -1087,10 +1087,10 @@ func QuotePropName(name string) string {
 	return name
 }
 
-// ParseJSONTag returns the key encoding/json uses for a field with the struct
+// parseJSONTag returns the key encoding/json uses for a field with the struct
 // tag rawTag, or "" for its Go name; whether omitempty or omitzero is set; and
 // whether the decoder never sets the field.
-func ParseJSONTag(rawTag string) (name string, omitempty bool, skip bool) {
+func parseJSONTag(rawTag string) (name string, omitempty bool, skip bool) {
 	tag := reflect.StructTag(rawTag)
 	jsonTag, ok := tag.Lookup("json")
 	if !ok {

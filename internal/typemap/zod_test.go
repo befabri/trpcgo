@@ -75,7 +75,7 @@ func TestZodNumberAndLengthLiteralsNormalizeSafeForms(t *testing.T) {
 		{name: "plus sign", param: "+1", want: "1"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := ZodNumberLiteral(tt.param)
+			got, ok := zodNumberLiteral(tt.param)
 			if !ok || got != tt.want {
 				t.Fatalf("ZodNumberLiteral(%q) = %q, %v; want %q, true", tt.param, got, ok, tt.want)
 			}

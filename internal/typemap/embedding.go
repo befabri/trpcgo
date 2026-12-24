@@ -8,24 +8,24 @@ import (
 	"strings"
 )
 
-// FieldCandidate is a struct field collected before embedded-field precedence
+// fieldCandidate is a struct field collected before embedded-field precedence
 // is resolved.
-type FieldCandidate struct {
+type fieldCandidate struct {
 	Field         Field
 	Depth         int    // number of embedded structs between the outer struct and the field
 	Tagged        bool   // the JSON name comes from an explicit json tag
 	Inherited     bool   // supplied by an explicit tstype:",extends" base
 	Excluded      bool   // tstype:"-"; participates in JSON dominance but is not emitted
 	Path          string // index path from the outer struct, identifying the original Go field
-	References    []FieldReference
+	References    []fieldReference
 	OptionalScope string // index path of the innermost optional embedded pointer
 	Hidden        bool   // JSON never sets the field (unexported or json:"-"); it is only a cross-field target
 }
 
-// FieldReference binds a cross-field rule to its Go field before promotion,
+// fieldReference binds a cross-field rule to its Go field before promotion,
 // shadowing, or TypeScript exclusion changes the emitted property set.
-type FieldReference struct {
-	Alternatives []FieldReference
+type fieldReference struct {
+	Alternatives []fieldReference
 	ScalarRule   *ValidateRule
 	OtherPath    string
 	OtherName    string // original parameter, retained when the Go field does not exist
@@ -34,8 +34,8 @@ type FieldReference struct {
 	Tag          string
 }
 
-// FieldIndexPath appends indexes to parent as a dot-separated field index path.
-func FieldIndexPath(parent string, indexes ...int) string {
+// fieldIndexPath appends indexes to parent as a dot-separated field index path.
+func fieldIndexPath(parent string, indexes ...int) string {
 	for _, index := range indexes {
 		if parent != "" {
 			parent += "."
@@ -45,14 +45,14 @@ func FieldIndexPath(parent string, indexes ...int) string {
 	return parent
 }
 
-// BindFieldReferences resolves the cross-field rules in rules to index paths
+// bindFieldReferences resolves the cross-field rules in rules to index paths
 // under parent. Failed lookups remain explicit: validator rejects those rules,
 // except nefield, which succeeds when the target cannot be found.
-func BindFieldReferences(rules []ValidateRule, parent string, lookup func(string) ([]int, bool)) []FieldReference {
-	var refs []FieldReference
-	var bind func(ValidateRule, int) FieldReference
-	bind = func(rule ValidateRule, index int) FieldReference {
-		ref := FieldReference{OtherName: rule.Param, RuleIndex: index, Tag: rule.Tag}
+func bindFieldReferences(rules []ValidateRule, parent string, lookup func(string) ([]int, bool)) []fieldReference {
+	var refs []fieldReference
+	var bind func(ValidateRule, int) fieldReference
+	bind = func(rule ValidateRule, index int) fieldReference {
+		ref := fieldReference{OtherName: rule.Param, RuleIndex: index, Tag: rule.Tag}
 		if len(rule.Alternatives) > 0 {
 			for _, branch := range rule.Alternatives {
 				ref.Alternatives = append(ref.Alternatives, bind(branch, index))
@@ -60,7 +60,7 @@ func BindFieldReferences(rules []ValidateRule, parent string, lookup func(string
 		} else if op, ok := CrossFieldOp(rule.Tag); ok {
 			ref.Op = op
 			if indexes, ok := lookup(rule.Param); ok {
-				ref.OtherPath = FieldIndexPath(parent, indexes...)
+				ref.OtherPath = fieldIndexPath(parent, indexes...)
 			}
 		} else {
 			ref.ScalarRule = &rule
@@ -68,42 +68,42 @@ func BindFieldReferences(rules []ValidateRule, parent string, lookup func(string
 		return ref
 	}
 	for i, rule := range rules {
-		if HasCrossFieldRule(rule) {
+		if hasCrossFieldRule(rule) {
 			refs = append(refs, bind(rule, i+1))
 		}
 	}
 	return refs
 }
 
-// HasCrossFieldRule includes references nested inside an OR group.
-func HasCrossFieldRule(rule ValidateRule) bool {
+// hasCrossFieldRule includes references nested inside an OR group.
+func hasCrossFieldRule(rule ValidateRule) bool {
 	if _, ok := CrossFieldOp(rule.Tag); ok {
 		return true
 	}
 	for _, branch := range rule.Alternatives {
-		if HasCrossFieldRule(branch) {
+		if hasCrossFieldRule(branch) {
 			return true
 		}
 	}
 	return false
 }
 
-// ExtendsCandidate is an explicit tstype extends base and the index path of
+// extendsCandidate is an explicit tstype extends base and the index path of
 // the embedded Go field that supplies it.
-type ExtendsCandidate struct {
+type extendsCandidate struct {
 	Type Extend
 	Path string
 }
 
-// ResolveFields retains explicit inheritance when it is compatible with JSON
+// resolveFields retains explicit inheritance when it is compatible with JSON
 // field selection. On a collision, flatten the selected fields instead: a TS
 // extends clause cannot represent an overridden or ambiguous base property.
 // The returned positions count the emitted fields declared before each
 // retained base's embedded Go field, so a schema that flattens inheritance can
 // keep encoding/json's byIndex order, which decides case-insensitive key matches.
-func ResolveFields(candidates []FieldCandidate, extends []ExtendsCandidate, recursive bool) ([]Field, []Extend, []int, []Refinement) {
+func resolveFields(candidates []fieldCandidate, extends []extendsCandidate, recursive bool) ([]Field, []Extend, []int, []Refinement) {
 	hiddenByPath := make(map[string]Field)
-	visible := make([]FieldCandidate, 0, len(candidates))
+	visible := make([]fieldCandidate, 0, len(candidates))
 	for _, c := range candidates {
 		if c.Hidden {
 			hiddenByPath[c.Path] = c.Field
@@ -126,7 +126,7 @@ func ResolveFields(candidates []FieldCandidate, extends []ExtendsCandidate, recu
 		extends = nil
 	}
 	selected := dominantCandidates(candidates)
-	byPath := make(map[string]FieldCandidate, len(selected))
+	byPath := make(map[string]fieldCandidate, len(selected))
 	for _, c := range selected {
 		if !c.Excluded && !c.Field.ZodOmit {
 			byPath[c.Path] = c
@@ -135,8 +135,8 @@ func ResolveFields(candidates []FieldCandidate, extends []ExtendsCandidate, recu
 	var fields []Field
 	var paths []string
 	var refs []Refinement
-	var resolve func(FieldCandidate, FieldReference) (Refinement, bool)
-	resolve = func(c FieldCandidate, ref FieldReference) (Refinement, bool) {
+	var resolve func(fieldCandidate, fieldReference) (Refinement, bool)
+	resolve = func(c fieldCandidate, ref fieldReference) (Refinement, bool) {
 		resolved := Refinement{Field: c.Field.Name, Op: ref.Op, Tag: ref.Tag, RuleIndex: ref.RuleIndex,
 			WhenAnyPresent: scopeFields(c.OptionalScope, selected), ScalarRule: ref.ScalarRule}
 		if len(ref.Alternatives) > 0 {
@@ -200,7 +200,7 @@ func ResolveFields(candidates []FieldCandidate, extends []ExtendsCandidate, recu
 	return fields, bases, positions, refs
 }
 
-func scopeFields(scope string, candidates []FieldCandidate) []string {
+func scopeFields(scope string, candidates []fieldCandidate) []string {
 	if scope == "" {
 		return nil
 	}
@@ -219,7 +219,7 @@ func scopeFields(scope string, candidates []FieldCandidate) []string {
 // share a JSON name: the shallowest field wins, then the explicitly tagged
 // one, and equally deep fields with the same tag status are ambiguous and are
 // all dropped. Surviving fields keep their original order.
-func dominantCandidates(candidates []FieldCandidate) []FieldCandidate {
+func dominantCandidates(candidates []fieldCandidate) []fieldCandidate {
 	byName := make(map[string][]int, len(candidates))
 	for i, c := range candidates {
 		byName[c.Field.Name] = append(byName[c.Field.Name], i)
@@ -242,7 +242,7 @@ func dominantCandidates(candidates []FieldCandidate) []FieldCandidate {
 		}
 		keep[group[0]] = true
 	}
-	var fields []FieldCandidate
+	var fields []fieldCandidate
 	for i, c := range candidates {
 		if keep[i] {
 			fields = append(fields, c)
@@ -251,7 +251,7 @@ func dominantCandidates(candidates []FieldCandidate) []FieldCandidate {
 	return fields
 }
 
-func tagRank(c FieldCandidate) int {
+func tagRank(c fieldCandidate) int {
 	if c.Tagged {
 		return 0
 	}

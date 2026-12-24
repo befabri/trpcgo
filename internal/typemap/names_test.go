@@ -300,7 +300,7 @@ func TestTypeScriptTypeReferences(t *testing.T) {
 		`(...args: T[]) => U`:      {"T", "U"},
 		`[T, ...U[]]`:              {"T", "U"},
 	} {
-		if got := slices.Sorted(maps.Keys(TypeScriptTypeReferences(source))); !slices.Equal(got, want) {
+		if got := slices.Sorted(maps.Keys(typeScriptTypeReferences(source))); !slices.Equal(got, want) {
 			t.Errorf("%s: references %v, want %v", source, got, want)
 		}
 	}

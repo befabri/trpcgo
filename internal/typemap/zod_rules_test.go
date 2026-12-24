@@ -41,7 +41,7 @@ func TestPresenceFollowsOmissionOrder(t *testing.T) {
 		{`validate:"dive,required"`, false},
 		{`validate:"required|startswith=a"`, false},
 	} {
-		if got := ValidationRequiresPresence(ParseValidateTag(tc.tag)); got != tc.want {
+		if got := validationRequiresPresence(ParseValidateTag(tc.tag)); got != tc.want {
 			t.Errorf("%s presence=%v", tc.tag, got)
 		}
 	}
@@ -53,7 +53,7 @@ func TestPresenceFollowsOmissionOrder(t *testing.T) {
 func TestByteSliceOmissionUsesDecodedSlice(t *testing.T) {
 	bytes := func(tag string) Field {
 		f := Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "[]byte"}}, Name: "data"}
-		ApplyValidateRules(&f, "validate:"+strconv.Quote(tag))
+		applyValidation(&f, "validate:"+strconv.Quote(tag), nil)
 		return f
 	}
 	plain := ZodType(bytes(""), ZodStandard)

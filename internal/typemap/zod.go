@@ -77,7 +77,7 @@ func ZodTypeFrom(base string, f Field, style ZodStyle) string {
 		result = zodJSONString(f, result, style)
 	}
 	if ZodFieldOptional(f) {
-		result = ZodOptionalField(result, f, style)
+		result = zodOptionalField(result, f, style)
 	}
 	return result
 }
@@ -88,10 +88,10 @@ func ApplyZodOptional(base string, f Field, style ZodStyle) string {
 	if !ZodFieldOptional(f) {
 		return base
 	}
-	return ZodOptionalField(base, f, style)
+	return zodOptionalField(base, f, style)
 }
 
-func ZodOptionalField(base string, f Field, style ZodStyle) string {
+func zodOptionalField(base string, f Field, style ZodStyle) string {
 	result := ZodOptional(base, style)
 	if len(f.WhenAnyPresent) > 0 {
 		return result
@@ -208,7 +208,7 @@ func zodRulesOmitBeforeDive(rules []ValidateRule) bool {
 		if rule.Tag == "dive" {
 			return false
 		}
-		if OmissionZodTag(rule.Tag) {
+		if omissionZodTag(rule.Tag) {
 			return true
 		}
 	}
@@ -275,7 +275,7 @@ func zodConstraintNumberLiteral(param, goKind string, isStr bool) (string, bool)
 	case goKind == "float64":
 		return zodFloatLiteral(param, 64)
 	default:
-		return ZodNumberLiteral(param)
+		return zodNumberLiteral(param)
 	}
 }
 
@@ -335,9 +335,9 @@ func zodFloatLiteral(param string, bitSize int) (string, bool) {
 	return strconv.FormatFloat(n, 'g', -1, 64), true
 }
 
-// ZodNumberLiteral returns param when it is safe to emit as a TypeScript
+// zodNumberLiteral returns param when it is safe to emit as a TypeScript
 // numeric literal inside generated Zod code.
-func ZodNumberLiteral(param string) (string, bool) {
+func zodNumberLiteral(param string) (string, bool) {
 	return zodFloatLiteral(param, 64)
 }
 

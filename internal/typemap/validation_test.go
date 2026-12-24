@@ -83,7 +83,7 @@ func TestConfiguredRulesKeepScopeAndOwnedMetadata(t *testing.T) {
 
 func TestValidationScopes(t *testing.T) {
 	rules := ParseValidateTag(`validate:"min=1,dive,keys,startswith=team_,endkeys,min=2,dive,required,email"`)
-	scope, err := ParseValidationScope(rules)
+	scope, err := parseValidationScope(rules)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestValidationScopeRejectsMalformedKeys(t *testing.T) {
 		`validate:"dive,endkeys"`,
 	} {
 		t.Run(tag, func(t *testing.T) {
-			if _, err := ParseValidationScope(ParseValidateTag(tag)); err == nil {
+			if _, err := parseValidationScope(ParseValidateTag(tag)); err == nil {
 				t.Fatal("invalid key scope accepted")
 			}
 		})
@@ -122,7 +122,7 @@ func TestValidationScopeRejectsStructuralAlternatives(t *testing.T) {
 		for _, tag := range []string{directive + "|email", "email|" + directive, "dive,keys,email|" + directive + ",endkeys,email"} {
 			t.Run(tag, func(t *testing.T) {
 				rules := ParseValidateTag("validate:" + strconv.Quote(tag))
-				if _, err := ParseValidationScope(rules); err == nil || !strings.Contains(err.Error(), directive+" cannot be used in an OR group") {
+				if _, err := parseValidationScope(rules); err == nil || !strings.Contains(err.Error(), directive+" cannot be used in an OR group") {
 					t.Fatalf("expected structural OR diagnostic, got %v", err)
 				}
 			})
@@ -130,7 +130,7 @@ func TestValidationScopeRejectsStructuralAlternatives(t *testing.T) {
 	}
 	// Ordinary validation functions, including required, remain valid alternatives.
 	for _, tag := range []string{"required|email", "email|eqfield=Fallback", "dive,keys,email|eq=local,endkeys,required"} {
-		if _, err := ParseValidationScope(ParseValidateTag("validate:" + strconv.Quote(tag))); err != nil {
+		if _, err := parseValidationScope(ParseValidateTag("validate:" + strconv.Quote(tag))); err != nil {
 			t.Errorf("valid alternatives %q rejected: %v", tag, err)
 		}
 	}
@@ -138,12 +138,12 @@ func TestValidationScopeRejectsStructuralAlternatives(t *testing.T) {
 
 func TestValidationScopeRejectsDirectiveParameters(t *testing.T) {
 	for _, tag := range []string{"dive=,email", "omitempty=,email", "dive,keys=,email,endkeys", "dive,keys,email,endkeys=", "dive=1,email", "omitempty=true,email", "omitnil=false,email", "dive,keys=email,required,endkeys", "dive,keys,email,endkeys=true"} {
-		if _, err := ParseValidationScope(ParseValidateTag("validate:" + strconv.Quote(tag))); err == nil || !strings.Contains(err.Error(), "does not accept a parameter") {
+		if _, err := parseValidationScope(ParseValidateTag("validate:" + strconv.Quote(tag))); err == nil || !strings.Contains(err.Error(), "does not accept a parameter") {
 			t.Errorf("%q: expected structural parameter diagnostic, got %v", tag, err)
 		}
 	}
 	for _, tag := range []string{"-,email", "email|-", "required,-"} {
-		if _, err := ParseValidationScope(ParseValidateTag("validate:" + strconv.Quote(tag))); err == nil || !strings.Contains(err.Error(), "entire validation tag") {
+		if _, err := parseValidationScope(ParseValidateTag("validate:" + strconv.Quote(tag))); err == nil || !strings.Contains(err.Error(), "entire validation tag") {
 			t.Errorf("%q: expected skip grammar diagnostic, got %v", tag, err)
 		}
 	}
@@ -164,11 +164,11 @@ func TestValidationScopeReportsMalformedTokens(t *testing.T) {
 	} {
 		t.Run(tc.tag, func(t *testing.T) {
 			raw := "validate:" + strconv.Quote(tc.tag)
-			if _, err := ParseValidationScope(ParseValidateTag(raw)); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("ParseValidationScope error = %v, want %q", err, tc.want)
+			if _, err := parseValidationScope(ParseValidateTag(raw)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("parseValidationScope error = %v, want %q", err, tc.want)
 			}
 			f := Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "string"}}, Name: "name"}
-			ApplyValidateRules(&f, raw)
+			applyValidation(&f, raw, nil)
 			if !strings.Contains(f.ValidationError, tc.want) {
 				t.Fatalf("ValidationError = %q, want %q", f.ValidationError, tc.want)
 			}
@@ -176,7 +176,7 @@ func TestValidationScopeReportsMalformedTokens(t *testing.T) {
 	}
 	// Whitespace inside a parameter is validator's own syntax.
 	f := Field{Tree: Prim{Name: "string", Go: &GoInfo{GoKind: "string"}}, Name: "name"}
-	ApplyValidateRules(&f, `validate:"oneof=a b,startswith= ,endswith= x "`)
+	applyValidation(&f, `validate:"oneof=a b,startswith= ,endswith= x "`, nil)
 	if f.ValidationError != "" {
 		t.Fatalf("parameter whitespace reported: %s", f.ValidationError)
 	}
@@ -201,7 +201,7 @@ func TestApplyValidateRulesFollowsContainerScopes(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ApplyValidateRules(&tc.field, tc.tag)
+			applyValidation(&tc.field, tc.tag, nil)
 			if !reflect.DeepEqual(tc.field.InvalidZod, tc.wantInvalid) {
 				t.Fatalf("invalid rules = %#v, want %#v", tc.field.InvalidZod, tc.wantInvalid)
 			}
@@ -218,7 +218,7 @@ func TestRecursiveReferenceTakesItsDeclaredChildren(t *testing.T) {
 	child := Ref{ID: "pkg.Tree", Go: &GoInfo{GoKind: "map", IsPointer: true}}
 	key := Prim{Name: "number", Go: &GoInfo{GoKind: "int8"}}
 	field := Field{Tree: Ref{ID: child.ID, Go: &GoInfo{GoKind: "map", Key: key, Element: child}}}
-	ApplyValidateRules(&field, `validate:"dive,dive,keys,email,endkeys,min=1"`)
+	applyValidation(&field, `validate:"dive,dive,keys,email,endkeys,min=1"`, nil)
 	scope, err := FieldValidationScope(field)
 	if err != nil {
 		t.Fatal(err)

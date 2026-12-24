@@ -137,7 +137,7 @@ func TestJSONTagParsing(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		name, omit, skip := ParseJSONTag(tt.tag)
+		name, omit, skip := parseJSONTag(tt.tag)
 		if name != tt.wantName || omit != tt.wantOmit || skip != tt.wantSkip {
 			t.Errorf("ParseJSONTag(%q) = (%q, %v, %v), want (%q, %v, %v)",
 				tt.tag, name, omit, skip, tt.wantName, tt.wantOmit, tt.wantSkip)
@@ -214,7 +214,7 @@ func TestParseValidateTag(t *testing.T) {
 
 func TestSplitAtDive(t *testing.T) {
 	rules := ParseValidateTag(`validate:"required,min=1,dive,min=3,max=50"`)
-	container, element := SplitAtDive(rules)
+	container, element := splitAtDive(rules)
 
 	if len(container) != 2 {
 		t.Fatalf("container rules: got %d, want 2", len(container))
@@ -239,7 +239,7 @@ func TestSplitAtDive(t *testing.T) {
 
 func TestSplitAtDiveNoDive(t *testing.T) {
 	rules := ParseValidateTag(`validate:"required,min=1"`)
-	container, element := SplitAtDive(rules)
+	container, element := splitAtDive(rules)
 
 	if len(container) != 2 {
 		t.Fatalf("container rules: got %d, want 2", len(container))
@@ -251,7 +251,7 @@ func TestSplitAtDiveNoDive(t *testing.T) {
 
 func TestSplitAtDiveOnlyElement(t *testing.T) {
 	rules := ParseValidateTag(`validate:"dive,email"`)
-	container, element := SplitAtDive(rules)
+	container, element := splitAtDive(rules)
 
 	if len(container) != 0 {
 		t.Errorf("container rules: got %d, want 0", len(container))

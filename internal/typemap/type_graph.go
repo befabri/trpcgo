@@ -26,7 +26,7 @@ func resolveType(t Type, display map[string]string) Type {
 		n.Refinements = cloneRefinements(n.Refinements)
 		n.Fields = slices.Clone(n.Fields)
 		for i, f := range n.Fields {
-			n.Fields[i] = ResolveField(f, display)
+			n.Fields[i] = resolveField(f, display)
 		}
 		return n
 	case Opaque:
@@ -56,7 +56,7 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	d.Refinements = cloneRefinements(d.Refinements)
 	d.Fields = slices.Clone(d.Fields)
 	for i := range d.Fields {
-		d.Fields[i] = ResolveField(d.Fields[i], display)
+		d.Fields[i] = resolveField(d.Fields[i], display)
 	}
 	d.Bases = slices.Clone(d.Bases)
 	for i, b := range d.Bases {
@@ -77,8 +77,8 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	return d
 }
 
-// ResolveField is ResolveTypeDef for a field.
-func ResolveField(f Field, display map[string]string) Field {
+// resolveField is ResolveTypeDef for a field.
+func resolveField(f Field, display map[string]string) Field {
 	f.WhenAnyPresent = slices.Clone(f.WhenAnyPresent)
 	f.Validate = cloneValidationRules(f.Validate)
 	f.ElementValidate = cloneValidationRules(f.ElementValidate)

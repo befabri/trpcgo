@@ -136,7 +136,7 @@ type zodOmission struct {
 // zodProgramChecks returns the checks for the ordered rules in f.
 func zodProgramChecks(base string, f Field, omission zodOmission) (string, []zodCheck) {
 	for i, rule := range f.Validate {
-		if !OmissionZodTag(rule.Tag) {
+		if !omissionZodTag(rule.Tag) {
 			continue
 		}
 		prefix, rest := f, f
@@ -191,9 +191,9 @@ func zodSegmentChecks(base string, f Field, omission zodOmission) (string, []zod
 	return base, checks
 }
 
-// OmissionZodTag reports whether tag skips the rules after it for some value:
+// omissionZodTag reports whether tag skips the rules after it for some value:
 // omitempty and omitzero for a Go zero value, omitnil for a nil value.
-func OmissionZodTag(tag string) bool {
+func omissionZodTag(tag string) bool {
 	return tag == "omitempty" || tag == "omitzero" || tag == "omitnil"
 }
 
@@ -903,7 +903,7 @@ func zodJSONString(f Field, inner string, style ZodStyle) string {
 		// syntax, are valid Go input, so rules must not add z.number's finite
 		// policy.
 		inner = ApplyZodRules("z.custom<number>()", f, style)
-		guard = "const decoded = " + ZodQuotedFloatValue("value", info.GoKind) + "; "
+		guard = "const decoded = " + zodQuotedFloatValue("value", info.GoKind) + "; "
 		parsed = "decoded"
 	}
 	return "z.string().check(z.refine(" + zodBoundCheck(inner, "try { "+nullPrefix+guard+"return valid("+parsed+"); } catch { return false; }") + "))"

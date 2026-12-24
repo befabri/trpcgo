@@ -66,8 +66,8 @@ func collectJSONFields(root types.Type, c fieldCollector, allowExtends bool) ([]
 	next := []node{{typ: root}}
 	nextCount := map[types.Type]int{root: 1}
 	visited := make(map[types.Type]bool)
-	var candidates []FieldCandidate
-	var extends []ExtendsCandidate
+	var candidates []fieldCandidate
+	var extends []extendsCandidate
 	recursive := false
 	for len(next) > 0 {
 		current, count := next, nextCount
@@ -83,17 +83,17 @@ func collectJSONFields(root types.Type, c fieldCollector, allowExtends bool) ([]
 			for index := range fields.NumFields() {
 				f, rawTag := fields.Field(index), fields.Tag(index)
 				base, isStruct, pointer := embeddedStruct(f.Type())
-				path := FieldIndexPath(parent.path, index)
+				path := fieldIndexPath(parent.path, index)
 				hide := func() {
 					field := describeHiddenField(f.Type())
 					field.GoName = f.Name()
-					candidates = append(candidates, FieldCandidate{Field: field, Hidden: true, Path: path})
+					candidates = append(candidates, fieldCandidate{Field: field, Hidden: true, Path: path})
 				}
 				if !f.Exported() && (!f.Embedded() || !isStruct) {
 					hide()
 					continue
 				}
-				name, omitted, skip := ParseJSONTag(rawTag)
+				name, omitted, skip := parseJSONTag(rawTag)
 				if skip {
 					hide()
 					continue
@@ -119,7 +119,7 @@ func collectJSONFields(root types.Type, c fieldCollector, allowExtends bool) ([]
 					if !excluded && !parent.inherited && allowExtends && tag.Extends && extendable(base) {
 						ext := Extend{Base: c.base(base), Partial: pointer && !tag.Required}
 						if _, inline := Schema(ext.Base).(Object); !inline {
-							extends = append(extends, ExtendsCandidate{Type: ext, Path: path})
+							extends = append(extends, extendsCandidate{Type: ext, Path: path})
 							child.inherited = true
 						}
 					}
@@ -133,7 +133,7 @@ func collectJSONFields(root types.Type, c fieldCollector, allowExtends bool) ([]
 				if !tagged {
 					name = f.Name()
 				}
-				candidate := FieldCandidate{Field: Field{Name: name}, Depth: parent.depth, Tagged: tagged, Inherited: parent.inherited, Excluded: excluded, Path: path, OptionalScope: parent.scope}
+				candidate := fieldCandidate{Field: Field{Name: name}, Depth: parent.depth, Tagged: tagged, Inherited: parent.inherited, Excluded: excluded, Path: path, OptionalScope: parent.scope}
 				if !excluded {
 					candidate.Field = c.mapField(parent.typ, index, name, omitted, tag, hasTag)
 					candidate.Field.promoted = parent.depth > 0
@@ -144,7 +144,7 @@ func collectJSONFields(root types.Type, c fieldCollector, allowExtends bool) ([]
 					if parent.scope != "" {
 						candidate.Field.Optional = true
 					}
-					candidate.References = BindFieldReferences(candidate.Field.Validate, parent.path, func(name string) ([]int, bool) { return fieldNamed(parent.typ, name) })
+					candidate.References = bindFieldReferences(candidate.Field.Validate, parent.path, func(name string) ([]int, bool) { return fieldNamed(parent.typ, name) })
 				}
 				candidates = append(candidates, candidate)
 				if count[parent.typ] > 1 {
@@ -153,8 +153,8 @@ func collectJSONFields(root types.Type, c fieldCollector, allowExtends bool) ([]
 			}
 		}
 	}
-	slices.SortStableFunc(candidates, func(a, b FieldCandidate) int { return compareFieldPath(a.Path, b.Path) })
-	return ResolveFields(candidates, extends, recursive)
+	slices.SortStableFunc(candidates, func(a, b fieldCandidate) int { return compareFieldPath(a.Path, b.Path) })
+	return resolveFields(candidates, extends, recursive)
 }
 
 // extendable reports whether the embedded struct t has a declaration that an

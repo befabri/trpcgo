@@ -103,10 +103,10 @@ func ZodGoStringValue(value string) string {
 // expression in a predicate must catch, so safeParse reports an issue.
 func ZodQuotedScalar(value, goKind string) (expr string, throws bool) {
 	if goKind == "float32" || goKind == "float64" {
-		return ZodQuotedFloatValue(value, goKind), true
+		return zodQuotedFloatValue(value, goKind), true
 	}
 	if goKind == "json.Number" {
-		return ZodQuotedNumberValue(value), true
+		return zodQuotedNumberValue(value), true
 	}
 	text := "(" + value + " === \"null\" ? " + ZodStringLiteral(zodQuotedZero(goKind)) + " : " + value + ")"
 	if isSignedIntegerKind(goKind) || isUnsignedIntegerKind(goKind) {
@@ -140,22 +140,22 @@ func zodQuotedZero(goKind string) string {
 	}
 }
 
-// ZodQuotedNumberValue evaluates the payload of a json:",string" json.Number
+// zodQuotedNumberValue evaluates the payload of a json:",string" json.Number
 // as encoding/json stores it: the text itself, or with a lenient decoder the
 // zero Number for the quoted null spelling and the unquoted nested literal.
 // The schema has already rejected the payloads Go rejects.
-func ZodQuotedNumberValue(value string) string {
+func zodQuotedNumberValue(value string) string {
 	if !gojson.LenientQuotedNumber {
 		return "String(" + value + ")"
 	}
 	return `((text: string) => text === "null" ? "" : text.startsWith('"') ? JSON.parse(text) as string : text)(` + value + ")"
 }
 
-// ZodQuotedFloatValue evaluates the payload of a json:",string" floating-point
+// zodQuotedFloatValue evaluates the payload of a json:",string" floating-point
 // field and throws on a payload encoding/json rejects, including one that
 // overflows. The scalar null spelling decodes to zero; callers handle pointer
 // null presence separately.
-func ZodQuotedFloatValue(value, goKind string) string {
+func zodQuotedFloatValue(value, goKind string) string {
 	bits := "64"
 	if goKind == "float32" {
 		bits = "32"

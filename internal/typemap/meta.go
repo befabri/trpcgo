@@ -35,7 +35,7 @@ type ValidateRule struct {
 //
 // Rules are split as validator splits them, on commas and pipes alone, so an
 // empty rule or one with surrounding whitespace survives for
-// ParseValidationScope to report instead of being repaired.
+// parseValidationScope to report instead of being repaired.
 func ParseValidateTag(rawTag string) []ValidateRule {
 	tag := reflect.StructTag(rawTag)
 	v, ok := tag.Lookup("validate")
@@ -82,10 +82,10 @@ func ValidateRuleText(rule ValidateRule) string {
 	return rule.Tag + "=" + strings.NewReplacer(",", "0x2C", "|", "0x7C").Replace(rule.Param)
 }
 
-// ValidationRequiresPresence reports whether required is reached before an
+// validationRequiresPresence reports whether required is reached before an
 // omission directive can skip it. An OR group requires presence only when all
 // its branches do. Container element rules do not affect container presence.
-func ValidationRequiresPresence(rules []ValidateRule) bool {
+func validationRequiresPresence(rules []ValidateRule) bool {
 	for _, rule := range rules {
 		switch rule.Tag {
 		case "omitempty", "omitzero", "omitnil", "dive", "structonly", "nostructlevel":
@@ -96,7 +96,7 @@ func ValidationRequiresPresence(rules []ValidateRule) bool {
 		if len(rule.Alternatives) > 0 {
 			all := true
 			for _, branch := range rule.Alternatives {
-				all = all && ValidationRequiresPresence([]ValidateRule{branch})
+				all = all && validationRequiresPresence([]ValidateRule{branch})
 			}
 			if all {
 				return true
@@ -106,10 +106,10 @@ func ValidationRequiresPresence(rules []ValidateRule) bool {
 	return false
 }
 
-// SplitAtDive splits validate rules at the "dive" boundary.
+// splitAtDive splits validate rules at the "dive" boundary.
 // Rules before "dive" apply to the container (slice/array), rules after apply to elements.
 // If no dive tag is present, elementRules is nil.
-func SplitAtDive(rules []ValidateRule) (containerRules []ValidateRule, elementRules []ValidateRule) {
+func splitAtDive(rules []ValidateRule) (containerRules []ValidateRule, elementRules []ValidateRule) {
 	for i, r := range rules {
 		if r.Tag == "dive" && !r.HasParam && r.Param == "" {
 			return rules[:i], rules[i+1:]
