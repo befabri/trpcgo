@@ -108,11 +108,7 @@ func (p *ValidationProgram) rules(tag string) ([]ValidateRule, error) {
 	if p == nil {
 		return ParseValidateTag(tag), nil
 	}
-	name := p.Config.TagName
-	if name == "" {
-		name = "validate"
-	}
-	body := reflect.StructTag(tag).Get(name)
+	body := reflect.StructTag(tag).Get(p.tagName())
 	switch body {
 	case "":
 		return nil, nil
