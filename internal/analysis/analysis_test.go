@@ -1078,6 +1078,130 @@ import (
 	}
 }
 
+// brokenTypes is a package that does not compile. Its client would be right about
+// the types whose names say so.
+const brokenTypes = `package lib
+
+import "context"
+
+type Item struct {
+	Kind Missing
+}
+
+type RightTagged struct {
+	Kind Missing ` + "`tstype:\"string\"`" + `
+}
+
+type RightHidden struct {
+	Kind Missing ` + "`json:\"-\"`" + `
+	kind Missing
+}
+
+type Service struct{}
+
+func (Service) Get(context.Context, string) (string, error) { return "", nil }
+
+func New() Missing { return Service{} }
+
+func Get(context.Context, Missing) (string, error) { return "", nil }
+`
+
+// The user edits a module that a directory replaces, so its first error is the
+// one to fix.
+func TestAnalyzeStopsAtBrokenModuleThatADirectoryReplaces(t *testing.T) {
+	t.Parallel()
+	for name, source := range map[string]string{
+		"field":  `trpcgo.MustVoidQuery(r, "get", func(context.Context) (lib.Item, error) { return lib.Item{}, nil })`,
+		"method": `service := lib.New(); trpcgo.MustQuery(r, "get", service.Get)`,
+		"unused": `trpcgo.MustVoidQuery(r, "get", func(context.Context) (string, error) { return "", lib.New().Err })`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := writeModule(t, map[string]string{"lib/lib.go": brokenTypes, "api.go": `package api
+
+import (
+	"context"
+
+	"example.test/lib"
+	"github.com/befabri/trpcgo"
+)
+
+var _ context.Context
+
+func Register(r *trpcgo.Router) {
+	` + source + `
+}
+`})
+			_, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
+			want := "package example.test/lib: " + filepath.Join(dir, "lib", "lib.go") + ":6:7: undefined: Missing (to read files behind a build tag, set GOFLAGS=-tags=name)"
+			if err == nil || err.Error() != want {
+				t.Errorf("error = %v, want %s", err, want)
+			}
+		})
+	}
+}
+
+// A module that is downloaded may not compile here, for want of a build tag or a C
+// library. That stops only what needs its broken source.
+func TestAnalyzeReportsTypesOfBrokenDependency(t *testing.T) {
+	t.Parallel()
+	const needs = ` need source that does not compile: package example.test/lib: vendor/example.test/lib/lib.go:6:7: undefined: Missing (to read files behind a build tag, set GOFLAGS=-tags=name)`
+	reportsWanted(t, map[string]string{"vendor/example.test/lib/lib.go": brokenTypes, "api.go": `package api
+
+import (
+	"context"
+
+	"example.test/lib"
+	"github.com/befabri/trpcgo"
+)
+
+type Page[T any] struct{ Items []T }
+
+type Input struct{ Item *lib.Item }
+
+func returns[T any]() func(context.Context) (T, error) { panic("") }
+
+func Register(r *trpcgo.Router) {
+	service := lib.New()
+	trpcgo.MustQuery(r, "method", service.Get) // want: the types of "method"` + needs + `
+	trpcgo.MustQuery[string, string](r, "written", service.Get) // want: the types of "written"` + needs + `
+	trpcgo.MustQuery(r, "function", lib.Get) // want: the types of "function"` + needs + `
+	trpcgo.MustVoidQuery(r, "field", returns[lib.Item]()) // want: the types of "field"` + needs + `
+	trpcgo.MustVoidQuery(r, "argument", returns[Page[lib.Item]]()) // want: the types of "argument"` + needs + `
+	trpcgo.MustQuery(r, "input", func(context.Context, Input) (string, error) { return "", nil }) // want: the types of "input"` + needs + `
+	trpcgo.MustVoidQuery(r, "tagged", returns[lib.RightTagged]())
+	trpcgo.MustVoidQuery(r, "hidden", returns[lib.RightHidden]())
+	trpcgo.MustVoidQuery(r, "other", returns[Page[string]]())
+}
+`})
+
+	dir := writeModule(t, map[string]string{"vendor/example.test/lib/lib.go": brokenTypes, "api.go": `package api
+
+import "example.test/lib"
+
+type Exported struct{ Items []lib.Item }
+`})
+	_, err := analysis.Analyze([]string{"."}, dir, analysis.Options{ExportedTypes: true})
+	if want := filepath.Join(dir, "api.go") + ":5:6: the type Exported" + strings.Replace(needs, " need ", " needs ", 1); err == nil || strings.ReplaceAll(err.Error(), filepath.Join(dir, "vendor"), "vendor") != want {
+		t.Errorf("error = %v, want %s", err, want)
+	}
+}
+
+// The type checker only says that it could not import a package that is not there.
+func TestAnalyzeSaysHowToAddAMissingModule(t *testing.T) {
+	t.Parallel()
+	dir := modtest.Write(t, map[string]string{
+		"api.go":       "package api\n\nimport _ \"example.test/api/store\"\n",
+		"store/api.go": "package store\n\nimport \"example.test/missing/uuid\"\n\nvar ID = uuid.New()\n",
+	})
+	for _, pattern := range []string{".", "./..."} {
+		_, err := analysis.Analyze([]string{pattern}, dir, analysis.Options{})
+		if err == nil || !strings.Contains(err.Error(), "store/api.go:3:8: no required module provides package example.test/missing/uuid; to add it:\n\tgo get example.test/missing/uuid") {
+			t.Errorf("error for %s = %v, want how to add the module", pattern, err)
+		}
+	}
+}
+
 func shortTypeName(t types.Type) string {
 	if t == nil {
 		return "void"

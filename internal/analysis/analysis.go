@@ -88,7 +88,11 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 
 	for _, pkg := range pkgs {
 		if opts.ExportedTypes {
-			exported = append(exported, exportedTypes(pkg)...)
+			types, err := exportedTypes(pkg, metas)
+			if err != nil {
+				return nil, err
+			}
+			exported = append(exported, types...)
 		}
 		// The Must functions of trpcgo itself register the path they are given.
 		if pkg.PkgPath != trpcgoPkgPath {
@@ -111,30 +115,64 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 	return &Result{Procedures: procedures, TypeMetas: metas, ExportedTypes: exported, Warnings: unmatchedWarnings(pkgs, patterns, procedures, options)}, nil
 }
 
+// IsEditable reports whether m is a module that the user edits: the main module,
+// another of the workspace, or one that go.mod replaces by a directory.
+func IsEditable(m *packages.Module) bool {
+	return m != nil && (m.Main || m.Replace != nil && m.Replace.Version == "")
+}
+
 // sourceError returns the first error of the matched packages and of what they
-// import from the main module. A matched package may compile without error and
-// still have an invalid type or constant from such an import. The error of an
-// import comes before those it causes.
+// import from the modules that the user edits. A matched package may compile
+// without error and still have an invalid type or constant from such an import.
+// The error of an import comes before those it causes.
 func sourceError(pkgs []*packages.Package) error {
 	var first error
 	packages.Visit(pkgs, nil, func(pkg *packages.Package) {
-		matched := slices.Contains(pkgs, pkg)
-		if first != nil || len(pkg.Errors) == 0 || !matched && (pkg.Module == nil || !pkg.Module.Main) {
-			return
-		}
-		first = fmt.Errorf("package %s: %s", pkg.PkgPath, pkg.Errors[0])
-		if !matched && pkg.Errors[0].Kind == packages.TypeError {
-			first = fmt.Errorf("%w (to read files behind a build tag, set GOFLAGS=-tags=name)", first)
+		if first == nil && len(pkg.Errors) > 0 && (slices.Contains(pkgs, pkg) || IsEditable(pkg.Module)) {
+			first = packageError(pkg)
 		}
 	})
 	return first
 }
 
+// packageError returns the first error of pkg, or if that is an import that is
+// not there, what the go command says about it.
+func packageError(pkg *packages.Package) error {
+	first := pkg.Errors[0]
+	for path, imported := range pkg.Imports {
+		if len(imported.Errors) > 0 && strings.HasPrefix(first.Msg, "could not import "+path+" ") {
+			return fmt.Errorf("package %s: %s", pkg.PkgPath, imported.Errors[0])
+		}
+	}
+	hint := ""
+	if strings.HasPrefix(first.Msg, "undefined: ") {
+		hint = " (to read files behind a build tag, set GOFLAGS=-tags=name)"
+	}
+	return fmt.Errorf("package %s: %s%s", pkg.PkgPath, first, hint)
+}
+
+// importError returns the first error of the package from, which pkg imports,
+// directly or not, or of another such package if that has none.
+func importError(pkg *packages.Package, from string) error {
+	var first, named error
+	packages.Visit([]*packages.Package{pkg}, nil, func(pkg *packages.Package) {
+		if len(pkg.Errors) == 0 {
+			return
+		}
+		first = cmp.Or(first, packageError(pkg))
+		if pkg.PkgPath == from {
+			named = packageError(pkg)
+		}
+	})
+	return cmp.Or(named, first)
+}
+
 // exportedTypes returns the exported named types declared at pkg's package
-// scope. An imported package contributes only the types a field references.
-func exportedTypes(pkg *packages.Package) []ExportedType {
+// scope. An imported package contributes only the types a field references. It
+// fails for a type that needs source that does not compile.
+func exportedTypes(pkg *packages.Package, metas map[string]typemap.TypeMeta) ([]ExportedType, error) {
 	if pkg.Types == nil {
-		return nil
+		return nil, nil
 	}
 	scope := pkg.Types.Scope()
 	var out []ExportedType
@@ -143,9 +181,14 @@ func exportedTypes(pkg *packages.Package) []ExportedType {
 		if !ok || !obj.Exported() {
 			continue
 		}
+		if pkg.IllTyped {
+			if from, broken := typemap.WritesBrokenType(obj.Type(), true, metas); broken {
+				return nil, fmt.Errorf("%s: the type %s needs source that does not compile: %w", pkg.Fset.Position(obj.Pos()), obj.Name(), importError(pkg, from))
+			}
+		}
 		out = append(out, ExportedType{ID: typemap.TypeID(obj), Name: obj.Name(), Type: obj.Type()})
 	}
-	return out
+	return out, nil
 }
 
 // TypeMetas returns what the source says about the types that pkgs declare and
@@ -404,6 +447,7 @@ func belowProcedures(procedures []Procedure) []problem {
 // comment leaves out, and what keeps it from reading the others. metas describes
 // the types, and options the procedure options.
 func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, options *optionFlow) ([]Procedure, []problem) {
+	const needsBroken = "the types of %q need source that does not compile: %v"
 	var procedures []Procedure
 	var problems []problem
 	report := func(pos token.Pos, format string, args ...any) {
@@ -433,7 +477,11 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 				report(call.Args[1].Pos(), "the path %q is not valid UTF-8", path)
 				continue
 			}
-			proc := readProcedure(call, path, pkg.TypesInfo)
+			proc, known := readProcedure(call, path, pkg.TypesInfo)
+			if !known {
+				report(call.Pos(), needsBroken, path, importError(pkg, ""))
+				continue
+			}
 			proc.Pos = pkg.Fset.Position(call.Pos())
 			parsers := options.setOutput(&proc, call, pkg.TypesInfo)
 			if len(parsers) > 0 {
@@ -452,6 +500,16 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 			if typemap.WritesTypeParameter(proc.InputType, true, metas) || typemap.WritesTypeParameter(sent, false, metas) {
 				report(call.Pos(), "the types of %q depend on a type parameter", proc.Path)
 				continue
+			}
+			if pkg.IllTyped {
+				from, broken := typemap.WritesBrokenType(proc.InputType, true, metas)
+				if !broken {
+					from, broken = typemap.WritesBrokenType(sent, false, metas)
+				}
+				if broken {
+					report(call.Pos(), needsBroken, path, importError(pkg, from))
+					continue
+				}
 			}
 			for i, other := range proc.Others { // Of these, only the names matter.
 				if typemap.WritesTypeParameter(other.InputType, true, metas) {
@@ -642,22 +700,25 @@ func hasCode(file *ast.File, line func(token.Pos) int, at int) bool {
 }
 
 // readProcedure returns the procedure that call registers at path, with what its
-// handler returns.
-func readProcedure(call *ast.CallExpr, path string, info *types.Info) Procedure {
+// handler returns. It does not know a handler from source that does not compile.
+func readProcedure(call *ast.CallExpr, path string, info *types.Info) (proc Procedure, known bool) {
 	id := funcIdent(call.Fun)
 	// What the call instantiates is the same however the handler is written.
 	args := info.Instances[id].TypeArgs
+	if args.Len() == 0 || info.TypeOf(call.Args[2]) == nil {
+		return proc, false
+	}
 	written := Procedure{Path: path, Type: registrationFuncs[id.Name], OutputType: args.At(args.Len() - 1)}
 	if args.Len() == 2 {
 		written.InputType = args.At(0)
 	}
 	handler, ok := info.TypeOf(call.Args[2]).Underlying().(*types.Signature)
 	if !ok { // nil
-		return written
+		return written, true
 	}
 	// The names in the handler come first. A tag may refer to an alias that only
 	// one of the two names.
-	proc := written
+	proc = written
 	if proc.InputType != nil {
 		proc.InputType = handler.Params().At(1).Type()
 	}
@@ -670,7 +731,7 @@ func readProcedure(call *ast.CallExpr, path string, info *types.Info) Procedure 
 		proc.InputType = typemap.BindTags(proc.InputType, written.InputType)
 	}
 	proc.OutputType = typemap.BindTags(proc.OutputType, written.OutputType)
-	return proc
+	return proc, true
 }
 
 // registers reports whether fn is a function that registers a procedure.

@@ -13,6 +13,9 @@ type Type interface{ isType() }
 type Prim struct {
 	Name string
 	Go   *GoInfo
+	// Broken marks unknown for a type that go/types does not know, as its source
+	// does not compile.
+	Broken bool
 }
 
 // Lit is a literal type. Value is the literal as TypeScript writes it,

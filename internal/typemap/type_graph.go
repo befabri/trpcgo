@@ -249,30 +249,53 @@ func TypeParameters(t types.Type) []*types.TypeParam {
 // that another hides, or in a type that a method writes, and a client type none
 // behind a tag.
 func WritesTypeParameter(t types.Type, input bool, metas map[string]TypeMeta) bool {
-	if t == nil || len(TypeParameters(t)) == 0 {
-		return false
-	}
+	return t != nil && len(TypeParameters(t)) > 0 && writes(t, input, metas, func(t Type, in TypeDef) bool {
+		param, ok := t.(Param)
+		return ok && !slices.Contains(in.TypeParams, param.Name)
+	})
+}
+
+// WritesBrokenType is WritesTypeParameter for a type that go/types does not know,
+// as its source does not compile. from is the path of the package whose
+// declaration holds that type, if one does.
+func WritesBrokenType(t types.Type, input bool, metas map[string]TypeMeta) (from string, broken bool) {
+	broken = t != nil && writes(t, input, metas, func(t Type, in TypeDef) bool {
+		prim, ok := t.(Prim)
+		if ok && prim.Broken {
+			from = in.PkgPath
+		}
+		return ok && prim.Broken
+	})
+	return from, broken
+}
+
+// writes reports whether match holds for a type that the client type for t, one
+// declared beside it, or the schema of an input is written with. match is told
+// the declaration that the type stands in.
+func writes(t types.Type, input bool, metas map[string]TypeMeta, match func(t Type, in TypeDef) bool) bool {
 	m := NewMapper(metas)
 	tree := m.Tree(t)
-	if m.namesParameter(tree, nil, false, make(map[string]bool)) || input && m.namesParameter(tree, nil, true, make(map[string]bool)) {
+	client := func(t Type) bool { return m.writtenWith(t, TypeDef{}, false, match, make(map[string]bool)) }
+	if client(tree) || input && m.writtenWith(tree, TypeDef{}, true, match, make(map[string]bool)) {
 		return true
 	}
 	// A type behind a tag is declared too, as the tag may name it.
-	return slices.ContainsFunc(m.Defs(), func(d TypeDef) bool { return m.namesParameter(Ref{ID: d.ID}, nil, false, make(map[string]bool)) })
+	return slices.ContainsFunc(m.Defs(), func(d TypeDef) bool { return client(Ref{ID: d.ID}) })
 }
 
-// namesParameter reports whether t names a type parameter other than own, those
-// of the declaration around it: as TypeScript writes it, or as its schema does.
-// seen holds the declarations visited.
-func (m *Mapper) namesParameter(t Type, own []string, schema bool, seen map[string]bool) bool {
+// writtenWith reports whether match holds for t, which stands in the declaration
+// in, or a type that TypeScript, or with schema its schema, writes for it. seen
+// holds the declarations visited.
+func (m *Mapper) writtenWith(t Type, in TypeDef, schema bool, match func(t Type, in TypeDef) bool, seen map[string]bool) bool {
+	if match(t, in) {
+		return true
+	}
 	found := false
 	visit := func(t Type) Type {
-		found = found || t != nil && m.namesParameter(t, own, schema, seen)
+		found = found || t != nil && m.writtenWith(t, in, schema, match, seen)
 		return t
 	}
 	switch n := t.(type) {
-	case Param:
-		return !slices.Contains(own, n.Name)
 	case Opaque:
 		if schema {
 			visit(n.Actual)
@@ -301,11 +324,12 @@ func (m *Mapper) namesParameter(t Type, own []string, schema bool, seen map[stri
 		} else {
 			def = def.Client()
 		}
-		for _, part := range append([]Type{def.Alias, Object{Fields: def.Fields}}, def.Bounds...) {
-			found = found || part != nil && m.namesParameter(part, def.TypeParams, schema, seen)
-		}
+		parts := append([]Type{def.Alias, Object{Fields: def.Fields}}, def.Bounds...)
 		for _, base := range def.Bases {
-			found = found || m.namesParameter(base.Base, def.TypeParams, schema, seen)
+			parts = append(parts, base.Base)
+		}
+		for _, part := range parts {
+			found = found || part != nil && m.writtenWith(part, def, schema, match, seen)
 		}
 	}
 	MapChildren(t, visit)

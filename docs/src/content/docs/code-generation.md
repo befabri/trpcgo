@@ -162,7 +162,7 @@ Static generation discovers calls to the top-level registration functions such a
 Important limits:
 
 - Procedure paths must be constant strings. Generation stops with an error at a registration it cannot read. Put `//trpcgo:skip` on the call to leave the procedure out. See [Detection Rules](/reference/cli/#detection-rules).
-- Packages must load and type-check successfully.
+- The matched packages must compile, and so must the packages they import from your modules.
 - Only packages matched by the supplied patterns are generated. Include subpackages with `./...` when needed. A warning names a package that registers procedures and that a matched package imports without being matched itself.
 - A wrapper function that passes its path parameter to a registration is an error, or a warning if its package is not matched. Call the registration function directly.
 - Zod generation targets procedure input types and their dependencies, not output-only types, unless `--export-types` or `WithExportTypes(true)` adds them.

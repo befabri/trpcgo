@@ -114,6 +114,8 @@ A comment on a line of its own belongs to the registration that starts on the ne
 
 The analyzer does not read test files or files that build constraints leave out. Set `GOFLAGS=-tags=name` to include the files of a build tag.
 
+The matched packages must compile, and so must the packages they import from your modules: the main module, the other modules of its workspace, and those that `go.mod` replaces with a directory. A package of any other module must compile only if the client needs one of its types.
+
 An imported package may lack the files that its `go:embed` directives name, such as a frontend that is not built yet.
 
 A warning names each package that the patterns do not match and that registers a path missing from the client, or one that cannot be read, if a matched package imports it, directly or not. Add its import path to the patterns to generate its procedures, with packages in place of any `.go` files. That fails if the warning says so, or if the package registers a path that conflicts with another. A package that no matched package imports is not loaded, so nothing is said about it.

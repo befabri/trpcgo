@@ -604,7 +604,7 @@ func (m *Mapper) kindShape(t types.Type, written bool) Type {
 		}
 		return record
 	case *types.Basic:
-		return Prim{Name: basicToTS(t)}
+		return Prim{Name: basicToTS(t), Broken: t.Kind() == types.Invalid}
 	case *types.Struct:
 		var fields []Field
 		refs := m.collectFields(t, &fields, nil, nil)
