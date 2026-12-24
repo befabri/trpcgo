@@ -305,7 +305,6 @@ func TestWatcherFollowsARenameDuringAPass(t *testing.T) {
 	}
 }
 
-// A directory that comes back has no watch, whatever was there before.
 // Windows ends a watch by the path of the directory, which has none there once it
 // is moved. The watch goes on with the old path, also for the new one.
 func TestWatcherFollowsAMoveThatItsWatchesDoNot(t *testing.T) {
@@ -339,6 +338,7 @@ func TestWatcherFollowsAMoveThatItsWatchesDoNot(t *testing.T) {
 	}
 }
 
+// A directory that comes back has no watch, whatever was there before.
 func TestWatcherFollowsAnEmptyDirectoryMadeAgain(t *testing.T) {
 	dir := writeSourceModules(t)
 	made := filepath.Join(dir, "made")

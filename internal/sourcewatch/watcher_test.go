@@ -213,6 +213,35 @@ func TestWatcherAfterDroppedEvents(t *testing.T) {
 	}
 }
 
+// A server may write its log beside the source, which concerns nobody.
+func TestWatcherAfterDroppedEventsBesideALog(t *testing.T) {
+	dir := writeSourceModules(t)
+	w, _ := watchSource(t, dir, "./...")
+	log, err := os.Create(filepath.Join(dir, "server.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(debounceInterval / 10):
+				_, _ = log.WriteString("a line\n")
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-stopped
+		_ = log.Close()
+	}()
+	go func() { w.watcher.Errors <- fsnotify.ErrEventOverflow }()
+	next(t, w, "an overflow")
+}
+
 // The events that were dropped may tell that two directories have each other's
 // names now. The watches below them still report the old ones.
 func TestWatcherAfterDroppedRenames(t *testing.T) {

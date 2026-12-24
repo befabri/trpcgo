@@ -171,7 +171,7 @@ func (w *Watcher) wait() bool {
 		case <-w.reports.ready:
 		}
 		events, errs := w.reports.take()
-		changed := false
+		changed, wasStale := false, w.stale
 		for _, event := range events {
 			changed = w.concerns(event) || changed
 		}
@@ -182,7 +182,9 @@ func (w *Watcher) wait() bool {
 				w.logOnce(err.Error(), "%v", err)
 			}
 		}
-		if changed || w.stale {
+		// A stale watcher needs a pass, but not for every event until then: a log
+		// that grows beside the source would never let it rest.
+		if changed || w.stale && !wasStale {
 			rested = time.After(debounceInterval)
 		}
 	}
