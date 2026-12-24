@@ -3,7 +3,6 @@
 package fsutil
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/rand"
 	"errors"
@@ -29,67 +28,22 @@ const (
 	maxTempBaseLen = 64
 )
 
+// atomicTemp is a temporary file as [os.File] has it.
 type atomicTemp interface {
-	io.Writer
-	io.Closer
+	io.WriteCloser
+	Name() string
+	Chmod(mode fs.FileMode) error
 	Sync() error
 }
 
+// atomicWriteOps are the operations that a test makes fail.
 type atomicWriteOps struct {
-	replace       func(string, string) error
-	syncDirectory func(string) error
+	createTemp    func(dir, base string, perm fs.FileMode) (atomicTemp, error)
+	replace       func(from, to string) error
+	syncDirectory func(dir string) error
 }
 
-// AtomicWriteFile writes a regular file by creating and syncing a temporary
-// file in the destination directory, then replacing the destination with a
-// single rename. Readers never observe a partially written file: the content
-// is complete and flushed to disk before the destination is touched.
-//
-// On Unix the rename is atomic, so readers see either the old file or the new
-// one. On Windows Go documents os.Rename as non-atomic; content is still never
-// partial, but a concurrent reader may briefly find the destination missing.
-//
-// Destination handling mirrors [os.WriteFile]: a new file is created with perm
-// (subject to the process umask), an existing regular file keeps its
-// permission bits, and symlinks are followed so the link stays in place and its
-// final target is replaced (a dangling link's target is created). Directories
-// and other non-regular destinations are rejected.
-//
-// If write returns an error, the destination is left unchanged. The writer
-// passed to write is buffered and is only valid during the call; the callback
-// must not retain or close it.
-//
-// Because the destination is replaced rather than rewritten in place, it gets a
-// new inode: hard links to the old file are not updated, and only permission
-// bits (not ownership, ACLs, or extended attributes) carry over. A crash
-// between creating and renaming the temporary file can leave a stray
-// ".<name>.tmp-<random>" entry in the destination directory, where <name> is
-// the destination basename truncated to 64 bytes.
-func AtomicWriteFile(path string, perm fs.FileMode, write func(io.Writer) error) error {
-	return atomicWriteFile(path, perm, write, atomicWriteOps{
-		replace:       os.Rename,
-		syncDirectory: syncDirectory,
-	})
-}
-
-// isDirSyncUnsupported reports whether a directory Sync failed only because the
-// filesystem cannot fsync directories (EINVAL or ENOTSUP, as seen on some FUSE,
-// 9p, and network mounts). The rename has already completed by then, so such
-// failures are tolerated rather than reported as a failed write.
-func isDirSyncUnsupported(err error) bool {
-	return errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported)
-}
-
-func atomicWriteFile(path string, perm fs.FileMode, write func(io.Writer) error, ops atomicWriteOps) error {
-	file, err := prepareFile(path, perm, write)
-	if err != nil {
-		return err
-	}
-	if err := file.replace(ops); err != nil {
-		return errors.Join(err, file.discard())
-	}
-	return file.syncDirectory(ops)
-}
+var systemOps = atomicWriteOps{createTemp: createAtomicTempFile, replace: os.Rename, syncDirectory: syncDirectory}
 
 // File is a file that [ReplaceFiles] writes. One without data is removed.
 type File struct {
@@ -120,7 +74,7 @@ func CheckPaths(files []File) error {
 		if err != nil {
 			return err
 		}
-		if d, err := resolveDestination(path, 0); err == nil {
+		if d, err := resolveDestination(path); err == nil {
 			path = d.path
 		}
 		if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
@@ -134,13 +88,29 @@ func CheckPaths(files []File) error {
 	return nil
 }
 
-// ReplaceFiles writes files as [AtomicWriteFile] does, so that all of them
-// change or none: what each needs is on disk before the first is replaced, and
-// a failure after that puts back those replaced before it. The error says where
-// a file is that cannot be put back. Another process that writes the same files
-// at the same time can still mix its own with these.
+// ReplaceFiles writes files so that all of them change or none: what each needs
+// is on disk before the first is replaced, and a failure after that puts back
+// those replaced before it. The error says where a file is that cannot be put
+// back. Another process that writes the same files at the same time can still
+// mix its own with these.
+//
+// A reader never observes a part of a file, as a single rename replaces it. On
+// Windows Go documents os.Rename as non-atomic, and a concurrent reader may
+// briefly find the file missing.
+//
+// Destination handling mirrors [os.WriteFile]: a new file is created with
+// permissions 0o644 (subject to the process umask), an existing regular file
+// keeps its permission bits, and symlinks are followed so the link stays in
+// place and its final target is replaced (a dangling link's target is created).
+// Directories and other non-regular destinations are rejected.
+//
+// Because a destination is replaced rather than rewritten in place, it gets a
+// new inode: hard links to the old file are not updated, and only permission
+// bits (not ownership, ACLs, or extended attributes) carry over. A crash can
+// leave stray ".<name>.tmp-<random>" entries in the destination directory, where
+// <name> is the destination basename truncated to 64 bytes.
 func ReplaceFiles(files []File) error {
-	return replaceFiles(files, atomicWriteOps{replace: os.Rename, syncDirectory: syncDirectory})
+	return replaceFiles(files, systemOps)
 }
 
 func replaceFiles(files []File, ops atomicWriteOps) (err error) {
@@ -154,11 +124,7 @@ func replaceFiles(files []File, ops atomicWriteOps) (err error) {
 		}
 	}()
 	for _, f := range files {
-		prepare := func() (*preparedFile, error) { return prepareFile(f.Path, 0o644, writeData(f.Data)) }
-		if len(f.Data) == 0 {
-			prepare = func() (*preparedFile, error) { return prepareRemoval(f.Path) }
-		}
-		file, err := prepare()
+		file, err := f.prepare(ops)
 		if err != nil {
 			return err
 		}
@@ -168,7 +134,7 @@ func replaceFiles(files []File, ops atomicWriteOps) (err error) {
 	}
 	// Nothing can fail once the last file is replaced, so it needs no copy.
 	for _, file := range prepared[:max(0, len(prepared)-1)] {
-		if err := file.backUp(); err != nil {
+		if err := file.backUp(ops); err != nil {
 			return err
 		}
 	}
@@ -186,16 +152,28 @@ func replaceFiles(files []File, ops atomicWriteOps) (err error) {
 	return err
 }
 
-func writeData(data []byte) func(io.Writer) error {
-	return func(w io.Writer) error { _, err := w.Write(data); return err }
-}
-
 // preparedFile is a change of a destination that needs only renames.
 type preparedFile struct {
 	destination
 	temp   string // the complete new file beside the destination, until it is there
 	backup string // the old file, or a copy, if the change can be undone
 	remove bool   // whether to move the destination to backup, and no file to it
+}
+
+// prepare returns the change that f needs, or nil if there is nothing to remove.
+func (f File) prepare(ops atomicWriteOps) (*preparedFile, error) {
+	if len(f.Data) == 0 {
+		return prepareRemoval(f.Path)
+	}
+	dest, err := resolveDestination(f.Path)
+	if err != nil {
+		return nil, err
+	}
+	temp, err := dest.writeTemp(f.Data, ops)
+	if err != nil {
+		return nil, err
+	}
+	return &preparedFile{destination: dest, temp: temp}, nil
 }
 
 // prepareRemoval returns the removal of the file or the symlink at path, or nil
@@ -220,46 +198,8 @@ func prepareRemoval(path string) (*preparedFile, error) {
 	return &preparedFile{destination: destination{path: path, exists: true}, backup: backup, remove: true}, nil
 }
 
-func prepareFile(path string, perm fs.FileMode, write func(io.Writer) error) (_ *preparedFile, err error) {
-	if write == nil {
-		return nil, errors.New("atomic write: nil write callback")
-	}
-
-	dest, err := resolveDestination(path, perm)
-	if err != nil {
-		return nil, err
-	}
-	temp, err := createAtomicTempFile(filepath.Dir(dest.path), filepath.Base(dest.path), dest.perm)
-	if err != nil {
-		return nil, fmt.Errorf("creating temporary file for %q: %w", dest.path, err)
-	}
-	file := &preparedFile{destination: dest, temp: temp.Name()}
-	complete := false
-	defer func() {
-		if !complete { // also when write panics
-			err = errors.Join(err, file.discard())
-		}
-	}()
-
-	// OpenFile applies the process umask, which is what we want for a new
-	// destination. When replacing an existing file, restore its exact bits.
-	if dest.exists {
-		if chmodErr := temp.Chmod(dest.perm); chmodErr != nil {
-			return nil, errors.Join(
-				fmt.Errorf("setting permissions on temporary file for %q: %w", dest.path, chmodErr),
-				closeAtomicTemp(temp, dest.path),
-			)
-		}
-	}
-	if err := writeAtomicTemp(temp, dest.path, write); err != nil {
-		return nil, err
-	}
-	complete = true
-	return file, nil
-}
-
 // backUp copies the file that will be replaced, if there is one.
-func (f *preparedFile) backUp() error {
+func (f *preparedFile) backUp(ops atomicWriteOps) error {
 	if f.remove || !f.exists {
 		return nil
 	}
@@ -267,12 +207,8 @@ func (f *preparedFile) backUp() error {
 	if err != nil {
 		return fmt.Errorf("reading %q to put it back after a failure: %w", f.path, err)
 	}
-	copied, err := prepareFile(f.path, f.perm, writeData(data))
-	if err != nil {
-		return err
-	}
-	f.backup = copied.temp
-	return nil
+	f.backup, err = f.writeTemp(data, ops)
+	return err
 }
 
 func (f *preparedFile) replace(ops atomicWriteOps) error {
@@ -305,13 +241,10 @@ func (f *preparedFile) putBack(ops atomicWriteOps) error {
 // discard removes the files beside the destination that nothing needs any more.
 func (f *preparedFile) discard() (err error) {
 	for _, name := range []*string{&f.temp, &f.backup} {
-		if *name == "" {
-			continue
+		if *name != "" {
+			err = errors.Join(err, removeTemp(*name))
+			*name = ""
 		}
-		if removeErr := os.Remove(*name); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
-			err = errors.Join(err, fmt.Errorf("removing temporary file %q: %w", *name, removeErr))
-		}
-		*name = ""
 	}
 	return err
 }
@@ -334,7 +267,7 @@ type destination struct {
 
 // resolveDestination follows symlinks from path to the regular file (or
 // not-yet-existing file) an atomic write should replace.
-func resolveDestination(path string, fallback fs.FileMode) (destination, error) {
+func resolveDestination(path string) (destination, error) {
 	current, err := cleanPath(path)
 	if err != nil {
 		return destination{}, fmt.Errorf("resolving destination %q: %w", path, err)
@@ -344,7 +277,7 @@ func resolveDestination(path string, fallback fs.FileMode) (destination, error) 
 		info, err := os.Lstat(current)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
-			return destination{path: current, perm: fallback.Perm()}, nil
+			return destination{path: current, perm: 0o644}, nil
 		case err != nil:
 			return destination{}, fmt.Errorf("inspecting destination %q: %w", current, err)
 		case info.Mode()&fs.ModeSymlink != 0:
@@ -367,19 +300,64 @@ func resolveDestination(path string, fallback fs.FileMode) (destination, error) 
 	}
 }
 
+// writeTemp writes data to a temporary file beside the destination and returns
+// its name.
+func (d destination) writeTemp(data []byte, ops atomicWriteOps) (name string, err error) {
+	temp, err := ops.createTemp(filepath.Dir(d.path), filepath.Base(d.path), d.perm)
+	if err != nil {
+		return "", fmt.Errorf("creating temporary file for %q: %w", d.path, err)
+	}
+	err = d.fill(temp, data)
+	if closeErr := temp.Close(); closeErr != nil {
+		err = errors.Join(err, fmt.Errorf("closing temporary file for %q: %w", d.path, closeErr))
+	}
+	if err != nil {
+		return "", errors.Join(err, removeTemp(temp.Name()))
+	}
+	return temp.Name(), nil
+}
+
+// fill makes temp what the destination is to be.
+func (d destination) fill(temp atomicTemp, data []byte) error {
+	// OpenFile applies the process umask, which is what we want for a new
+	// destination. When replacing an existing file, restore its exact bits.
+	if d.exists {
+		if err := temp.Chmod(d.perm); err != nil {
+			return fmt.Errorf("setting permissions on temporary file for %q: %w", d.path, err)
+		}
+	}
+	if _, err := temp.Write(data); err != nil {
+		return fmt.Errorf("writing temporary file for %q: %w", d.path, err)
+	}
+	if err := temp.Sync(); err != nil {
+		return fmt.Errorf("syncing temporary file for %q: %w", d.path, err)
+	}
+	return nil
+}
+
+// removeTemp removes a temporary file, which may be gone.
+func removeTemp(name string) error {
+	if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("removing temporary file %q: %w", name, err)
+	}
+	return nil
+}
+
 // createAtomicTempFile creates a uniquely named temporary file next to the
 // destination. It deliberately uses O_EXCL with the caller's perm instead of
 // os.CreateTemp so a brand-new destination honors the process umask exactly
 // like os.WriteFile would.
-func createAtomicTempFile(dir, base string, perm fs.FileMode) (*os.File, error) {
+func createAtomicTempFile(dir, base string, perm fs.FileMode) (atomicTemp, error) {
 	prefix := tempFilePrefix(base)
 	for range maxTempFileAttempts {
 		name := filepath.Join(dir, prefix+rand.Text())
 		file, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
-		if errors.Is(err, fs.ErrExist) {
-			continue
+		if err == nil {
+			return file, nil
 		}
-		return file, err
+		if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
 	}
 	return nil, fmt.Errorf("could not create a unique temporary file after %d attempts", maxTempFileAttempts)
 }
@@ -399,50 +377,10 @@ func tempFilePrefix(base string) string {
 	return "." + base + ".tmp-"
 }
 
-// writeAtomicTemp runs write against a buffered view of file, then flushes,
-// syncs, and closes it. On any failure the file is closed and the joined error
-// is returned; the caller removes the temporary file.
-func writeAtomicTemp(file atomicTemp, path string, write func(io.Writer) error) error {
-	// Every return path below closes the file explicitly. If write panics,
-	// nothing does, so close here before the panic unwinds past the caller's
-	// temp-file removal (Windows cannot remove an open file).
-	finished := false
-	defer func() {
-		if !finished {
-			_ = file.Close()
-		}
-	}()
-
-	buffered := bufio.NewWriter(file)
-	err := write(buffered)
-	finished = true
-	if err != nil {
-		return errors.Join(
-			fmt.Errorf("writing temporary file for %q: %w", path, err),
-			closeAtomicTemp(file, path),
-		)
-	}
-	if err := buffered.Flush(); err != nil {
-		return errors.Join(
-			fmt.Errorf("writing temporary file for %q: %w", path, err),
-			closeAtomicTemp(file, path),
-		)
-	}
-	if err := file.Sync(); err != nil {
-		return errors.Join(
-			fmt.Errorf("syncing temporary file for %q: %w", path, err),
-			closeAtomicTemp(file, path),
-		)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("closing temporary file for %q: %w", path, err)
-	}
-	return nil
-}
-
-func closeAtomicTemp(file io.Closer, path string) error {
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("closing temporary file for %q: %w", path, err)
-	}
-	return nil
+// isDirSyncUnsupported reports whether a directory Sync failed only because the
+// filesystem cannot fsync directories (EINVAL or ENOTSUP, as seen on some FUSE,
+// 9p, and network mounts). The rename has already completed by then, so such
+// failures are tolerated rather than reported as a failed write.
+func isDirSyncUnsupported(err error) bool {
+	return errors.Is(err, syscall.EINVAL) || errors.Is(err, errors.ErrUnsupported)
 }
