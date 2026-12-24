@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 
@@ -137,16 +138,17 @@ func sourceError(pkgs []*packages.Package) error {
 	return first
 }
 
-// packageError returns the first error of pkg, or if that is an import that is
-// not there, what the go command says about it.
+// packageError returns what the go command says about the first import of pkg that
+// is not there, or else the first error of pkg.
 func packageError(pkg *packages.Package) error {
-	first := pkg.Errors[0]
-	for path, imported := range pkg.Imports {
-		if len(imported.Errors) > 0 && strings.HasPrefix(first.Msg, "could not import "+path+" ") {
-			return fmt.Errorf("package %s: %s", pkg.PkgPath, imported.Errors[0])
+	for _, path := range slices.Sorted(maps.Keys(pkg.Imports)) {
+		for _, err := range pkg.Imports[path].Errors {
+			if err.Kind == packages.ListError {
+				return fmt.Errorf("package %s: %s", pkg.PkgPath, err)
+			}
 		}
 	}
-	hint := ""
+	first, hint := pkg.Errors[0], ""
 	if strings.HasPrefix(first.Msg, "undefined: ") {
 		hint = " (to read files behind a build tag, set GOFLAGS=-tags=name)"
 	}

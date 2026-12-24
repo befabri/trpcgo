@@ -1237,6 +1237,20 @@ func TestAnalyzeExportedTypes(t *testing.T) {
 		names = append(names, exported.Name)
 		if want := "example.com/protocol." + exported.Name; exported.ID != want || exported.Type == nil {
 			t.Errorf("exported type %s has ID %q and type %v, want ID %q", exported.Name, exported.ID, exported.Type, want)
+
+			// If the module is missing at the end of a chain of imports as well as at its
+			// start, the type checker only says that the name trpcgo is undefined.
+			dir = t.TempDir()
+			modtest.WriteFiles(t, dir, map[string]string{
+				"go.mod":         "module example.test/api\n\ngo 1.26.12\n",
+				"api.go":         "package api\n\nimport (\n\t_ \"example.test/api/users\"\n\t\"github.com/befabri/trpcgo\"\n)\n\nvar router *trpcgo.Router\n",
+				"users/users.go": "package users\n\nimport _ \"example.test/api/procs\"\n",
+				"procs/procs.go": "package procs\n\nimport \"github.com/befabri/trpcgo\"\n\nvar Base *trpcgo.ProcedureBuilder\n",
+			})
+			_, err := analysis.Analyze([]string{"./..."}, dir, analysis.Options{})
+			if err == nil || !strings.Contains(err.Error(), "no required module provides package github.com/befabri/trpcgo; to add it:\n\tgo get github.com/befabri/trpcgo") {
+				t.Errorf("error = %v, want how to add trpcgo", err)
+			}
 		}
 	}
 	// Sorted by ID, without the unexported routing.
