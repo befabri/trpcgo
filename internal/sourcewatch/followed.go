@@ -33,7 +33,10 @@ type followed struct {
 func (w *Watcher) follow() (open bool) {
 	w.unsettled = true
 	for try := 0; w.unsettled && try < 3; try++ {
-		watched := w.watcher.WatchList()
+		old := make(map[string]bool)
+		for _, dir := range w.watcher.WatchList() {
+			old[dir] = true
+		}
 		if !w.watch(w.locate()) {
 			return false
 		}
@@ -42,7 +45,7 @@ func (w *Watcher) follow() (open bool) {
 			holdsFile[filepath.Dir(file)] = true
 		}
 		w.unsettled = slices.ContainsFunc(w.watcher.WatchList(), func(dir string) bool {
-			return !slices.Contains(watched, dir) && (holdsFile[dir] || w.source[dir] && holdsSource(dir))
+			return !old[dir] && (holdsFile[dir] || w.source[dir] && holdsSource(dir))
 		})
 	}
 	return true
