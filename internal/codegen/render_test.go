@@ -6,6 +6,7 @@ import (
 
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
+	"github.com/befabri/trpcgo/internal/modtest"
 	"github.com/befabri/trpcgo/internal/typemap"
 )
 
@@ -54,7 +55,7 @@ func TestRender(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			result, err := analysis.Analyze([]string{"."}, testdataDir(tc.fixture), analysis.Options{ExportedTypes: tc.opts.ExportedTypes})
+			result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, tc.fixture), analysis.Options{ExportedTypes: tc.opts.ExportedTypes})
 			if err != nil {
 				t.Fatal(err)
 			}

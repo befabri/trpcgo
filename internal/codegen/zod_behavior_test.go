@@ -7,6 +7,7 @@ import (
 
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
+	"github.com/befabri/trpcgo/internal/modtest"
 	"github.com/befabri/trpcgo/internal/tstest"
 	"github.com/befabri/trpcgo/internal/typemap"
 )
@@ -76,7 +77,7 @@ if (failures.length > 0) throw new Error("\n" + failures.join("\n"));
 // the schema writer receives.
 func fixtureZodInputs(t *testing.T, name string) ([]codegen.ProcEntry, []typemap.TypeDef) {
 	t.Helper()
-	result, err := analysis.Analyze([]string{"."}, testdataDir(name), analysis.Options{})
+	result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, name), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func fixtureZodInputs(t *testing.T, name string) ([]codegen.ProcEntry, []typemap
 // the concrete instantiation behind an alias and the types a root reaches.
 func TestZodSchemaForExportedTypes(t *testing.T) {
 	t.Parallel()
-	result, err := analysis.Analyze([]string{"."}, testdataDir("protocol"), analysis.Options{ExportedTypes: true})
+	result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, "protocol"), analysis.Options{ExportedTypes: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
+	"github.com/befabri/trpcgo/internal/modtest"
 	"github.com/befabri/trpcgo/internal/typemap"
 )
 
@@ -30,7 +31,7 @@ func (w failingWriter) Write([]byte) (int, error) {
 
 func TestWriteEnumsEndToEnd(t *testing.T) {
 	t.Parallel()
-	dir := testdataDir("crosspkg")
+	dir := modtest.Fixture(t, "crosspkg")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)

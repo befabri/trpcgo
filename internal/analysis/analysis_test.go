@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -31,14 +30,9 @@ func findMeta(metas map[string]typemap.TypeMeta, shortName string) (typemap.Type
 	return typemap.TypeMeta{}, false
 }
 
-func testdataDir(name string) string {
-	_, thisFile, _, _ := runtime.Caller(0)
-	return filepath.Join(filepath.Dir(thisFile), "testdata", name)
-}
-
 func TestAnalyzeBasic(t *testing.T) {
 	t.Parallel()
-	dir := testdataDir("basic")
+	dir := modtest.Fixture(t, "basic")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +123,7 @@ func TestAnalyzeSubscribeWithFinalVariants(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := analysis.Analyze([]string{"."}, testdataDir(tt.fixture), analysis.Options{})
+			result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, tt.fixture), analysis.Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -172,7 +166,7 @@ func TestAnalyzeSubscribeWithFinalVariants(t *testing.T) {
 
 func TestAnalyzeEnhanced(t *testing.T) {
 	t.Parallel()
-	dir := testdataDir("enhanced")
+	dir := modtest.Fixture(t, "enhanced")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -284,7 +278,7 @@ func TestAnalyzeEnhanced(t *testing.T) {
 func TestAnalyzeCrossPackageEnums(t *testing.T) {
 	t.Parallel()
 	// Status is declared in crosspkg/domain, which "." does not match.
-	dir := testdataDir("crosspkg")
+	dir := modtest.Fixture(t, "crosspkg")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -345,7 +339,7 @@ func TestAnalyzeCrossPackageEnums(t *testing.T) {
 
 func TestAnalyzeMustVariants(t *testing.T) {
 	t.Parallel()
-	dir := testdataDir("must")
+	dir := modtest.Fixture(t, "must")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -412,7 +406,7 @@ func TestAnalyzeMustVariants(t *testing.T) {
 // Must functions of trpcgo hand their path on, which is no registration.
 func TestAnalyzeConstantPaths(t *testing.T) {
 	t.Parallel()
-	result, err := analysis.Analyze([]string{".", "github.com/befabri/trpcgo"}, testdataDir("constantpaths"), analysis.Options{})
+	result, err := analysis.Analyze([]string{".", "github.com/befabri/trpcgo"}, modtest.Fixture(t, "constantpaths"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1214,7 +1208,7 @@ func shortTypeName(t types.Type) string {
 
 func TestAnalyzeExportedTypes(t *testing.T) {
 	t.Parallel()
-	dir := testdataDir("protocol")
+	dir := modtest.Fixture(t, "protocol")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -1243,7 +1237,7 @@ func TestAnalyzeExportedTypes(t *testing.T) {
 
 func TestAnalyzeExportedTypesExcludesImportedPackages(t *testing.T) {
 	t.Parallel()
-	result, err := analysis.Analyze([]string{"."}, testdataDir("crosspkg"), analysis.Options{ExportedTypes: true})
+	result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, "crosspkg"), analysis.Options{ExportedTypes: true})
 	if err != nil {
 		t.Fatal(err)
 	}

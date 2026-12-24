@@ -15,11 +15,6 @@ import (
 	"github.com/befabri/trpcgo/internal/tstest"
 )
 
-func analysisFixtureDir(t *testing.T, name string) string {
-	t.Helper()
-	return filepath.Join(modtest.Root(t), "internal", "analysis", "testdata", name)
-}
-
 func TestRunGenerateWritesTypesAndZodMini(t *testing.T) {
 	typesOut := filepath.Join(t.TempDir(), "router.ts")
 	zodOut := filepath.Join(t.TempDir(), "schemas.ts")
@@ -28,7 +23,7 @@ func TestRunGenerateWritesTypesAndZodMini(t *testing.T) {
 	var stderr bytes.Buffer
 	err := run([]string{
 		"generate",
-		"--dir", analysisFixtureDir(t, "basic"),
+		"--dir", modtest.Fixture(t, "basic"),
 		"-o", typesOut,
 		"--zod", zodOut,
 		"--zod-mini",
@@ -78,7 +73,7 @@ func TestRunGenerateWritesTypesAndZodMini(t *testing.T) {
 func TestRunGenerateWritesFilesThatDoNotChange(t *testing.T) {
 	dir := t.TempDir()
 	outputs := []string{filepath.Join(dir, "types.ts"), filepath.Join(dir, "zod.ts"), filepath.Join(dir, "enums.ts")}
-	args := []string{"generate", "--dir", analysisFixtureDir(t, "crosspkg"), "-o", outputs[0], "--zod", outputs[1], "--enums", outputs[2]}
+	args := []string{"generate", "--dir", modtest.Fixture(t, "crosspkg"), "-o", outputs[0], "--zod", outputs[1], "--enums", outputs[2]}
 	old := time.Now().Add(-time.Hour)
 	for pass := range 2 {
 		var stdout, stderr bytes.Buffer
@@ -108,7 +103,7 @@ func TestRunGenerateWritesEnums(t *testing.T) {
 	var stderr bytes.Buffer
 	err := run([]string{
 		"generate",
-		"--dir", analysisFixtureDir(t, "crosspkg"),
+		"--dir", modtest.Fixture(t, "crosspkg"),
 		"-o", typesOut,
 		"--enums", enumsOut,
 	}, &stdout, &stderr)
@@ -150,7 +145,7 @@ func TestRunGenerateEnumsWithoutStringEnumsWritesHeaderOnly(t *testing.T) {
 	var stderr bytes.Buffer
 	err := run([]string{
 		"generate",
-		"--dir", analysisFixtureDir(t, "basic"),
+		"--dir", modtest.Fixture(t, "basic"),
 		"-o", typesOut,
 		"--enums", enumsOut,
 	}, &stdout, &stderr)
@@ -191,7 +186,7 @@ func TestGenerateWritesAllFilesOrNone(t *testing.T) {
 				}
 			}
 			var stdout, stderr bytes.Buffer
-			err := run([]string{"generate", "--dir", analysisFixtureDir(t, "crosspkg"), "-o", outputs[0], "--zod", outputs[1], "--enums", outputs[2]}, &stdout, &stderr)
+			err := run([]string{"generate", "--dir", modtest.Fixture(t, "crosspkg"), "-o", outputs[0], "--zod", outputs[1], "--enums", outputs[2]}, &stdout, &stderr)
 			if err == nil || !strings.Contains(err.Error(), "writing output files: ") || !strings.Contains(err.Error(), output) {
 				t.Errorf("error = %v, want one that names %s", err, output)
 			}
@@ -220,7 +215,7 @@ func TestRunGenerateLeavesTheFilesWhenStdoutFails(t *testing.T) {
 	if err := os.WriteFile(enums, []byte("old"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	err := run([]string{"generate", "--dir", analysisFixtureDir(t, "enhanced"), "--enums", enums}, fullDisk{}, new(bytes.Buffer))
+	err := run([]string{"generate", "--dir", modtest.Fixture(t, "enhanced"), "--enums", enums}, fullDisk{}, new(bytes.Buffer))
 	if err == nil || !strings.Contains(err.Error(), "no space left") {
 		t.Errorf("error = %v, want the one of stdout", err)
 	}
@@ -231,7 +226,7 @@ func TestRunGenerateLeavesTheFilesWhenStdoutFails(t *testing.T) {
 
 func TestRunGenerateRefusesOnePathForTwoFiles(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.ts")
-	err := run([]string{"generate", "--dir", analysisFixtureDir(t, "enhanced"), "-o", path, "--zod", path}, new(bytes.Buffer), new(bytes.Buffer))
+	err := run([]string{"generate", "--dir", modtest.Fixture(t, "enhanced"), "-o", path, "--zod", path}, new(bytes.Buffer), new(bytes.Buffer))
 	if err == nil || !strings.Contains(err.Error(), "are the path of two files") {
 		t.Errorf("error = %v, want one about the path", err)
 	}
@@ -243,7 +238,7 @@ func TestRunGenerateRefusesOnePathForTwoFiles(t *testing.T) {
 func TestRunGenerateWritesToStdout(t *testing.T) {
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	err := run([]string{"generate", "--dir", analysisFixtureDir(t, "basic")}, &stdout, &stderr)
+	err := run([]string{"generate", "--dir", modtest.Fixture(t, "basic")}, &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("run generate: %v\nstderr:\n%s", err, stderr.String())
 	}
@@ -602,7 +597,7 @@ func TestRunGenerateExportTypesWithoutProcedures(t *testing.T) {
 	typesOut := filepath.Join(dir, "protocol.ts")
 	zodOut := filepath.Join(dir, "schemas.ts")
 	enumsOut := filepath.Join(dir, "enums.ts")
-	fixture := analysisFixtureDir(t, "protocol")
+	fixture := modtest.Fixture(t, "protocol")
 	read := func(path string) string {
 		t.Helper()
 		data, err := os.ReadFile(path)
@@ -657,7 +652,7 @@ func TestRunGenerateExportTypesWithProcedures(t *testing.T) {
 	zodOut := filepath.Join(dir, "schemas.ts")
 
 	var stdout, stderr bytes.Buffer
-	if err := run([]string{"generate", "--export-types", "--dir", analysisFixtureDir(t, "basic"), "-o", typesOut, "--zod", zodOut}, &stdout, &stderr); err != nil {
+	if err := run([]string{"generate", "--export-types", "--dir", modtest.Fixture(t, "basic"), "-o", typesOut, "--zod", zodOut}, &stdout, &stderr); err != nil {
 		t.Fatalf("run generate: %v\nstderr:\n%s", err, stderr.String())
 	}
 	types, err := os.ReadFile(typesOut)

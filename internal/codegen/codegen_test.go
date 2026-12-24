@@ -5,24 +5,18 @@ import (
 	"go/token"
 	"go/types"
 	"io"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
+	"github.com/befabri/trpcgo/internal/modtest"
 	"github.com/befabri/trpcgo/internal/tstest"
 	"github.com/befabri/trpcgo/internal/typemap"
 	"github.com/befabri/trpcgo/zodconfig"
 )
-
-func testdataDir(name string) string {
-	_, thisFile, _, _ := runtime.Caller(0)
-	return filepath.Join(filepath.Dir(thisFile), "..", "analysis", "testdata", name)
-}
 
 // generate writes the AppRouter of result to w.
 func generate(w io.Writer, result *analysis.Result) (*codegen.GenerateResult, error) {
@@ -32,7 +26,7 @@ func generate(w io.Writer, result *analysis.Result) (*codegen.GenerateResult, er
 
 func generateFromFixture(t *testing.T, name string) string {
 	t.Helper()
-	dir := testdataDir(name)
+	dir := modtest.Fixture(t, name)
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -306,7 +300,7 @@ func TestGenerateEnhancedDiveArray(t *testing.T) {
 
 func TestZodSchemaFromEnhanced(t *testing.T) {
 	t.Parallel()
-	dir := testdataDir("enhanced")
+	dir := modtest.Fixture(t, "enhanced")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -339,7 +333,7 @@ func TestZodSchemaFromEnhanced(t *testing.T) {
 
 func TestZodMiniOutput(t *testing.T) {
 	t.Parallel()
-	dir := testdataDir("enhanced")
+	dir := modtest.Fixture(t, "enhanced")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -902,7 +896,7 @@ func TestPropertyQuotingInTreeNodes(t *testing.T) {
 // as any others.
 func TestTypesThatFunctionsDeclare(t *testing.T) {
 	t.Parallel()
-	result, err := analysis.Analyze([]string{"."}, testdataDir("localtypes"), analysis.Options{})
+	result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, "localtypes"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -935,7 +929,7 @@ export const nested: Out['nested'] = { Both: [{ Row: { Outer: true } }, { Row: {
 // The declarations keep their place when a procedure or a package moves.
 func TestDeclarationsAreSortedByName(t *testing.T) {
 	var names, packages []string
-	result, err := analysis.Analyze([]string{"."}, testdataDir("crosspkg"), analysis.Options{})
+	result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, "crosspkg"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -988,7 +982,7 @@ func TestProceduresNestByPath(t *testing.T) {
 // type arguments or an equal registration comes first.
 func TestAliasesThatHandlersNameAreDeclared(t *testing.T) {
 	t.Parallel()
-	result, err := analysis.Analyze([]string{"."}, testdataDir("aliases"), analysis.Options{})
+	result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, "aliases"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1303,7 +1297,7 @@ void [element, partial, note, scalar, zone];
 
 func TestZodOmitE2E(t *testing.T) {
 	t.Parallel()
-	dir := testdataDir("zodomit")
+	dir := modtest.Fixture(t, "zodomit")
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -1402,7 +1396,7 @@ func prepareWithExportedTypes(t *testing.T, dir string, patterns ...string) *cod
 }
 
 func TestPrepareExportedTypeRoots(t *testing.T) {
-	gen := prepareWithExportedTypes(t, testdataDir("protocol"), ".")
+	gen := prepareWithExportedTypes(t, modtest.Fixture(t, "protocol"), ".")
 	if want := []string{"Envelope", "Heartbeat", "Heartbeats", "JobID", "JobState", "Runner"}; !slices.Equal(gen.Roots, want) {
 		t.Errorf("roots = %v, want %v", gen.Roots, want)
 	}
@@ -1418,8 +1412,7 @@ func TestPrepareExportedTypeRoots(t *testing.T) {
 // Two packages exporting User each get a root, under the names the type
 // output disambiguates them to.
 func TestPrepareExportedTypeRootsAcrossPackages(t *testing.T) {
-	_, thisFile, _, _ := runtime.Caller(0)
-	gen := prepareWithExportedTypes(t, filepath.Join(filepath.Dir(thisFile), "..", ".."), "./testdata/namecollision/...")
+	gen := prepareWithExportedTypes(t, modtest.Root(t), "./testdata/namecollision/...")
 	if want := []string{"AModelsUser", "BModelsUser"}; !slices.Equal(gen.Roots, want) {
 		t.Errorf("roots = %v, want %v", gen.Roots, want)
 	}
@@ -1470,7 +1463,7 @@ if ((globalThis as any).injected || item.kind !== "a") throw new Error("a doc co
 
 func TestWriteTypesDeclaresNoRouter(t *testing.T) {
 	t.Parallel()
-	gen := prepareWithExportedTypes(t, testdataDir("protocol"), ".")
+	gen := prepareWithExportedTypes(t, modtest.Fixture(t, "protocol"), ".")
 	var buf bytes.Buffer
 	if err := codegen.WriteTypes(&buf, gen.Defs); err != nil {
 		t.Fatal(err)
@@ -1511,13 +1504,13 @@ if (envelope.route.hop !== beats.count) throw new Error("unreachable");
 func TestExportedTypesComposeWithProcedures(t *testing.T) {
 	t.Parallel()
 	plain := func() *codegen.GenerateResult {
-		result, err := analysis.Analyze([]string{"."}, testdataDir("basic"), analysis.Options{})
+		result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, "basic"), analysis.Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return codegen.Prepare(result, nil)
 	}()
-	rooted := prepareWithExportedTypes(t, testdataDir("basic"), ".")
+	rooted := prepareWithExportedTypes(t, modtest.Fixture(t, "basic"), ".")
 	if len(plain.Procs) == 0 || len(rooted.Roots) == 0 {
 		t.Fatalf("fixture needs procedures and exported types, got %d and %d", len(plain.Procs), len(rooted.Roots))
 	}
@@ -1555,7 +1548,7 @@ func TestExportedTypesComposeWithProcedures(t *testing.T) {
 // name fails here.
 func TestGeneratedDeclarationsAreReserved(t *testing.T) {
 	t.Parallel()
-	result, err := analysis.Analyze([]string{"."}, testdataDir("reservednames"), analysis.Options{})
+	result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, "reservednames"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1613,7 +1606,7 @@ func TestGeneratedDeclarationsAreReserved(t *testing.T) {
 // files that compile and validate.
 func TestReservedTypeNamesGenerateValidTypeScript(t *testing.T) {
 	t.Parallel()
-	result, err := analysis.Analyze([]string{"."}, testdataDir("reservednames"), analysis.Options{})
+	result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, "reservednames"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1932,7 +1925,7 @@ if (LinkSchema.safeParse({ url: "https://example.com/a", name: "don't" }).succes
 // written for that type would name one that does not exist.
 func TestExportedGenericTypesGetSchemasWithoutParameters(t *testing.T) {
 	t.Parallel()
-	gen := prepareWithExportedTypes(t, testdataDir("genericscalars"), ".")
+	gen := prepareWithExportedTypes(t, modtest.Fixture(t, "genericscalars"), ".")
 	for _, root := range []string{"Tagged", "Inline", "Dropped", "ReadOnly"} {
 		if !slices.Contains(gen.Roots, root) {
 			t.Errorf("roots %v lack %s, which uses no type parameter", gen.Roots, root)
@@ -1972,7 +1965,7 @@ func TestExportedGenericTypesGetSchemasWithoutParameters(t *testing.T) {
 // noUnusedLocals and noUnusedParameters for the types, and validate.
 func TestGenericBasicTypesGenerateValidTypeScript(t *testing.T) {
 	t.Parallel()
-	result, err := analysis.Analyze([]string{"."}, testdataDir("genericscalars"), analysis.Options{})
+	result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, "genericscalars"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

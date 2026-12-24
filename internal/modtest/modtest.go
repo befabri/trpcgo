@@ -132,6 +132,12 @@ func Root(t testing.TB) string {
 	return filepath.Dir(filepath.Dir(filepath.Dir(file)))
 }
 
+// Fixture returns the directory of a package among the test data of the analysis.
+func Fixture(t testing.TB, name string) string {
+	t.Helper()
+	return filepath.Join(Root(t), "internal", "analysis", "testdata", name)
+}
+
 func parse(t testing.TB) *modfile.File {
 	t.Helper()
 	file, err := modfile.Parse("go.mod", []byte(read(t, "go.mod")), nil)

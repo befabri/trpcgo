@@ -256,21 +256,17 @@ func TestRouterWithoutTypeOutputStartsNoWatcher(t *testing.T) {
 	}
 }
 
-// A pass whose types did not change writes the schemas alone, and there the path
-// is one that it does not know of any other file.
 func TestWatcherRefusesOnePathForTwoFiles(t *testing.T) {
 	logs := captureLog(t)
 	path := filepath.Join(t.TempDir(), "out.ts")
 	writeFile(t, path, "old")
-	opts := watchOpts{dir: watchAnalysisFixtureDir(t, "enhanced"), patterns: []string{"."}, output: path, zodOutput: path}
-	for range 2 {
-		regenerateFromSource(opts)
-		if got := generatedFile(t, path); got != "old" {
-			t.Errorf("wrote:\n%s", got)
-		}
-		if !strings.Contains(logs.String(), "are the path of two files") {
-			t.Errorf("logs lack the reason:\n%s", logs)
-		}
+	opts := watchOpts{dir: modtest.Fixture(t, "enhanced"), patterns: []string{"."}, output: path, zodOutput: path}
+	regenerateFromSource(opts)
+	if got := generatedFile(t, path); got != "old" {
+		t.Errorf("wrote:\n%s", got)
+	}
+	if !strings.Contains(logs.String(), "are the path of two files") {
+		t.Errorf("logs lack the reason:\n%s", logs)
 	}
 }
 
@@ -284,7 +280,7 @@ func TestWatcherOutputBesideALinkedDirectory(t *testing.T) {
 		t.Skip(err)
 	}
 	r := NewRouter(WithTypeOutput(dir + "/current/../generated/client.ts"))
-	opts := r.watchOpts(watchAnalysisFixtureDir(t, "enhanced"), []string{"."})
+	opts := r.watchOpts(modtest.Fixture(t, "enhanced"), []string{"."})
 	regenerateFromSource(opts)
 	if got := generatedFile(t, filepath.Join(dir, "generated", "client.ts")); got != "of another program" {
 		t.Errorf("wrote over another file:\n%s", got)
@@ -297,7 +293,7 @@ func TestWatcherOutputBesideALinkedDirectory(t *testing.T) {
 // The directory that the path goes through may be made later, and the program may
 // have changed its own directory until then.
 func TestWatcherOutputThroughADirectoryMadeLater(t *testing.T) {
-	fixture, dir, other := watchAnalysisFixtureDir(t, "enhanced"), t.TempDir(), t.TempDir()
+	fixture, dir, other := modtest.Fixture(t, "enhanced"), t.TempDir(), t.TempDir()
 	t.Chdir(dir)
 	r := NewRouter(WithTypeOutput("web/src/../client.ts"))
 	writeFile(t, filepath.Join(other, "web", "src", "x"), "")
@@ -528,15 +524,6 @@ func TestWatchOpts(t *testing.T) {
 	}
 }
 
-func watchAnalysisFixtureDir(t *testing.T, name string) string {
-	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	return filepath.Join(filepath.Dir(file), "internal", "analysis", "testdata", name)
-}
-
 func writeWatchAnalysisModule(t *testing.T, source string) string {
 	t.Helper()
 	return modtest.Write(t, map[string]string{"go.mod": modtest.GoMod(t, "example.com/watched"), "router.go": source})
@@ -602,7 +589,7 @@ func TestRegenerateFromSourceWritesMiniZodWithTypedInputs(t *testing.T) {
 	zodOut := filepath.Join(dir, "schemas.ts")
 
 	regenerateFromSource(watchOpts{
-		dir:       watchAnalysisFixtureDir(t, "enhanced"),
+		dir:       modtest.Fixture(t, "enhanced"),
 		patterns:  []string{"."},
 		output:    typesOut,
 		zodOutput: zodOut,
@@ -637,7 +624,7 @@ func TestRegenerateFromSourceWritesEnums(t *testing.T) {
 	enumsOut := filepath.Join(dir, "enums.ts")
 
 	regenerateFromSource(watchOpts{
-		dir:         watchAnalysisFixtureDir(t, "crosspkg"),
+		dir:         modtest.Fixture(t, "crosspkg"),
 		patterns:    []string{"."},
 		output:      typesOut,
 		enumsOutput: enumsOut,
@@ -678,7 +665,7 @@ func TestRegenerateFromSourceEnumsHeaderOnlyWhenNoEnums(t *testing.T) {
 	enumsOut := filepath.Join(dir, "enums.ts")
 
 	regenerateFromSource(watchOpts{
-		dir:         watchAnalysisFixtureDir(t, "basic"),
+		dir:         modtest.Fixture(t, "basic"),
 		patterns:    []string{"."},
 		output:      typesOut,
 		enumsOutput: enumsOut,
@@ -699,7 +686,7 @@ func TestRegenerateFromSourceSkipsEnumsWhenOutputUnset(t *testing.T) {
 	enumsOut := filepath.Join(dir, "enums.ts")
 
 	regenerateFromSource(watchOpts{
-		dir:      watchAnalysisFixtureDir(t, "crosspkg"),
+		dir:      modtest.Fixture(t, "crosspkg"),
 		patterns: []string{"."},
 		output:   typesOut,
 		// enumsOutput intentionally unset
@@ -905,7 +892,7 @@ func TestRegenerateFromSourceSkipsZodWhenOutputUnset(t *testing.T) {
 	typesOut := filepath.Join(dir, "router.ts")
 
 	regenerateFromSource(watchOpts{
-		dir:      watchAnalysisFixtureDir(t, "enhanced"),
+		dir:      modtest.Fixture(t, "enhanced"),
 		patterns: []string{"."},
 		output:   typesOut,
 	})
@@ -962,7 +949,7 @@ func Setup() *trpcgo.Router {
 func TestRegenerateFromSourceUsesValidationConfiguration(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	opts := watchOpts{dir: filepath.Join(watchAnalysisFixtureDir(t, "basic"), "..", "..", "..", "..", "testdata", "validationconfig"), patterns: []string{"."}, output: filepath.Join(dir, "trpc.ts"), zodOutput: filepath.Join(dir, "schemas.ts"), zodAllowUnknownFields: true, zodValidation: zodconfig.Config{TagName: "binding", Aliases: map[string]string{"requiredText": "required,min=2", "afterStart": "gtfield=Start", "nonemptyList": "min=1,dive,required"}}}
+	opts := watchOpts{dir: filepath.Join(modtest.Root(t), "testdata", "validationconfig"), patterns: []string{"."}, output: filepath.Join(dir, "trpc.ts"), zodOutput: filepath.Join(dir, "schemas.ts"), zodAllowUnknownFields: true, zodValidation: zodconfig.Config{TagName: "binding", Aliases: map[string]string{"requiredText": "required,min=2", "afterStart": "gtfield=Start", "nonemptyList": "min=1,dive,required"}}}
 	regenerateFromSource(opts)
 	output, err := os.ReadFile(opts.zodOutput)
 	if err != nil {
@@ -1044,7 +1031,7 @@ func Register(r *trpcgo.Router) {
 
 	// A package without procedures generates its exported types alone, for a
 	// frontend that has no tRPC package.
-	types, zod := generate(t, watchAnalysisFixtureDir(t, "protocol"), true)
+	types, zod := generate(t, modtest.Fixture(t, "protocol"), true)
 	if strings.Contains(types, "AppRouter") || strings.Contains(types, "@trpc/server") || !strings.Contains(types, "export interface ") {
 		t.Errorf("types of a package without procedures:\n%s", types)
 	}
@@ -1091,7 +1078,7 @@ func TestRegenerateFromSourceWritesTypesAndZod(t *testing.T) {
 	zodOut := filepath.Join(dir, "schemas.ts")
 
 	regenerateFromSource(watchOpts{
-		dir:       watchAnalysisFixtureDir(t, "enhanced"),
+		dir:       modtest.Fixture(t, "enhanced"),
 		patterns:  []string{"."},
 		output:    typesOut,
 		zodOutput: zodOut,

@@ -12,6 +12,7 @@ import (
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/analysis/testdata/optionflow"
 	"github.com/befabri/trpcgo/internal/analysis/testdata/outputparser"
+	"github.com/befabri/trpcgo/internal/modtest"
 )
 
 // The router knows which parser each procedure has, so it is the judge.
@@ -23,7 +24,7 @@ func TestAnalyzeFindsTheOutputTypeThatTheRouterHas(t *testing.T) {
 			t.Parallel()
 			router := trpcgo.NewRouter()
 			setup(router)
-			result, err := analysis.Analyze([]string{"."}, testdataDir(name), analysis.Options{})
+			result, err := analysis.Analyze([]string{"."}, modtest.Fixture(t, name), analysis.Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
