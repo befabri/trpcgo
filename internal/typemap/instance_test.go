@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/types"
 	"math/rand/v2"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -119,5 +120,51 @@ func TestTypesOfFunctionsAreNumberedInSourceOrder(t *testing.T) {
 	}
 	if got := names(graphTypes(t, "type Row struct{}\n"+generic+source(1, 2)), 2); !strings.HasPrefix(got[0], "Row2 ") || !strings.HasPrefix(got[1], "Row3 ") {
 		t.Errorf("the types of functions take the name of that of the package: %q", got)
+	}
+}
+
+// validator compares two slices, two maps or two bools with gtfield by the length
+// of what reflection calls their types.
+func TestTypeStringMatchesReflection(t *testing.T) {
+	pkg := graphTypes(t, `
+type graphBox[T any] struct{ Value T }
+type graphBase struct{ ID int }
+type graphName = graphBase
+type List struct {
+	A []any
+	B []byte
+	C map[string]graphName
+	D [2]graphBox[graphBase]
+	E []graphBox[struct{ id graphBox[int] }]
+	F []struct{ X int "json:\"x\""; y []rune }
+	G []struct{ graphBase; *graphName }
+	H bool
+	I []func(a int, b ...string) error
+	J []graphBase
+}`)
+	list := reflect.TypeFor[struct {
+		A []any
+		B []byte
+		C map[string]graphName
+		D [2]graphBox[graphBase]
+		E []graphBox[struct{ id graphBox[int] }]
+		F []struct {
+			X int `json:"x"`
+			y []rune
+		}
+		G []struct {
+			graphBase
+			*graphName
+		}
+		H bool
+		I []func(a int, b ...string) error
+		J []graphBase
+	}]()
+	own := strings.NewReplacer(list.Field(9).Type.Elem().PkgPath()+".", "example.com/graph.", "typemap.", "graph.")
+	fields := pkg.Scope().Lookup("List").Type().Underlying().(*types.Struct)
+	for i := range list.NumField() {
+		if got, want := TypeString(fields.Field(i).Type()), own.Replace(list.Field(i).Type.String()); got != want {
+			t.Errorf("the type is %q, and reflection has %q", got, want)
+		}
 	}
 }

@@ -17,18 +17,34 @@ import (
 // made from and by which tests find a type of the running program.
 func InstanceID(t *types.Named) string { return typeIDs{declared: TypeID}.of(t) }
 
+// TypeString returns the text that reflect.Type.String has for t. Types of one
+// name in packages of one name share it, so it identifies none of them.
+func TypeString(t types.Type) string {
+	return typeIDs{short: true, declared: func(obj types.Object) string {
+		if pkg := obj.Pkg(); pkg != nil {
+			return pkg.Name() + "." + obj.Name()
+		}
+		return obj.Name()
+	}}.of(t)
+}
+
 // typeIDs identifies types by the declarations in them.
 type typeIDs struct {
 	// declared identifies a declaration.
 	declared func(types.Object) string
 	// written leaves an alias by its name, as the source has it.
 	written bool
+	// short leaves out what TypeString does not have.
+	short bool
 }
 
 func (ids typeIDs) instance(obj *types.TypeName, args *types.TypeList) string {
 	id := ids.declared(obj)
 	if args.Len() == 0 {
 		return id
+	}
+	if ids.short { // The name of an instance has its arguments in full.
+		ids = typeIDs{declared: TypeID}
 	}
 	var list []string
 	for a := range args.Types() {
@@ -132,7 +148,12 @@ func (ids typeIDs) of(t types.Type) string {
 		for i := range t.NumFields() {
 			f := t.Field(i)
 			name, typ := memberID(f), ids.of(f.Type())
-			if f.Embedded() {
+			switch {
+			case ids.short && f.Embedded():
+				name = ""
+			case ids.short:
+				name = f.Name()
+			case f.Embedded():
 				// The compiler retains the embedded name when it differs
 				// from the type's name (an alias or generic instance).
 				base := types.Unalias(f.Type())

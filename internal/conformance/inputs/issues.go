@@ -2,6 +2,8 @@ package inputs
 
 import (
 	"encoding/json"
+	"math/rand"
+	randv2 "math/rand/v2"
 	"time"
 
 	"github.com/befabri/trpcgo/internal/conformance/judge"
@@ -25,6 +27,7 @@ func init() {
 		judge.Of[HiddenPointerInput](`{"id":1,"name":"a"}`, `{"name":"a"}`),
 		judge.Of[StampInput](`{"at":{},"other":{}}`), judge.Of[StampOmitInput](`{"maybe":{}}`), judge.Of[StampSetInput](`{"set":{}}`),
 		judge.Of[StampSameInput](`{"at":{},"same":{}}`), judge.Of[StampOtherInput](`{"at":{},"other":{}}`),
+		judge.Of[TwoRandsInput](`{"old":{},"new":{}}`), judge.Of[HiddenAliasInput](`{"now":{"a":"b"}}`), judge.Of[OrderedListsInput](`{"any":[],"texts":[]}`),
 		judge.Of[RecordParameterInput](), judge.Of[ShadowingParameterInput](), judge.Of[PromotedParameterInput](),
 		judge.Of[UintptrKeysInput](`{"by":{"1":"a"}}`, `{"by":{"-1":"a"}}`),
 		judge.Of[NamedInstanceInput](),
@@ -117,6 +120,26 @@ type StampOtherInput struct {
 type StampSameInput struct {
 	At   Stamp `json:"at"`
 	Same Stamp `json:"same" validate:"eqfield=At"`
+}
+
+// TwoRandsInput has two types that print as rand.Rand.
+type TwoRandsInput struct {
+	Old rand.Rand   `json:"old"`
+	New randv2.Rand `json:"new" validate:"nefield=Old"`
+}
+
+type AliasOfFree = Free
+
+// HiddenAliasInput compares a struct with an alias of its type.
+type HiddenAliasInput struct {
+	Was AliasOfFree `json:"-"`
+	Now Free        `json:"now" validate:"eqfield=Was"`
+}
+
+// OrderedListsInput: validator compares []string with []interface {} here.
+type OrderedListsInput struct {
+	Any   []any    `json:"any"`
+	Texts []string `json:"texts" validate:"ltfield=Any"`
 }
 
 // RecordOf has a type parameter named as a TypeScript type its fields need.

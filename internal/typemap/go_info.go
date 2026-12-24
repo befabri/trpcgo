@@ -1,15 +1,19 @@
 package typemap
 
+import "go/types"
+
 // GoInfo records the Go semantics erased by the JSON representation of a
 // type. For example, int8 and float32 both generate number.
 type GoInfo struct {
 	GoKind        string
 	ValidatorKind string
 	IsPointer     bool
-	GoType        string
-	ArrayLen      *int64
-	Equality      *GoEqualityType
-	EnumValues    []string
+	// Type is the Go type behind all pointers, or with them for a field that JSON
+	// never sets.
+	Type       types.Type
+	ArrayLen   *int64
+	Equality   *GoEqualityType
+	EnumValues []string
 	// HasRules reports that validator finds rules in a struct, on a field of
 	// its own or of a struct it holds.
 	HasRules bool

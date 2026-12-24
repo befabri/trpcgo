@@ -1274,7 +1274,7 @@ func structPackage(t types.Type) *types.Package {
 // describeHiddenField records the kind metadata cross-field comparisons need
 // for a field JSON never sets, without mapping its type to TypeScript.
 func describeHiddenField(t types.Type) Field {
-	f := Field{Tree: Prim{Go: &GoInfo{GoKind: goKind(t), IsPointer: isPointer(t), GoType: types.TypeString(t, func(p *types.Package) string { return p.Name() })}}}
+	f := Field{Tree: Prim{Go: &GoInfo{GoKind: goKind(t), IsPointer: isPointer(t), Type: t}}}
 	// Named arrays keep their length, as reflect.Kind reports Array for them.
 	if array, ok := t.Underlying().(*types.Array); ok {
 		n := array.Len()

@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"go/types"
 	"slices"
 	"strconv"
 	"strings"
@@ -198,23 +199,27 @@ func zodCompareGoValues(left, right, op string, field, other typemap.Field) (str
 		} else {
 			// Ordered field validators use reflect.Value.String() for
 			// collections (unlike scalar gt/lt validators, which use Len).
-			left = strconv.Itoa(len("<" + info.GoType + " Value>"))
-			right = strconv.Itoa(len("<" + otherInfo.GoType + " Value>"))
+			left, right = zodDisplayLength(info), zodDisplayLength(otherInfo)
 		}
 	case "struct":
 		// Non-time structs fall through to reflect.Value.String(), after
 		// checking exact Go type identity. Their field values are not compared.
-		if info.GoType != otherInfo.GoType {
+		if !types.Identical(info.Type, otherInfo.Type) {
 			return strconv.FormatBool(op == "!=="), false
 		}
 		return strconv.FormatBool(op == "===" || op == "<=" || op == ">="), false
 	case "bool":
 		if !equality {
-			left = strconv.Itoa(len("<" + info.GoType + " Value>"))
-			right = strconv.Itoa(len("<" + otherInfo.GoType + " Value>"))
+			left, right = zodDisplayLength(info), zodDisplayLength(otherInfo)
 		}
 	}
 	return left + " " + op + " " + right, throws
+}
+
+// zodDisplayLength returns the length of the text that reflect.Value.String has
+// for a value that is no string.
+func zodDisplayLength(info typemap.GoInfo) string {
+	return strconv.Itoa(len("<" + typemap.TypeString(info.Type) + " Value>"))
 }
 
 func zodCollectionLength(value string, field typemap.Field) string {
