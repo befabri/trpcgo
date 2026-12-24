@@ -13,6 +13,7 @@ import (
 
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/fsutil"
+	"github.com/fsnotify/fsnotify"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -35,12 +36,15 @@ type followed struct {
 func (w *Watcher) follow() (open bool) {
 	w.unsettled = true
 	for try := 0; w.unsettled && try < 3; try++ {
-		old := make(map[string]bool)
-		for _, dir := range w.watcher.WatchList() {
+		old, watcher := make(map[string]bool), w.watcher
+		for _, dir := range watcher.WatchList() {
 			old[dir] = true
 		}
 		if !w.watch(w.locate()) {
 			return false
+		}
+		if w.watcher != watcher {
+			clear(old)
 		}
 		holdsFile := make(map[string]bool)
 		for file := range w.files {
@@ -89,12 +93,35 @@ func (w *Watcher) watch(needed, trees, files []string) (open bool) {
 	// The others end first: the watch of a directory that was renamed would serve
 	// for its new path as well, and report the old one.
 	for _, path := range w.watcher.WatchList() {
-		if !w.watched[path] {
-			_ = w.watcher.Remove(path)
+		if !w.watched[path] && !w.stale {
+			w.endWatch(path)
 		}
+	}
+	if w.stale {
+		w.renew()
 	}
 	w.watchFresh()
 	return true
+}
+
+// endWatch ends the watch of dir. Windows finds it by the path, so not once the
+// directory is at another one.
+func (w *Watcher) endWatch(dir string) {
+	if err := w.removeWatch(dir); err != nil && !errors.Is(err, fsnotify.ErrNonExistentWatch) {
+		w.stale = true
+	}
+}
+
+// renew goes on with a watcher that has no watches yet.
+func (w *Watcher) renew() {
+	watcher, err := fsnotify.NewWatcher()
+	if err != nil {
+		w.logOnce(err.Error(), "edits in directories that were moved may not be noticed: %v", err)
+		return
+	}
+	_ = w.watcher.Close()
+	w.watcher, w.stale = watcher, false
+	go w.receive(watcher)
 }
 
 // add makes dir one of the directories to watch.
@@ -126,7 +153,7 @@ func (w *Watcher) forget(dir string) (watched bool) {
 	}
 	delete(w.watched, dir)
 	delete(w.source, dir)
-	_ = w.watcher.Remove(dir)
+	w.endWatch(dir)
 	return true
 }
 

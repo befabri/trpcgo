@@ -306,6 +306,39 @@ func TestWatcherFollowsARenameDuringAPass(t *testing.T) {
 }
 
 // A directory that comes back has no watch, whatever was there before.
+// Windows ends a watch by the path of the directory, which has none there once it
+// is moved. The watch goes on with the old path, also for the new one.
+func TestWatcherFollowsAMoveThatItsWatchesDoNot(t *testing.T) {
+	for _, source := range []string{"", "package deep\n"} {
+		t.Run(fmt.Sprintf("source %q", source), func(t *testing.T) {
+			dir := writeSourceModules(t)
+			at := func(path string) string { return filepath.Join(dir, filepath.FromSlash(path)) }
+			if err := os.MkdirAll(at("services/user/deep"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if source != "" {
+				modtest.WriteFiles(t, dir, map[string]string{"services/user/deep/deep.go": source})
+			}
+			w, logs := watchSource(t, dir, "./...")
+			w.removeWatch = func(dir string) error {
+				if _, err := os.Stat(dir); err != nil {
+					return err
+				}
+				return w.watcher.Remove(dir)
+			}
+			if err := os.Rename(at("services/user"), at("other/user")); err != nil {
+				t.Fatal(err)
+			}
+			untilFollowed(t, w, at("other/user/deep"))
+			modtest.WriteFiles(t, dir, map[string]string{"other/user/deep/more.go": "package deep\n"})
+			next(t, w, "a file in a directory that was moved with another")
+			if len(*logs) > 0 {
+				t.Errorf("logs: %q", *logs)
+			}
+		})
+	}
+}
+
 func TestWatcherFollowsAnEmptyDirectoryMadeAgain(t *testing.T) {
 	dir := writeSourceModules(t)
 	made := filepath.Join(dir, "made")

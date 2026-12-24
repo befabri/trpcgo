@@ -33,11 +33,14 @@ type Watcher struct {
 
 	ctx     context.Context // done once Close is called
 	cancel  context.CancelFunc
-	mu      sync.Mutex // held to add watches, so that none is added after Close
+	mu      sync.Mutex // held to change what is watched, so that nothing is after Close
 	watcher *fsnotify.Watcher
-	// addWatch is watcher.Add, which a test replaces.
-	addWatch func(dir string) error
-	started  bool
+	// addWatch and removeWatch are those of watcher, which a test replaces.
+	addWatch, removeWatch func(dir string) error
+	// stale is set if watcher may report the old path of a directory that was
+	// moved. Then the next pass starts another one.
+	stale   bool
+	started bool
 	// unsettled is set if new source kept appearing during the last pass, which
 	// may have missed some. The next one waits for no edit.
 	unsettled bool
@@ -53,7 +56,6 @@ type reports struct {
 	events []fsnotify.Event
 	errors []error
 	ready  chan struct{} // holds one value if there is something to read
-	ended  chan struct{}
 }
 
 // New follows the source that patterns load in dir, and the given files. What
@@ -82,17 +84,17 @@ func New(dir string, patterns []string, logf func(format string, args ...any), f
 	if w.watcher, err = fsnotify.NewWatcher(); err != nil {
 		return nil, err
 	}
-	w.addWatch = w.watcher.Add
+	w.addWatch = func(dir string) error { return w.watcher.Add(dir) }
+	w.removeWatch = func(dir string) error { return w.watcher.Remove(dir) }
 	w.ctx, w.cancel = context.WithCancel(context.Background())
-	w.reports.ready, w.reports.ended = make(chan struct{}, 1), make(chan struct{})
-	go w.receive()
+	w.reports.ready = make(chan struct{}, 1)
+	go w.receive(w.watcher)
 	return w, nil
 }
 
-// receive takes every report at once. The watcher below holds a lock until an
+// receive takes every report of watcher at once. That holds a lock until an
 // error is taken, and needs the same lock to add and to remove a watch.
-func (w *Watcher) receive() {
-	defer close(w.reports.ended)
+func (w *Watcher) receive(watcher *fsnotify.Watcher) {
 	add := func(add func(r *reports)) {
 		w.reports.mu.Lock()
 		add(&w.reports)
@@ -105,7 +107,7 @@ func (w *Watcher) receive() {
 	const most = 1 << 16
 	for {
 		select {
-		case event, ok := <-w.watcher.Events:
+		case event, ok := <-watcher.Events:
 			if !ok {
 				return
 			}
@@ -115,7 +117,7 @@ func (w *Watcher) receive() {
 				}
 				r.events = append(r.events, event)
 			})
-		case err, ok := <-w.watcher.Errors:
+		case err, ok := <-watcher.Errors:
 			if !ok {
 				return
 			}
@@ -160,17 +162,11 @@ func (w *Watcher) wait() bool {
 	if w.unsettled {
 		rested = time.After(debounceInterval)
 	}
-	dropped := false
 	for {
 		select {
-		case <-w.reports.ended:
+		case <-w.ctx.Done():
 			return false
 		case <-rested:
-			if dropped { // A rename may be among it, after which watches report old paths.
-				for _, dir := range w.watcher.WatchList() {
-					_ = w.watcher.Remove(dir)
-				}
-			}
 			return true
 		case <-w.reports.ready:
 		}
@@ -181,12 +177,12 @@ func (w *Watcher) wait() bool {
 		}
 		for _, err := range errs {
 			if errors.Is(err, fsnotify.ErrEventOverflow) {
-				changed, dropped = true, true // What was dropped may be an edit.
+				w.stale = true // What was dropped may be an edit, or a move.
 			} else {
 				w.logOnce(err.Error(), "%v", err)
 			}
 		}
-		if changed {
+		if changed || w.stale {
 			rested = time.After(debounceInterval)
 		}
 	}
