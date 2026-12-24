@@ -79,9 +79,19 @@ func untilFollowed(t *testing.T, w *Watcher, dir string) {
 	}
 }
 
+// A pass that asks for another one without a change would generate for ever.
+func TestWatcherRestsWhileNothingChanges(t *testing.T) {
+	dir := writeSourceModules(t)
+	for _, pattern := range []string{"./...", "./api", "file=api/api.go"} {
+		if w, _ := watchSource(t, dir, pattern); w.unsettled {
+			t.Errorf("%s: the watcher looks again although nothing has changed", pattern)
+		}
+	}
+}
+
 func TestWatcherConcerns(t *testing.T) {
 	dir := writeSourceModules(t)
-	modtest.WriteFiles(t, dir, map[string]string{"new/deep/new.go": "package deep\n", "node_modules/pkg/index.js": ""})
+	modtest.WriteFiles(t, dir, map[string]string{"new/deep/new.go": "package deep\n", "node_modules/pkg/index.js": "", "other/deep/deep.go": "package deep\n"})
 	at := func(path string) string { return filepath.Join(dir, filepath.FromSlash(path)) }
 	tree, _ := watchSource(t, dir, "./...")
 	one, _ := watchSource(t, dir, "./api")
