@@ -118,30 +118,30 @@ func SplitAtDive(rules []ValidateRule) (containerRules []ValidateRule, elementRu
 	return rules, nil
 }
 
-// TSTypeTag holds the parsed result of a `tstype` struct tag.
-type TSTypeTag struct {
+// tsTypeTag holds the parsed result of a `tstype` struct tag.
+type tsTypeTag struct {
 	Type     string // overrides the generated TS type (empty = no override)
 	Readonly bool
 	Required bool
 	Extends  bool // embedded field should use TypeScript extends (not flatten)
 }
 
-// ParseTSTypeTag parses a raw struct tag string for a `tstype` tag.
+// parseTSTypeTag parses a raw struct tag string for a `tstype` tag.
 // Returns ok=false if no tstype tag is present. A line comment in the type
 // is returned as a block comment, so the type can be written anywhere on a
 // line.
-func ParseTSTypeTag(rawTag string) (TSTypeTag, bool) {
+func parseTSTypeTag(rawTag string) (tsTypeTag, bool) {
 	tag := reflect.StructTag(rawTag)
 	tstype, ok := tag.Lookup("tstype")
 	if !ok {
-		return TSTypeTag{}, false
+		return tsTypeTag{}, false
 	}
 	if tstype == "-" {
-		return TSTypeTag{Type: "-"}, true
+		return tsTypeTag{Type: "-"}, true
 	}
 	// Non-option parts are rejoined so a type such as "Record<string, unknown>"
 	// survives the split on commas.
-	var result TSTypeTag
+	var result tsTypeTag
 	var typeParts []string
 	for p := range strings.SplitSeq(tstype, ",") {
 		switch strings.TrimSpace(p) {
@@ -159,18 +159,18 @@ func ParseTSTypeTag(rawTag string) (TSTypeTag, bool) {
 	return result, true
 }
 
-// ParseTSDocTag parses a raw struct tag string for a `ts_doc` tag.
+// parseTSDocTag parses a raw struct tag string for a `ts_doc` tag.
 // Returns the JSDoc comment text and ok=true if present.
-func ParseTSDocTag(rawTag string) (doc string, ok bool) {
+func parseTSDocTag(rawTag string) (doc string, ok bool) {
 	tag := reflect.StructTag(rawTag)
 	doc, ok = tag.Lookup("ts_doc")
 	return doc, ok
 }
 
-// ParseZodOmitTag reports whether the field has `zod_omit:"true"`.
+// parseZodOmitTag reports whether the field has `zod_omit:"true"`.
 // Fields with this tag are excluded from Zod schema generation
 // but still appear in the TypeScript interface.
-func ParseZodOmitTag(rawTag string) bool {
+func parseZodOmitTag(rawTag string) bool {
 	tag := reflect.StructTag(rawTag)
 	v, ok := tag.Lookup("zod_omit")
 	return ok && v == "true"

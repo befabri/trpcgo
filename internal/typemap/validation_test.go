@@ -57,7 +57,7 @@ func TestConfiguredRulesKeepScopeAndOwnedMetadata(t *testing.T) {
 	}
 	c.Rules["custom"].GoKinds[0] = "int"
 	f := Field{Tree: Record{Go: &GoInfo{GoKind: "map"}}}
-	ApplyValidation(&f, `check:"entry" validate:"required,min=99"`, p)
+	applyValidation(&f, `check:"entry" validate:"required,min=99"`, p)
 	scope, err := FieldValidationScope(f)
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +71,7 @@ func TestConfiguredRulesKeepScopeAndOwnedMetadata(t *testing.T) {
 	}
 	rule.Custom.GoKinds[0] = "bool"
 	other := Field{}
-	ApplyValidation(&other, `check:"entry"`, p)
+	applyValidation(&other, `check:"entry"`, p)
 	otherScope, err := FieldValidationScope(other)
 	if err != nil {
 		t.Fatal(err)

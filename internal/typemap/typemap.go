@@ -231,7 +231,7 @@ func TypeID(obj types.Object) string {
 // SubscriptionOutputTree maps the envelope httpSubscriptionLink delivers to onData.
 func (m *Mapper) SubscriptionOutputTree(t types.Type) Type {
 	if payload, ok := trackedEventPayload(t); ok {
-		return SubscriptionEvent(m.Tree(payload))
+		return subscriptionEvent(m.Tree(payload))
 	}
 	return m.Tree(t)
 }
@@ -245,7 +245,7 @@ func SubscriptionPayload(t types.Type) types.Type {
 	return t
 }
 
-func SubscriptionEvent(data Type) Type {
+func subscriptionEvent(data Type) Type {
 	return Object{Fields: []Field{{Name: "id", Tree: Prim{Name: "string"}}, {Name: "data", Tree: data}}}
 }
 
@@ -407,7 +407,7 @@ func (m *Mapper) Defs() []TypeDef {
 }
 
 // Resolve assigns display names once all reachable types have been collected.
-func (m *Mapper) Resolve(tree Type) Type { return ResolveType(tree, m.displayNames()) }
+func (m *Mapper) Resolve(tree Type) Type { return resolveType(tree, m.displayNames()) }
 
 // shared returns what the references to one Go type share: the concrete
 // schemas of the generic instances, with their tags bound, and the expansions
@@ -439,7 +439,7 @@ func (m *Mapper) shared(origins map[string]TypeDef, display map[string]string) (
 		}
 		b := tagBinder{passed: passed, argument: func(name string) Type {
 			if i := slices.Index(origin.TypeParams, name); i >= 0 && name != "_" && i < instance.typ.TypeArgs().Len() {
-				return ResolveType(m.tagArgument(m.Tree(instance.typ.TypeArgs().At(i))), display)
+				return resolveType(m.tagArgument(m.Tree(instance.typ.TypeArgs().At(i))), display)
 			}
 			return nil
 		}}
@@ -449,7 +449,7 @@ func (m *Mapper) shared(origins map[string]TypeDef, display map[string]string) (
 	// Binding the schemas has named every instance that a tag expands.
 	expansions = make(map[string]Ref, len(m.expansions))
 	for instance, ref := range m.expansions {
-		expansions[instance] = ResolveType(ref, display).(Ref)
+		expansions[instance] = resolveType(ref, display).(Ref)
 	}
 	// Each can pass its arguments on to others, which then leave the same
 	// names open. Start again from the bound types until none is given more,
@@ -1007,7 +1007,7 @@ func genericBody(t types.Type) types.Type {
 // type of each field. Those of the struct itself have fieldComments by their index.
 func (m *Mapper) collectFields(st *types.Struct, allowExtends bool, fieldComments map[int]string) ([]Field, []Extend, []int, []Refinement) {
 	collector := fieldCollector{base: m.Tree, rules: m.validation.TagRules}
-	collector.mapField = func(owner types.Type, index int, name string, omitted bool, tag TSTypeTag, hasTag bool) Field {
+	collector.mapField = func(owner types.Type, index int, name string, omitted bool, tag tsTypeTag, hasTag bool) Field {
 		inner := owner.Underlying().(*types.Struct)
 		var comments map[int]string
 		if inner == st {
@@ -1032,9 +1032,9 @@ func (m *Mapper) collectFields(st *types.Struct, allowExtends bool, fieldComment
 	return collectJSONFields(st, collector, allowExtends)
 }
 
-func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty bool, tstag TSTypeTag, hasTSTag bool, fieldComments map[int]string, index int) Field {
+func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty bool, tstag tsTypeTag, hasTSTag bool, fieldComments map[int]string, index int) Field {
 	f := Field{Tree: m.Tree(field.Type()), Name: jsonName, GoName: field.Name(), Optional: omitempty || isPointer(field.Type())}
-	f.JSONString = JSONStringOption(tag, f.Go().GoKind)
+	f.JSONString = jsonStringOption(tag, f.Go().GoKind)
 	if p, ok := field.Type().Underlying().(*types.Pointer); ok && f.JSONString {
 		_, defined := types.Unalias(field.Type()).(*types.Named)
 		f.JSONString = gojson.QuotesPointer(defined, isPointer(p.Elem()))
@@ -1042,16 +1042,16 @@ func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty 
 	if f.JSONString {
 		f.Tree = WithGo(Prim{Name: "string"}, f.Go())
 	}
-	ApplyValidation(&f, tag, m.validation)
-	ApplyTSTypeTag(&f, tstag, hasTSTag)
+	applyValidation(&f, tag, m.validation)
+	applyTSTypeTag(&f, tstag, hasTSTag)
 	f.Comment = fieldComment(tag, fieldComments, index)
-	f.ZodOmit = ParseZodOmitTag(tag)
+	f.ZodOmit = parseZodOmitTag(tag)
 	return f
 }
 
-// ApplyTSTypeTag applies a parsed tstype tag to f; ok reports whether the
+// applyTSTypeTag applies a parsed tstype tag to f; ok reports whether the
 // field has one.
-func ApplyTSTypeTag(f *Field, tstag TSTypeTag, ok bool) {
+func applyTSTypeTag(f *Field, tstag tsTypeTag, ok bool) {
 	if !ok {
 		return
 	}
@@ -1073,7 +1073,7 @@ func fieldComment(tag string, comments map[int]string, index int) string {
 			}
 		}
 	}
-	comment, _ := ParseTSDocTag(tag)
+	comment, _ := parseTSDocTag(tag)
 	return comment
 }
 

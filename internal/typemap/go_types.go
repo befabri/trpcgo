@@ -118,7 +118,7 @@ func tagNamesParameter(alias *types.Alias) bool {
 // tagsName reports whether a tstype tag of a field of st has one of names.
 func tagsName(st *types.Struct, names map[string]bool) bool {
 	for i := range st.NumFields() {
-		tag, _ := ParseTSTypeTag(st.Tag(i))
+		tag, _ := parseTSTypeTag(st.Tag(i))
 		for name := range (Opaque{Source: tag.Type}).References() {
 			if names[name] {
 				return true

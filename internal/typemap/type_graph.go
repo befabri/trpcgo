@@ -10,10 +10,10 @@ import (
 	"strings"
 )
 
-// ResolveType copies t with a display name for each declaration. For a tag
+// resolveType copies t with a display name for each declaration. For a tag
 // visit the actual type and bound arguments, leaving its source text alone.
-func ResolveType(t Type, display map[string]string) Type {
-	resolve := func(t Type) Type { return ResolveType(t, display) }
+func resolveType(t Type, display map[string]string) Type {
+	resolve := func(t Type) Type { return resolveType(t, display) }
 	t = mapFacts(t, func(info *GoInfo) *GoInfo { return resolveInfo(info, display) })
 	switch n := t.(type) {
 	case Ref:
@@ -50,7 +50,7 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	d.ExtendsAt = slices.Clone(d.ExtendsAt)
 	d.Bounds = slices.Clone(d.Bounds)
 	for i, bound := range d.Bounds {
-		d.Bounds[i] = ResolveType(bound, display)
+		d.Bounds[i] = resolveType(bound, display)
 	}
 	d.UnionMembers = slices.Clone(d.UnionMembers)
 	d.Refinements = cloneRefinements(d.Refinements)
@@ -60,19 +60,19 @@ func ResolveTypeDef(d TypeDef, display map[string]string) TypeDef {
 	}
 	d.Bases = slices.Clone(d.Bases)
 	for i, b := range d.Bases {
-		d.Bases[i].Base = ResolveType(b.Base, display)
+		d.Bases[i].Base = resolveType(b.Base, display)
 	}
-	d.Alias = ResolveType(d.Alias, display)
-	d.Instance = ResolveType(d.Instance, display)
-	d.Underlying = ResolveType(d.Underlying, display)
-	d.Written, d.Read = ResolveType(d.Written, display), ResolveType(d.Read, display)
+	d.Alias = resolveType(d.Alias, display)
+	d.Instance = resolveType(d.Instance, display)
+	d.Underlying = resolveType(d.Underlying, display)
+	d.Written, d.Read = resolveType(d.Written, display), resolveType(d.Read, display)
 	d.Specializations = slices.Clone(d.Specializations)
 	for i := range d.Specializations {
 		d.Specializations[i] = ResolveTypeDef(d.Specializations[i], display)
 	}
 	d.Expansions = maps.Clone(d.Expansions)
 	for instance, expansion := range d.Expansions {
-		d.Expansions[instance] = ResolveType(expansion, display).(Ref)
+		d.Expansions[instance] = resolveType(expansion, display).(Ref)
 	}
 	return d
 }
@@ -84,7 +84,7 @@ func ResolveField(f Field, display map[string]string) Field {
 	f.ElementValidate = cloneValidationRules(f.ElementValidate)
 	f.UnsupportedZod = cloneValidationRules(f.UnsupportedZod)
 	f.InvalidZod = cloneValidationRules(f.InvalidZod)
-	f.Tree = ResolveType(f.Tree, display)
+	f.Tree = resolveType(f.Tree, display)
 	return f
 }
 
@@ -99,8 +99,8 @@ func resolveInfo(source *GoInfo, display map[string]string) *GoInfo {
 		length := *info.ArrayLen
 		info.ArrayLen = &length
 	}
-	info.Element = ResolveType(info.Element, display)
-	info.Key = ResolveType(info.Key, display)
+	info.Element = resolveType(info.Element, display)
+	info.Key = resolveType(info.Key, display)
 	if info.Inline != nil {
 		d := ResolveTypeDef(*info.Inline, display)
 		info.Inline = &d
@@ -108,10 +108,10 @@ func resolveInfo(source *GoInfo, display map[string]string) *GoInfo {
 	return &info
 }
 
-// JSONStringOption reports whether tag requests quoting for a scalar of
+// jsonStringOption reports whether tag requests quoting for a scalar of
 // this kind. For a pointer field, gojson.QuotesPointer determines whether
 // the option reaches that scalar.
-func JSONStringOption(tag, kind string) bool {
+func jsonStringOption(tag, kind string) bool {
 	switch kind {
 	case "string", "bool", "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "json.Number":
 	default:

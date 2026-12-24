@@ -341,12 +341,6 @@ func ZodNumberLiteral(param string) (string, bool) {
 	return zodFloatLiteral(param, 64)
 }
 
-// ZodLengthLiteral returns param normalized as the integer literal semantics
-// used by go-playground/validator for string, array, slice, and map lengths.
-func ZodLengthLiteral(param string) (string, bool) {
-	return zodLengthLiteral(param)
-}
-
 // zodOneofBase narrows a scalar to its oneof values, plus zero when an
 // omission lets the Go zero value skip the rule. Zod reports a failure as
 // invalid_value with the accepted values, and the parsed type keeps them as

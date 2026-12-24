@@ -96,7 +96,7 @@ func DescribeEquality(root types.Type) *GoEqualityType {
 			own := t.Underlying().(*types.Struct)
 			d.EmptySentinel = unnamed && own.NumFields() == 0
 			selection := make(map[string]bool)
-			fields, _, _, _ := collectJSONFields(t, fieldCollector{mapField: func(owner types.Type, index int, name string, _ bool, _ TSTypeTag, _ bool) Field {
+			fields, _, _, _ := collectJSONFields(t, fieldCollector{mapField: func(owner types.Type, index int, name string, _ bool, _ tsTypeTag, _ bool) Field {
 				st := owner.Underlying().(*types.Struct)
 				field, tag := st.Field(index), st.Tag(index)
 				object, path, _ := types.LookupFieldOrMethod(t, false, nil, field.Name())
@@ -110,13 +110,13 @@ func DescribeEquality(root types.Type) *GoEqualityType {
 					selection[field.Name()+"\x00"+name] = true
 				}
 				child := describe(field.Type(), pointers)
-				quoted := JSONStringOption(tag, child.Kind)
+				quoted := jsonStringOption(tag, child.Kind)
 				if quoted && child.Kind == "json.Number" {
 					// A quoted Number keeps the text Go compares; a wire number
 					// cannot tell 1 from 1.0 once JavaScript has parsed it.
 					child.Error = ""
 				}
-				if ParseZodOmitTag(tag) {
+				if parseZodOmitTag(tag) {
 					child.Error = "zod_omit hides a Go equality field"
 				}
 				return Field{Tree: Prim{Go: &GoInfo{Equality: child}}, Name: name, GoName: field.Name(), JSONString: quoted}
@@ -144,7 +144,7 @@ func DescribeEquality(root types.Type) *GoEqualityType {
 				if isPointer(own.Field(i).Type()) {
 					d.Error = nested
 				}
-				if ParseZodOmitTag(string(tag)) || tag.Get("tstype") == "-" {
+				if parseZodOmitTag(string(tag)) || tag.Get("tstype") == "-" {
 					d.Error = "schema omission hides a Go equality field"
 				}
 			}

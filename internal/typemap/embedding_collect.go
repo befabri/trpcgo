@@ -40,7 +40,7 @@ func embeddedType(t types.Type) types.Type {
 // Which fields those are, by visibility, embedding and tags, is not its concern.
 type fieldCollector struct {
 	// mapField returns the field of owner at index, whose JSON name is name.
-	mapField func(owner types.Type, index int, name string, omitted bool, tag TSTypeTag, hasTag bool) Field
+	mapField func(owner types.Type, index int, name string, omitted bool, tag tsTypeTag, hasTag bool) Field
 	// base returns the type that an interface extends for an embedded struct.
 	// Only a caller that allows it needs one.
 	base func(types.Type) Type
@@ -98,7 +98,7 @@ func collectJSONFields(root types.Type, c fieldCollector, allowExtends bool) ([]
 					hide()
 					continue
 				}
-				tag, hasTag := ParseTSTypeTag(rawTag)
+				tag, hasTag := parseTSTypeTag(rawTag)
 				excluded := parent.excluded || tag.Type == "-"
 				if f.Embedded() && name == "" && isStruct {
 					if visited[base] {
@@ -191,7 +191,7 @@ func compareFieldPath(a, b string) int {
 // t when it is written out, those of embedded structs included.
 func fieldTypes(t types.Type) []types.Type {
 	var list []types.Type
-	collectJSONFields(t, fieldCollector{mapField: func(owner types.Type, index int, _ string, _ bool, _ TSTypeTag, _ bool) Field {
+	collectJSONFields(t, fieldCollector{mapField: func(owner types.Type, index int, _ string, _ bool, _ tsTypeTag, _ bool) Field {
 		list = append(list, owner.Underlying().(*types.Struct).Field(index).Type())
 		return Field{}
 	}}, false)

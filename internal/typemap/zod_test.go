@@ -92,17 +92,17 @@ func TestZodNumberAndLengthLiteralsNormalizeSafeForms(t *testing.T) {
 		{name: "octal integer", param: "010", want: "8"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := ZodLengthLiteral(tt.param)
+			got, ok := zodLengthLiteral(tt.param)
 			if !ok || got != tt.want {
-				t.Fatalf("ZodLengthLiteral(%q) = %q, %v; want %q, true", tt.param, got, ok, tt.want)
+				t.Fatalf("zodLengthLiteral(%q) = %q, %v; want %q, true", tt.param, got, ok, tt.want)
 			}
 		})
 	}
 
 	for _, param := range []string{"NaN", "Inf", "1); evil()", "1e3"} {
 		t.Run("invalid length "+param, func(t *testing.T) {
-			if got, ok := ZodLengthLiteral(param); ok {
-				t.Fatalf("ZodLengthLiteral(%q) = %q, true; want false", param, got)
+			if got, ok := zodLengthLiteral(param); ok {
+				t.Fatalf("zodLengthLiteral(%q) = %q, true; want false", param, got)
 			}
 		})
 	}
@@ -325,9 +325,9 @@ func TestParseZodOmitTag(t *testing.T) {
 		{``, false},
 	}
 	for _, tc := range tests {
-		got := ParseZodOmitTag(tc.tag)
+		got := parseZodOmitTag(tc.tag)
 		if got != tc.want {
-			t.Errorf("ParseZodOmitTag(%q) = %v, want %v", tc.tag, got, tc.want)
+			t.Errorf("parseZodOmitTag(%q) = %v, want %v", tc.tag, got, tc.want)
 		}
 	}
 }

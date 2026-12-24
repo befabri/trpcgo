@@ -8,21 +8,21 @@ import (
 
 func TestApplyTSTypeTag(t *testing.T) {
 	base := Field{Tree: Prim{Name: "string"}, Optional: true}
-	ApplyTSTypeTag(&base, TSTypeTag{Type: "Record<string, unknown>", Readonly: true, Required: true}, true)
+	applyTSTypeTag(&base, tsTypeTag{Type: "Record<string, unknown>", Readonly: true, Required: true}, true)
 	if Print(base.Tree) != "Record<string, unknown>" || !base.Readonly || !base.Required || base.Optional {
-		t.Fatalf("ApplyTSTypeTag override = %#v", base)
+		t.Fatalf("applyTSTypeTag override = %#v", base)
 	}
 
 	unchanged := Field{Tree: Prim{Name: "number"}, Optional: true}
-	ApplyTSTypeTag(&unchanged, TSTypeTag{Type: "boolean", Readonly: true, Required: true}, false)
+	applyTSTypeTag(&unchanged, tsTypeTag{Type: "boolean", Readonly: true, Required: true}, false)
 	if Print(unchanged.Tree) != "number" || unchanged.Readonly || unchanged.Required || !unchanged.Optional {
-		t.Fatalf("ApplyTSTypeTag without tag changed field: %#v", unchanged)
+		t.Fatalf("applyTSTypeTag without tag changed field: %#v", unchanged)
 	}
 
 	readonlyOnly := Field{Tree: Prim{Name: "string"}, Optional: true}
-	ApplyTSTypeTag(&readonlyOnly, TSTypeTag{Readonly: true}, true)
+	applyTSTypeTag(&readonlyOnly, tsTypeTag{Readonly: true}, true)
 	if Print(readonlyOnly.Tree) != "string" || !readonlyOnly.Readonly || readonlyOnly.Required || !readonlyOnly.Optional {
-		t.Fatalf("ApplyTSTypeTag readonly-only = %#v", readonlyOnly)
+		t.Fatalf("applyTSTypeTag readonly-only = %#v", readonlyOnly)
 	}
 }
 
@@ -101,22 +101,22 @@ func TestParseTSTypeTag(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		result, ok := ParseTSTypeTag(tt.tag)
+		result, ok := parseTSTypeTag(tt.tag)
 		if ok != tt.wantOK {
-			t.Errorf("ParseTSTypeTag(%q) ok = %v, want %v", tt.tag, ok, tt.wantOK)
+			t.Errorf("parseTSTypeTag(%q) ok = %v, want %v", tt.tag, ok, tt.wantOK)
 			continue
 		}
 		if !ok {
 			continue
 		}
 		if result.Type != tt.wantType {
-			t.Errorf("ParseTSTypeTag(%q).Type = %q, want %q", tt.tag, result.Type, tt.wantType)
+			t.Errorf("parseTSTypeTag(%q).Type = %q, want %q", tt.tag, result.Type, tt.wantType)
 		}
 		if result.Readonly != tt.wantReadonly {
-			t.Errorf("ParseTSTypeTag(%q).Readonly = %v, want %v", tt.tag, result.Readonly, tt.wantReadonly)
+			t.Errorf("parseTSTypeTag(%q).Readonly = %v, want %v", tt.tag, result.Readonly, tt.wantReadonly)
 		}
 		if result.Required != tt.wantRequired {
-			t.Errorf("ParseTSTypeTag(%q).Required = %v, want %v", tt.tag, result.Required, tt.wantRequired)
+			t.Errorf("parseTSTypeTag(%q).Required = %v, want %v", tt.tag, result.Required, tt.wantRequired)
 		}
 	}
 }

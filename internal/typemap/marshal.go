@@ -18,9 +18,9 @@ const (
 // type reads.
 func ByMethod(kind string) bool { return kind == KindText || kind == KindJSON }
 
-// A JSONForm says how the generated files describe a type with a JSON form of
+// A jsonForm says how the generated files describe a type with a JSON form of
 // its own. TypeScript describes what Go sends, and the schema what Go reads.
-type JSONForm struct {
+type jsonForm struct {
 	// Kind is KindText or KindJSON, or "" for a value that Go reads by its
 	// kind.
 	Kind string
@@ -33,11 +33,11 @@ type JSONForm struct {
 }
 
 // ByKind reports whether the type has no form of its own.
-func (f JSONForm) ByKind() bool { return f == JSONForm{} }
+func (f jsonForm) ByKind() bool { return f == jsonForm{} }
 
 // Tree returns the type of a value of form f. byKind returns the type the
 // value has by its kind.
-func (f JSONForm) Tree(byKind func() Type) Type {
+func (f jsonForm) Tree(byKind func() Type) Type {
 	var t Type
 	switch f.Kind {
 	case KindText:
@@ -62,7 +62,7 @@ func (f JSONForm) Tree(byKind func() Type) Type {
 
 // Declare adds the sides of form f to the declaration d of a type, which
 // describes its kind. facts returns t with the Go facts of the type.
-func (f JSONForm) Declare(d *TypeDef, facts func(t Type) Type) {
+func (f jsonForm) Declare(d *TypeDef, facts func(t Type) Type) {
 	switch f.Kind {
 	case KindText:
 		d.Read = facts(Prim{Name: "string"})
@@ -81,17 +81,17 @@ func (f JSONForm) Declare(d *TypeDef, facts func(t Type) Type) {
 // wellKnownForm returns the form of a type of the standard library that is
 // written ts. The generator knows its schema, unless the decoder reads the
 // value by its kind behind a defined pointer.
-func wellKnownForm(ts string, byMethod bool) JSONForm {
+func wellKnownForm(ts string, byMethod bool) jsonForm {
 	if byMethod {
-		return JSONForm{}
+		return jsonForm{}
 	}
-	return JSONForm{Written: ts}
+	return jsonForm{Written: ts}
 }
 
 // newForm returns the form of a type that is sent and read as given. isString
 // reports that its kind is a string: a method that writes or reads text changes
 // nothing about its form then.
-func newForm(sent, read gojson.Form, isString bool) JSONForm {
+func newForm(sent, read gojson.Form, isString bool) jsonForm {
 	if isString && sent == gojson.AsText {
 		sent = gojson.ByKind
 	}
@@ -103,7 +103,7 @@ func newForm(sent, read gojson.Form, isString bool) JSONForm {
 	if read == gojson.AsJSON && sent != gojson.AsJSON {
 		read = sent
 	}
-	var form JSONForm
+	var form jsonForm
 	switch read {
 	case gojson.AsText:
 		form.Kind = KindText
@@ -222,7 +222,7 @@ func decodesByMethod(t types.Type) bool {
 
 // formOf returns the form of a value of type t, which may be a pointer.
 // addressable reports that a slice holds the value.
-func formOf(t types.Type, addressable bool) JSONForm {
+func formOf(t types.Type, addressable bool) jsonForm {
 	target := t
 	for depth := 0; ; depth++ {
 		ptr, ok := target.Underlying().(*types.Pointer)
@@ -230,7 +230,7 @@ func formOf(t types.Type, addressable bool) JSONForm {
 			break
 		}
 		if depth > 100 {
-			return JSONForm{} // a pointer to itself
+			return jsonForm{} // a pointer to itself
 		}
 		target, addressable = ptr.Elem(), true
 	}
@@ -252,7 +252,7 @@ func formOf(t types.Type, addressable bool) JSONForm {
 }
 
 // keyFormOf returns the form of a map key of type t.
-func keyFormOf(t types.Type) JSONForm {
+func keyFormOf(t types.Type) jsonForm {
 	methods := methodsOf(t)
 	return newForm(methods.SentKey(), methods.ReadKey(), isStringKind(t))
 }
@@ -278,7 +278,7 @@ func pointed(t types.Type) types.Type {
 // encoding/json gives its values the form given. The declaration of a type
 // describes a plain value. The same type can have another form as a map key, as
 // the element of a slice or behind a pointer, and is written out there.
-func (m *Mapper) formed(t types.Type, form JSONForm, written bool) Type {
+func (m *Mapper) formed(t types.Type, form jsonForm, written bool) Type {
 	if form == formOf(t, false) {
 		return m.shape(t, written)
 	}
@@ -308,12 +308,12 @@ func (m *Mapper) target(t types.Type, written bool) Type {
 	case isPointer(t):
 		return m.kindShape(t, written)
 	}
-	return m.formed(t, JSONForm{}, written)
+	return m.formed(t, jsonForm{}, written)
 }
 
 // ownShape returns the type of t, which has the form given. A named type has a
 // declaration, as a type of its kind without the methods has.
-func (m *Mapper) ownShape(t types.Type, form JSONForm, written bool) Type {
+func (m *Mapper) ownShape(t types.Type, form jsonForm, written bool) Type {
 	target := pointed(t)
 	if t != target || form != formOf(t, false) {
 		return m.formed(target, form, written)
@@ -374,7 +374,7 @@ func (m *Mapper) elementTree(t types.Type, written bool) Type {
 func (m *Mapper) keyTree(t types.Type, written bool) Type {
 	form := keyFormOf(t)
 	if form.WrittenByKind && !scalarKey(t) {
-		form = JSONForm{Kind: KindText} // Go reads such a key and cannot write it.
+		form = jsonForm{Kind: KindText} // Go reads such a key and cannot write it.
 	}
 	if form == formOf(t, false) || wellKnownKey(t) {
 		if written {
@@ -391,7 +391,7 @@ func (m *Mapper) keyTree(t types.Type, written bool) Type {
 
 // formedTree is formed with the Go facts of t, whose kind is the one given
 // unless that is "".
-func (m *Mapper) formedTree(t types.Type, form JSONForm, kind string, written bool) Type {
+func (m *Mapper) formedTree(t types.Type, form jsonForm, kind string, written bool) Type {
 	tree := m.formed(t, form, written)
 	info := m.goInfo(t, tree)
 	if kind != "" {

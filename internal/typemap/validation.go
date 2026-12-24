@@ -143,9 +143,9 @@ func (p *ValidationProgram) TagRules(tag string) []ValidateRule {
 	return rules
 }
 
-// ApplyValidation binds configured rules while original Go field lookup is
+// applyValidation binds configured rules while original Go field lookup is
 // still available. It records errors for the schema writer's path diagnostics.
-func ApplyValidation(f *Field, tag string, p *ValidationProgram) {
+func applyValidation(f *Field, tag string, p *ValidationProgram) {
 	rules, err := p.rules(tag)
 	if err != nil {
 		f.ValidationError = err.Error()

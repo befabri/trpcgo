@@ -510,7 +510,7 @@ func TestParseTSTypeTagBlocksLineComments(t *testing.T) {
 		"Item // tail\r| T":                  "Item /* tail */\r| T",
 		"Item /* kept // as written */":      "Item /* kept // as written */",
 	} {
-		got, ok := ParseTSTypeTag("tstype:" + strconv.Quote(tag))
+		got, ok := parseTSTypeTag("tstype:" + strconv.Quote(tag))
 		if !ok || got.Type != want {
 			t.Errorf("%q: type %q, %v, want %q", tag, got.Type, ok, want)
 		}

@@ -197,11 +197,11 @@ func TestZodConfigurationErrorsBeforeOutput(t *testing.T) {
 		tag    string
 		want   string
 	}{
-		{name: "strict unsupported", config: zodconfig.Config{Strict: true}, tag: `validate:"businessRule"`, want: "Input.value: rule \"businessRule\" has no client counterpart"},
-		{name: "strict invalid", config: zodconfig.Config{Strict: true}, tag: `validate:"min=no"`, want: "cannot validate Go kind string"},
-		{name: "custom kind", config: zodconfig.Config{Rules: map[string]zodconfig.Rule{"even": {Predicate: "v => true", GoKinds: []string{"int"}}}}, tag: `validate:"even"`, want: "cannot validate Go kind string"},
-		{name: "alias OR", config: zodconfig.Config{Aliases: map[string]string{"bounded": "min=2"}}, tag: `validate:"bounded|eq=x"`, want: "alias \"bounded\" must be a complete rule"},
-		{name: "alias param", config: zodconfig.Config{Aliases: map[string]string{"bounded": "min=2"}}, tag: `validate:"bounded=4"`, want: "alias \"bounded\" must be a complete rule"},
+		{name: "strict unsupported", config: zodconfig.Config{Strict: true}, tag: "businessRule", want: "Input.value: rule \"businessRule\" has no client counterpart"},
+		{name: "strict invalid", config: zodconfig.Config{Strict: true}, tag: "min=no", want: "cannot validate Go kind string"},
+		{name: "custom kind", config: zodconfig.Config{Rules: map[string]zodconfig.Rule{"even": {Predicate: "v => true", GoKinds: []string{"int"}}}}, tag: "even", want: "cannot validate Go kind string"},
+		{name: "alias OR", config: zodconfig.Config{Aliases: map[string]string{"bounded": "min=2"}}, tag: "bounded|eq=x", want: "alias \"bounded\" must be a complete rule"},
+		{name: "alias param", config: zodconfig.Config{Aliases: map[string]string{"bounded": "min=2"}}, tag: "bounded=4", want: "alias \"bounded\" must be a complete rule"},
 		{name: "unknown struct", config: zodconfig.Config{StructRules: map[string][]zodconfig.StructRule{"Typo": {{Predicate: "v => true"}}}}, want: "must identify one generated Go type"},
 		{name: "import collision", config: zodconfig.Config{Imports: map[string]string{"InputSchema": "./validators"}}, want: "conflicts with a generated schema"},
 	} {
@@ -210,10 +210,8 @@ func TestZodConfigurationErrorsBeforeOutput(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			field := typemap.Field{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "value"}
-			typemap.ApplyValidation(&field, tc.tag, program)
 			var out bytes.Buffer
-			err = WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}}}, []typemap.TypeDef{{Name: "Input", ID: "pkg.Input", PkgPath: "pkg", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{field}}}, typemap.ZodStandard, ZodOptions{Validation: program})
+			err = WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}}}, taggedInput(types.Typ[types.String], tc.tag, program), typemap.ZodStandard, ZodOptions{Validation: program})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %s", err, tc.want)
 			}
@@ -248,10 +246,8 @@ func TestZodExplicitServerOnlyRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := typemap.Field{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "value"}
-	typemap.ApplyValidation(&f, `validate:"database"`, p)
 	var out bytes.Buffer
-	if err := WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}}}, []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{f}}}, typemap.ZodStandard, ZodOptions{Validation: p}); err != nil {
+	if err := WriteZodSchemas(&out, []ProcEntry{{Input: typemap.Ref{ID: "Input"}}}, taggedInput(types.Typ[types.String], "database", p), typemap.ZodStandard, ZodOptions{Validation: p}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "server-only: database") {
@@ -316,9 +312,7 @@ func TestCustomPredicateHoistingClonesMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	field := typemap.Field{Tree: typemap.Prim{Name: "string", Go: &typemap.GoInfo{GoKind: "string"}}, Name: "value", Optional: true}
-	typemap.ApplyValidation(&field, `validate:"safe"`, program)
-	defs := []typemap.TypeDef{{Name: "Input", Kind: typemap.TypeDefInterface, Fields: []typemap.Field{field}}}
+	defs := inputWith(types.Typ[types.String], `json:"value,omitempty" validate:"safe"`, program)
 	before := typemap.ResolveTypeDef(defs[0], nil)
 	configBefore := config.Clone()
 	var first, second bytes.Buffer
@@ -344,11 +338,16 @@ func TestCustomPredicateHoistingClonesMetadata(t *testing.T) {
 // taggedInput returns the declarations of a struct type Input whose one field
 // has the type and the validate tag given.
 func taggedInput(t types.Type, tag string, program *typemap.ValidationProgram) []typemap.TypeDef {
+	return inputWith(t, "json:\"value\" validate:"+strconv.Quote(tag), program)
+}
+
+// inputWith is taggedInput for all the tags of the field.
+func inputWith(t types.Type, tags string, program *typemap.ValidationProgram) []typemap.TypeDef {
 	mapper := typemap.NewMapper(nil)
 	mapper.SetValidation(program)
 	value := types.NewField(token.NoPos, nil, "Value", t, false)
 	name := types.NewTypeName(token.NoPos, types.NewPackage("fixture", "fixture"), "Input", nil)
-	mapper.Tree(types.NewNamed(name, types.NewStruct([]*types.Var{value}, []string{"json:\"value\" validate:" + strconv.Quote(tag)}), nil))
+	mapper.Tree(types.NewNamed(name, types.NewStruct([]*types.Var{value}, []string{tags}), nil))
 	return mapper.Defs()
 }
 
