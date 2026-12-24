@@ -491,6 +491,34 @@ func Setup(r *trpcgo.Router, path string) {
 	}
 }
 
+func TestRunGenerateSaysWhichOutputFails(t *testing.T) {
+	t.Parallel()
+	dir := modtest.Write(t, map[string]string{"trpc.ts": "previous types", "api.go": `package api
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+type Input struct {
+	Name string ` + "`json:\"name\" validate:\"dive\"`" + `
+}
+
+func Setup(r *trpcgo.Router) {
+	trpcgo.MustQuery(r, "named", func(context.Context, Input) (string, error) { return "", nil })
+}
+`})
+	types, zod := filepath.Join(dir, "trpc.ts"), filepath.Join(dir, "zod.ts")
+	err := run([]string{"generate", "--dir", dir, "-o", types, "--zod", zod}, io.Discard, io.Discard)
+	if err == nil || !strings.HasPrefix(err.Error(), "generating Zod schemas: ") || !strings.Contains(err.Error(), "Input.name") {
+		t.Errorf("error = %v, want one about the field of the schemas", err)
+	}
+	if got, err := os.ReadFile(types); err != nil || string(got) != "previous types" {
+		t.Errorf("types = %q, %v, want them untouched", got, err)
+	}
+}
+
 // The warning names a package of another module, which works as a pattern.
 func TestRunGenerateWarnsAboutPackagesThePatternsLeaveOut(t *testing.T) {
 	dir := modtest.Write(t, map[string]string{

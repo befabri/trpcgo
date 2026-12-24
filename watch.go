@@ -1,8 +1,6 @@
 package trpcgo
 
 import (
-	"bytes"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -25,10 +23,23 @@ type watchOpts struct {
 	output                string
 	zodOutput             string
 	enumsOutput           string
-	zodStyle              typemap.ZodStyle
+	zodMini               bool
 	zodValidation         zodconfig.Config
 	zodAllowUnknownFields bool
 	exportTypes           bool
+}
+
+// renderOptions returns those of o for the generator. program is the compiled
+// zodValidation.
+func (o watchOpts) renderOptions(program *typemap.ValidationProgram) codegen.RenderOptions {
+	return codegen.RenderOptions{
+		ExportedTypes:      o.exportTypes,
+		Zod:                o.zodOutput != "",
+		ZodMini:            o.zodMini,
+		AllowUnknownFields: o.zodAllowUnknownFields,
+		Validation:         program,
+		Enums:              o.enumsOutput != "",
+	}
 }
 
 // devWatcher rewrites the generated files whenever the source they come from
@@ -91,18 +102,11 @@ func (r *Router) watchOpts(dir string, patterns []string) watchOpts {
 		output:                r.opts.typeOutput,
 		zodOutput:             r.opts.zodOutput,
 		enumsOutput:           r.opts.enumsOutput,
-		zodStyle:              r.zodStyle(),
+		zodMini:               r.opts.zodMini,
 		zodValidation:         r.opts.zodValidation.Clone(),
 		zodAllowUnknownFields: !r.opts.strictInput,
 		exportTypes:           r.opts.exportTypes,
 	}
-}
-
-func (r *Router) zodStyle() typemap.ZodStyle {
-	if r.opts.zodMini {
-		return typemap.ZodMini
-	}
-	return typemap.ZodStandard
 }
 
 func (w *devWatcher) run() {
@@ -169,24 +173,24 @@ func (w *devWatcher) regenerate() {
 		return
 	}
 
-	files, err := renderFiles(genResult, program, w.watchOpts)
+	rendered, err := codegen.Render(genResult, w.renderOptions(program))
 	if err != nil {
 		log.Printf("trpcgo: codegen failed, keeping previous generated files: %v", err)
 		return
 	}
-	w.write(files)
+	w.write(rendered)
 }
 
 // write replaces the files that differ from the ones on disk, as writing the
 // others would trigger Vite HMR.
-func (w *devWatcher) write(files *generatedFiles) {
-	labels := make(map[string]string)
+func (w *devWatcher) write(rendered map[codegen.Output][]byte) {
+	labels := make(map[string]codegen.Output)
 	var all, changed []fsutil.File
 	for _, output := range []struct {
-		path, label string
-		data        *bytes.Buffer
+		path  string
+		label codegen.Output
 	}{
-		{w.output, "types", &files.types}, {w.zodOutput, "zod schemas", &files.zod}, {w.enumsOutput, "enum values", &files.enums},
+		{w.output, codegen.Types}, {w.zodOutput, codegen.ZodSchemas}, {w.enumsOutput, codegen.EnumValues},
 	} {
 		if output.path == "" {
 			continue
@@ -196,7 +200,7 @@ func (w *devWatcher) write(files *generatedFiles) {
 			log.Printf("trpcgo: failed to write the generated files: %v", err)
 			return
 		}
-		file := fsutil.File{Path: path, Data: output.data.Bytes()}
+		file := fsutil.File{Path: path, Data: rendered[output.label]}
 		all = append(all, file)
 		if file.IsCurrent() {
 			continue
@@ -224,34 +228,4 @@ func (w *devWatcher) write(files *generatedFiles) {
 			log.Printf("trpcgo: %s regenerated → %s", labels[file.Path], file.Path)
 		}
 	}
-}
-
-// generatedFiles holds the files of one pass. A file without an output path is
-// empty, and so are schemas that no input needs.
-type generatedFiles struct{ types, zod, enums bytes.Buffer }
-
-func renderFiles(gen *codegen.GenerateResult, program *typemap.ValidationProgram, opts watchOpts) (*generatedFiles, error) {
-	files := new(generatedFiles)
-	var err error
-	if opts.exportTypes && len(gen.Procs) == 0 {
-		// A package without procedures may be used where @trpc/server is not
-		// installed.
-		err = codegen.WriteTypes(&files.types, gen.Defs)
-	} else {
-		err = codegen.WriteAppRouter(&files.types, gen.Procs, gen.Defs)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("types: %w", err)
-	}
-	if opts.zodOutput != "" {
-		if err := codegen.WriteZodSchemas(&files.zod, gen.Procs, gen.Defs, opts.zodStyle, codegen.ZodOptions{AllowUnknownFields: opts.zodAllowUnknownFields, Validation: program, Roots: gen.Roots}); err != nil {
-			return nil, fmt.Errorf("zod schemas: %w", err)
-		}
-	}
-	if opts.enumsOutput != "" {
-		if err := codegen.WriteEnums(&files.enums, gen.Defs); err != nil {
-			return nil, fmt.Errorf("enum values: %w", err)
-		}
-	}
-	return files, nil
 }

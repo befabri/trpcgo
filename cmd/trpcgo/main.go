@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -41,6 +40,13 @@ var (
 	errUsage = errors.New("usage")
 	errFlag  = errors.New("flag parse")
 )
+
+// outputNames are what the errors of the command call the outputs.
+var outputNames = map[codegen.Output]string{
+	codegen.Types:      "TypeScript output",
+	codegen.ZodSchemas: "Zod schemas",
+	codegen.EnumValues: "enum values",
+}
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
@@ -195,38 +201,24 @@ func generate(opts generateOptions) error {
 		fmt.Fprintln(opts.stderr, "Warning: no tRPC procedure registrations found")
 	}
 
-	var typesOutput, zodOutput, enumsOutput bytes.Buffer
-	if opts.exportTypes && len(gen.Procs) == 0 {
-		// A package without procedures may be consumed where @trpc/server is
-		// not installed.
-		err = codegen.WriteTypes(&typesOutput, gen.Defs)
-	} else {
-		err = codegen.WriteAppRouter(&typesOutput, gen.Procs, gen.Defs)
+	rendered, err := codegen.Render(gen, codegen.RenderOptions{
+		ExportedTypes:      opts.exportTypes,
+		Zod:                opts.zod != "",
+		ZodMini:            opts.zodMini,
+		AllowUnknownFields: opts.zodAllowUnknownFields,
+		Validation:         program,
+		Enums:              opts.enums != "",
+	})
+	if failed, ok := errors.AsType[*codegen.RenderError](err); ok {
+		return fmt.Errorf("generating %s: %w", outputNames[failed.Output], failed.Err)
+	} else if err != nil {
+		return err
 	}
-	if err != nil {
-		return fmt.Errorf("generating TypeScript output: %w", err)
-	}
-	if opts.zod != "" {
-		style := typemap.ZodStandard
-		if opts.zodMini {
-			style = typemap.ZodMini
-		}
-		if err := codegen.WriteZodSchemas(&zodOutput, gen.Procs, gen.Defs, style, codegen.ZodOptions{AllowUnknownFields: opts.zodAllowUnknownFields, Validation: program, Roots: gen.Roots}); err != nil {
-			return fmt.Errorf("generating Zod schemas: %w", err)
-		}
-	}
-	if opts.enums != "" {
-		if err := codegen.WriteEnums(&enumsOutput, gen.Defs); err != nil {
-			return fmt.Errorf("generating enum values: %w", err)
-		}
-	}
-	// Write nothing until every artifact has rendered, so a broken
-	// configuration or rule leaves every output file as it was.
-	zod := fsutil.File{Path: opts.zod, Data: zodOutput.Bytes()}
-	outputs := []fsutil.File{{Path: opts.output, Data: typesOutput.Bytes()}, zod, {Path: opts.enums, Data: enumsOutput.Bytes()}}
+	zod := fsutil.File{Path: opts.zod, Data: rendered[codegen.ZodSchemas]}
+	outputs := []fsutil.File{{Path: opts.output, Data: rendered[codegen.Types]}, zod, {Path: opts.enums, Data: rendered[codegen.EnumValues]}}
 	stale := len(zod.Data) == 0 && !zod.IsCurrent()
 	if opts.output == "" {
-		if _, err := opts.stdout.Write(typesOutput.Bytes()); err != nil {
+		if _, err := opts.stdout.Write(rendered[codegen.Types]); err != nil {
 			return fmt.Errorf("writing TypeScript output: %w", err)
 		}
 	}

@@ -35,9 +35,9 @@ func (r *Router) RenderSource(metas map[string]typemap.TypeMeta, typeOf func(ref
 		}
 		result.Procedures = append(result.Procedures, procedure)
 	}
-	files, err := renderFiles(codegen.Prepare(result, program), program, opts)
+	rendered, err := codegen.Render(codegen.Prepare(result, program), opts.renderOptions(program))
 	if err != nil {
 		return "", "", err
 	}
-	return files.types.String(), files.zod.String(), nil
+	return string(rendered[codegen.Types]), string(rendered[codegen.ZodSchemas]), nil
 }

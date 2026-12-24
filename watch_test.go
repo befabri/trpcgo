@@ -18,7 +18,6 @@ import (
 
 	"github.com/befabri/trpcgo/internal/modtest"
 	"github.com/befabri/trpcgo/internal/tstest"
-	"github.com/befabri/trpcgo/internal/typemap"
 	"github.com/befabri/trpcgo/zodconfig"
 )
 
@@ -519,7 +518,7 @@ func TestWatchOpts(t *testing.T) {
 		output:                filepath.Join(dir, "gen", "router.ts"),
 		zodOutput:             filepath.Join(dir, "gen", "schemas.ts"),
 		enumsOutput:           filepath.Join(dir, "gen", "enums.ts"),
-		zodStyle:              typemap.ZodMini,
+		zodMini:               true,
 		zodValidation:         zodconfig.Config{TagName: "binding", Aliases: map[string]string{"name": "required"}},
 		zodAllowUnknownFields: true,
 		exportTypes:           true,
@@ -607,7 +606,7 @@ func TestRegenerateFromSourceWritesMiniZodWithTypedInputs(t *testing.T) {
 		patterns:  []string{"."},
 		output:    typesOut,
 		zodOutput: zodOut,
-		zodStyle:  typemap.ZodMini,
+		zodMini:   true,
 	})
 
 	typesData, err := os.ReadFile(typesOut)
@@ -728,7 +727,6 @@ func TestRegenerateFromSourcePreservesFilesOnAnalysisError(t *testing.T) {
 		patterns:  []string{"."},
 		output:    typesOut,
 		zodOutput: zodOut,
-		zodStyle:  typemap.ZodStandard,
 	})
 
 	if got, err := os.ReadFile(typesOut); err != nil || string(got) != "existing types" {
@@ -867,7 +865,7 @@ func Setup() *trpcgo.Router {
 		}
 	}
 
-	regenerateFromSource(watchOpts{dir: moduleDir, patterns: []string{"."}, output: typesOut, zodOutput: zodOut, zodStyle: typemap.ZodStandard})
+	regenerateFromSource(watchOpts{dir: moduleDir, patterns: []string{"."}, output: typesOut, zodOutput: zodOut})
 
 	for path, want := range map[string]string{typesOut: "existing types", zodOut: "existing zod"} {
 		if got, err := os.ReadFile(path); err != nil || string(got) != want {
@@ -926,7 +924,6 @@ func Setup() *trpcgo.Router {
 		patterns:  []string{"."},
 		output:    typesOut,
 		zodOutput: zodOut,
-		zodStyle:  typemap.ZodStandard,
 	})
 
 	if data, err := os.ReadFile(typesOut); err != nil || !strings.Contains(string(data), "$Query<void, string>") {
@@ -1076,7 +1073,6 @@ func TestRegenerateFromSourceWritesTypesAndZod(t *testing.T) {
 		patterns:  []string{"."},
 		output:    typesOut,
 		zodOutput: zodOut,
-		zodStyle:  0,
 	})
 
 	typesData, err := os.ReadFile(typesOut)
