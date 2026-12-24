@@ -602,7 +602,17 @@ func named[T any]() Option {
 	return trpcgo.OutputParser(func(v T) (Pair, error) { return Pair{Current: v}, nil })
 }
 
+func passed[P any](parse func(User) (P, error)) Option { return trpcgo.OutputParser(parse) }
+
+// Nothing says what the type is, so there is none to declare elsewhere.
+func register[P any](r *trpcgo.Router, parse func(User) (P, error)) {
+	trpcgo.MustVoidQuery(r, "register.own", get, trpcgo.OutputParser(parse)) // want: the types of "register.own" depend on a type parameter
+	trpcgo.MustVoidQuery(r, "register.passed", get, passed(parse)) // want: the types of "register.passed" depend on a type parameter
+	trpcgo.MustVoidQuery(r, "register.other", get, parser[P]()) // want: the output parser of "register.other"` + names + `
+}
+
 func generic(r *trpcgo.Router) {
+	register(r, public)
 	trpcgo.MustVoidQuery(r, "generic.named", get, named[User]()) // want: the output parser of "generic.named"` + names + `
 	trpcgo.MustVoidQuery(r, "generic.tagged", get, tagged[User]()) // want: the output parser of "generic.tagged"` + names + `
 	trpcgo.MustVoidQuery(r, "generic.parser", get, parser[int]()) // want: the output parser of "generic.parser"` + names + `

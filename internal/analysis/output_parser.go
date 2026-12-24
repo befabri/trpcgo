@@ -1,10 +1,12 @@
 package analysis
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/befabri/trpcgo/internal/typemap"
@@ -135,9 +137,8 @@ func isNilable(t types.Type) bool {
 }
 
 // setOutput gives proc, which has the types of its handler, the type that the
-// client gets. If the options of call leave more than one, it returns the
-// parsers they may hold instead.
-func (f *optionFlow) setOutput(proc *Procedure, call *ast.CallExpr, info *types.Info) []outputParser {
+// client gets. It returns an error if the options of call leave more than one.
+func (f *optionFlow) setOutput(proc *Procedure, call *ast.CallExpr, info *types.Info) error {
 	s := newOptionSearch(f, new(findings))
 	s.none = s.settle(func() bool { return s.elements(source{call: call, first: 3, info: info}) }) || s.none
 	if !s.none && len(s.list) == 0 { // Only a function that calls itself passes the option.
@@ -172,14 +173,28 @@ func (f *optionFlow) setOutput(proc *Procedure, call *ast.CallExpr, info *types.
 	}
 	for _, p := range parsers.list {
 		if !sameOutput(proc.Type, p.returns, proc.OutputType) {
-			slices.SortFunc(parsers.list, func(a, b outputParser) int { return comparePositions(a.pos, b.pos) })
-			return parsers.list
+			return parsersError(proc.Path, parsers.list, call)
 		}
 		other := *proc
 		other.OutputType, other.Others = p.returns, nil
 		proc.Others = append(proc.Others, other)
 	}
 	return nil
+}
+
+// parsersError says that call, which registers path, may set any of parsers.
+func parsersError(path string, parsers []outputParser, call *ast.CallExpr) error {
+	slices.SortFunc(parsers, func(a, b outputParser) int { return comparePositions(a.pos, b.pos) })
+	var at []string
+	for _, p := range parsers {
+		at = append(at, p.pos.String())
+	}
+	at = slices.Compact(at) // A generic function makes several at one place.
+	advice := "write the parser on the registration, or trpcgo.WithOutputParser(nil) last if it has none"
+	if call.Ellipsis.IsValid() { // Nothing can follow those.
+		advice = fmt.Sprintf("pass trpcgo.Procedure(%[1]s...).With and the parser, or trpcgo.Procedure(%[1]s...).WithOutputParser(nil) if it has none", types.ExprString(call.Args[len(call.Args)-1]))
+	}
+	return fmt.Errorf("the options of %q may hold the output parser at %s: %s", path, strings.Join(at, " and at "), advice)
 }
 
 // parserSet holds each parser once.

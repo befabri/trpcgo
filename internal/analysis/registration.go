@@ -124,7 +124,6 @@ func unreachable(procedures []Procedure) []problem {
 // comment leaves out, and what keeps it from reading the others. metas describes
 // the types, and options the procedure options.
 func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, options *optionFlow) ([]Procedure, []problem) {
-	const needsBroken = "the types of %q need source that does not compile: %v"
 	var procedures []Procedure
 	var problems []problem
 	report := func(pos token.Pos, format string, args ...any) *problem {
@@ -155,58 +154,70 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 				report(call.Args[1].Pos(), "the path %q is not valid UTF-8", path).path = path
 				continue
 			}
-			proc, known := readProcedure(call, path, pkg.TypesInfo)
-			if !known {
-				report(call.Pos(), needsBroken, path, importError(pkg, "")).path = path
+			proc, err := procedureOf(call, path, pkg, metas, options)
+			if err != nil {
+				report(call.Pos(), "%v", err).path = path
 				continue
-			}
-			proc.Pos = pkg.Fset.Position(call.Pos())
-			handled := proc.sent()
-			parsers := options.setOutput(&proc, call, pkg.TypesInfo)
-			if len(parsers) > 0 {
-				var at []string
-				for _, p := range parsers {
-					at = append(at, p.pos.String())
-				}
-				at = slices.Compact(at) // A generic function makes several at one place.
-				advice := "write the parser on the registration, or trpcgo.WithOutputParser(nil) last if it has none"
-				if call.Ellipsis.IsValid() { // Nothing can follow those.
-					advice = fmt.Sprintf("pass trpcgo.Procedure(%[1]s...).With and the parser, or trpcgo.Procedure(%[1]s...).WithOutputParser(nil) if it has none", types.ExprString(call.Args[3]))
-				}
-				report(call.Pos(), "the options of %q may hold the output parser at %s: %s", path, strings.Join(at, " and at "), advice).path = path
-				continue
-			}
-			sent := proc.sent()
-			if open := typemap.WritesTypeParameter(proc.InputType, true, metas); open || typemap.WritesTypeParameter(sent, false, metas) {
-				if open || typemap.WritesTypeParameter(handled, false, metas) {
-					report(call.Pos(), "the types of %q depend on a type parameter", path).path = path
-				} else {
-					report(call.Pos(), "the output parser of %q returns a type that names a type parameter of the function that sets it: declare that type outside of the function, with a parameter of its own", path).path = path
-				}
-				continue
-			}
-			if pkg.IllTyped {
-				from, broken := typemap.WritesBrokenType(proc.InputType, true, metas)
-				if !broken {
-					from, broken = typemap.WritesBrokenType(sent, false, metas)
-				}
-				if broken {
-					report(call.Pos(), needsBroken, path, importError(pkg, from)).path = path
-					continue
-				}
-			}
-			for i, other := range proc.Others { // Of these, only the names matter.
-				if typemap.WritesTypeParameter(other.InputType, true, metas) {
-					proc.Others[i].InputType = proc.InputType
-				}
-				if typemap.WritesTypeParameter(other.OutputType, false, metas) {
-					proc.Others[i].OutputType = proc.OutputType
-				}
 			}
 			procedures = append(procedures, proc)
 		}
 	}
 	return procedures, problems
+}
+
+// procedureOf returns the procedure that call, a registration in pkg, has at path,
+// or what keeps it out of a client.
+func procedureOf(call *ast.CallExpr, path string, pkg *packages.Package, metas map[string]typemap.TypeMeta, options *optionFlow) (Procedure, error) {
+	needsBroken := func(from string) error {
+		return fmt.Errorf("the types of %q need source that does not compile: %v", path, importError(pkg, from))
+	}
+	proc, known := readProcedure(call, path, pkg.TypesInfo)
+	if !known {
+		return proc, needsBroken("")
+	}
+	proc.Pos = pkg.Fset.Position(call.Pos())
+	handled := proc.sent()
+	if err := options.setOutput(&proc, call, pkg.TypesInfo); err != nil {
+		return proc, err
+	}
+	sent := proc.sent()
+	if open := typemap.WritesTypeParameter(proc.InputType, true, metas); open || typemap.WritesTypeParameter(sent, false, metas) {
+		if open || typemap.WritesTypeParameter(handled, false, metas) || namesOnlyParametersAround(call, sent, pkg) {
+			return proc, fmt.Errorf("the types of %q depend on a type parameter", path)
+		}
+		return proc, fmt.Errorf("the output parser of %q returns a type that names a type parameter of the function that sets it: declare that type outside of the function, with a parameter of its own", path)
+	}
+	if pkg.IllTyped {
+		from, broken := typemap.WritesBrokenType(proc.InputType, true, metas)
+		if !broken {
+			from, broken = typemap.WritesBrokenType(sent, false, metas)
+		}
+		if broken {
+			return proc, needsBroken(from)
+		}
+	}
+	for i, other := range proc.Others { // Of these, only the names matter.
+		if typemap.WritesTypeParameter(other.InputType, true, metas) {
+			proc.Others[i].InputType = proc.InputType
+		}
+		if typemap.WritesTypeParameter(other.OutputType, false, metas) {
+			proc.Others[i].OutputType = proc.OutputType
+		}
+	}
+	return proc, nil
+}
+
+// namesOnlyParametersAround reports whether every type parameter that t refers to
+// is one of the declaration that call is in.
+func namesOnlyParametersAround(call ast.Node, t types.Type, pkg *packages.Package) bool {
+	return !slices.ContainsFunc(typemap.TypeParameters(t), func(param *types.TypeParam) bool {
+		pos := param.Obj().Pos()
+		return !slices.ContainsFunc(pkg.Syntax, func(file *ast.File) bool {
+			return slices.ContainsFunc(file.Decls, func(decl ast.Decl) bool {
+				return decl.Pos() <= pos && pos < decl.End() && decl.Pos() <= call.Pos() && call.Pos() < decl.End()
+			})
+		})
+	})
 }
 
 // unmatchedWarnings returns a warning for each package that the matched ones
