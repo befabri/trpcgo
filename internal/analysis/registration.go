@@ -46,6 +46,7 @@ type problem struct {
 	message string
 	path    string // of the procedure, if it is known
 	hidden  bool   // whether it is a registration whose path is not known
+	open    bool   // whether its types are known only where something calls the function around it
 }
 
 func problemsError(problems []problem) error {
@@ -55,7 +56,10 @@ func problemsError(problems []problem) error {
 	for _, p := range problems {
 		fmt.Fprintf(&text, "\t%s: %s\n", p.pos, p.message)
 	}
-	text.WriteString("call the registration function with a constant path where the types are known, or put //trpcgo:skip on the call to leave the procedure out of the generated client")
+	if slices.ContainsFunc(problems, func(p problem) bool { return p.hidden || p.open }) {
+		text.WriteString("call the registration function with a constant path where the types are known, or ")
+	}
+	text.WriteString("put //trpcgo:skip on the call to leave the procedure out of the generated client")
 	return errors.New(text.String())
 }
 
@@ -156,7 +160,8 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 			}
 			proc, err := procedureOf(call, path, pkg, metas, options)
 			if err != nil {
-				report(call.Pos(), "%v", err).path = path
+				p := report(call.Pos(), "%v", err)
+				p.path, p.open = path, errors.Is(err, errOpenTypes)
 				continue
 			}
 			procedures = append(procedures, proc)
@@ -164,6 +169,8 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 	}
 	return procedures, problems
 }
+
+var errOpenTypes = errors.New("depend on a type parameter")
 
 // procedureOf returns the procedure that call, a registration in pkg, has at path,
 // or what keeps it out of a client.
@@ -183,7 +190,7 @@ func procedureOf(call *ast.CallExpr, path string, pkg *packages.Package, metas m
 	sent := proc.sent()
 	if open := typemap.WritesTypeParameter(proc.InputType, true, metas); open || typemap.WritesTypeParameter(sent, false, metas) {
 		if open || typemap.WritesTypeParameter(handled, false, metas) || namesOnlyParametersAround(call, sent, pkg) {
-			return proc, fmt.Errorf("the types of %q depend on a type parameter", path)
+			return proc, fmt.Errorf("the types of %q %w", path, errOpenTypes)
 		}
 		return proc, fmt.Errorf("the output parser of %q returns a type that names a type parameter of the function that sets it: declare that type outside of the function, with a parameter of its own", path)
 	}

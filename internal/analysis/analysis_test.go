@@ -1195,6 +1195,35 @@ type Exported struct{ Items []lib.Item }
 	}
 }
 
+// A constant path is no help for a registration that has one.
+func TestAnalyzeAdvisesAConstantPathWhereThatHelps(t *testing.T) {
+	t.Parallel()
+	const advice = "\ncall the registration function with a constant path where the types are known, or put //trpcgo:skip on the call"
+	for name, tc := range map[string]struct {
+		source string
+		helps  bool
+	}{
+		"path":     {`func register(r *trpcgo.Router, path string) { trpcgo.MustVoidQuery(r, path, get) }`, true},
+		"value":    {`var register = trpcgo.MustVoidQuery[User]`, true},
+		"types":    {`func register[T any](r *trpcgo.Router, get func(context.Context) (T, error)) { trpcgo.MustVoidQuery(r, "user", get) }`, true},
+		"conflict": {`func register(r *trpcgo.Router) { trpcgo.MustVoidQuery(r, "user", get); trpcgo.MustVoidQuery(r, "user", failure) }`, false},
+		"parent":   {`func register(r *trpcgo.Router) { trpcgo.MustVoidQuery(r, "user", get); trpcgo.MustVoidQuery(r, "user.get", get) }`, false},
+		"options":  {`func register(r *trpcgo.Router, options map[string]Option) { trpcgo.MustVoidQuery(r, "user", get, options["user"]) }`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := writeModule(t, map[string]string{"api.go": parserHeader + "\n" + tc.source + "\n"})
+			_, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
+			if err == nil || !strings.HasSuffix(err.Error(), "put //trpcgo:skip on the call to leave the procedure out of the generated client") {
+				t.Fatalf("error = %v, want one that ends with how to skip the call", err)
+			}
+			if got := strings.Contains(err.Error(), advice); got != tc.helps {
+				t.Errorf("error = %v, want advice on the path: %v", err, tc.helps)
+			}
+		})
+	}
+}
+
 // The type checker only says that it could not import a package that is not there.
 func TestAnalyzeSaysHowToAddAMissingModule(t *testing.T) {
 	t.Parallel()
