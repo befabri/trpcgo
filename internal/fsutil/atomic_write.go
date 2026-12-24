@@ -136,31 +136,23 @@ func CheckPaths(files []File) error {
 
 // ReplaceFiles writes files as [AtomicWriteFile] does, so that all of them
 // change or none: what each needs is on disk before the first is replaced, and
-// a failure after that puts back those replaced before it. Another process that
-// writes the same files at the same time can still mix its own with these.
+// a failure after that puts back those replaced before it. The error says where
+// a file is that cannot be put back. Another process that writes the same files
+// at the same time can still mix its own with these.
 func ReplaceFiles(files []File) error {
 	return replaceFiles(files, atomicWriteOps{replace: os.Rename, syncDirectory: syncDirectory})
 }
 
 func replaceFiles(files []File, ops atomicWriteOps) (err error) {
+	if err := CheckPaths(files); err != nil {
+		return err
+	}
 	var prepared []*preparedFile
-	var undo []func() error
 	defer func() {
-		if err != nil {
-			for _, restore := range slices.Backward(undo) {
-				err = errors.Join(err, restore())
-			}
-		}
 		for _, file := range prepared {
 			err = errors.Join(err, file.discard())
 		}
 	}()
-	writeData := func(data []byte) func(io.Writer) error {
-		return func(w io.Writer) error { _, err := w.Write(data); return err }
-	}
-	if err := CheckPaths(files); err != nil {
-		return err
-	}
 	for _, f := range files {
 		prepare := func() (*preparedFile, error) { return prepareFile(f.Path, 0o644, writeData(f.Data)) }
 		if len(f.Data) == 0 {
@@ -170,47 +162,40 @@ func replaceFiles(files []File, ops atomicWriteOps) (err error) {
 		if err != nil {
 			return err
 		}
-		if file == nil {
-			continue
+		if file != nil {
+			prepared = append(prepared, file)
 		}
-		prepared = append(prepared, file)
 	}
 	// Nothing can fail once the last file is replaced, so it needs no copy.
-	previous := make([][]byte, len(prepared))
-	for i, file := range prepared[:max(0, len(prepared)-1)] {
-		if file.exists && !file.removed {
-			if previous[i], err = os.ReadFile(file.path); err != nil {
-				return fmt.Errorf("reading %q to put it back after a failure: %w", file.path, err)
-			}
+	for _, file := range prepared[:max(0, len(prepared)-1)] {
+		if err := file.backUp(); err != nil {
+			return err
 		}
 	}
 	for i, file := range prepared {
 		if err := file.replace(ops); err != nil {
+			for _, replaced := range slices.Backward(prepared[:i]) {
+				err = errors.Join(err, replaced.putBack(ops))
+			}
 			return err
 		}
-		undo = append(undo, func() error {
-			switch {
-			case file.removed:
-				return ops.replace(file.temp, file.path)
-			case !file.exists:
-				return os.Remove(file.path)
-			}
-			return AtomicWriteFile(file.path, file.perm, writeData(previous[i]))
-		})
 	}
-	undo = nil
 	for _, file := range prepared {
 		err = errors.Join(err, file.discard(), file.syncDirectory(ops))
 	}
 	return err
 }
 
-// preparedFile is a complete temporary file beside the destination it is to
-// replace.
+func writeData(data []byte) func(io.Writer) error {
+	return func(w io.Writer) error { _, err := w.Write(data); return err }
+}
+
+// preparedFile is a change of a destination that needs only renames.
 type preparedFile struct {
 	destination
-	temp    string // empty once it has replaced the destination
-	removed bool   // whether temp is the name to move the destination to
+	temp   string // the complete new file beside the destination, until it is there
+	backup string // the old file, or a copy, if the change can be undone
+	remove bool   // whether to move the destination to backup, and no file to it
 }
 
 // prepareRemoval returns the removal of the file or the symlink at path, or nil
@@ -231,8 +216,8 @@ func prepareRemoval(path string) (*preparedFile, error) {
 	if path, err = cleanPath(path); err != nil {
 		return nil, err
 	}
-	temp := filepath.Join(filepath.Dir(path), tempFilePrefix(filepath.Base(path))+rand.Text())
-	return &preparedFile{destination: destination{path: path, exists: true}, temp: temp, removed: true}, nil
+	backup := filepath.Join(filepath.Dir(path), tempFilePrefix(filepath.Base(path))+rand.Text())
+	return &preparedFile{destination: destination{path: path, exists: true}, backup: backup, remove: true}, nil
 }
 
 func prepareFile(path string, perm fs.FileMode, write func(io.Writer) error) (_ *preparedFile, err error) {
@@ -273,9 +258,26 @@ func prepareFile(path string, perm fs.FileMode, write func(io.Writer) error) (_ 
 	return file, nil
 }
 
+// backUp copies the file that will be replaced, if there is one.
+func (f *preparedFile) backUp() error {
+	if f.remove || !f.exists {
+		return nil
+	}
+	data, err := os.ReadFile(f.path)
+	if err != nil {
+		return fmt.Errorf("reading %q to put it back after a failure: %w", f.path, err)
+	}
+	copied, err := prepareFile(f.path, f.perm, writeData(data))
+	if err != nil {
+		return err
+	}
+	f.backup = copied.temp
+	return nil
+}
+
 func (f *preparedFile) replace(ops atomicWriteOps) error {
-	if f.removed {
-		if err := ops.replace(f.path, f.temp); err != nil {
+	if f.remove {
+		if err := ops.replace(f.path, f.backup); err != nil {
 			return fmt.Errorf("removing %q: %w", f.path, err)
 		}
 		return nil
@@ -287,15 +289,31 @@ func (f *preparedFile) replace(ops atomicWriteOps) error {
 	return nil
 }
 
-// discard removes the temporary file unless it has replaced the destination.
-func (f *preparedFile) discard() error {
-	if f.temp == "" {
-		return nil
+// putBack undoes replace. If that fails, the old file stays where it is.
+func (f *preparedFile) putBack(ops atomicWriteOps) error {
+	if f.backup == "" {
+		return os.Remove(f.path)
 	}
-	if err := os.Remove(f.temp); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("removing temporary file %q: %w", f.temp, err)
+	backup := f.backup
+	f.backup = ""
+	if err := ops.replace(backup, f.path); err != nil {
+		return fmt.Errorf("the previous %q could not be put back and is now %q: %w", f.path, backup, err)
 	}
-	return nil
+	return f.syncDirectory(ops)
+}
+
+// discard removes the files beside the destination that nothing needs any more.
+func (f *preparedFile) discard() (err error) {
+	for _, name := range []*string{&f.temp, &f.backup} {
+		if *name == "" {
+			continue
+		}
+		if removeErr := os.Remove(*name); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("removing temporary file %q: %w", *name, removeErr))
+		}
+		*name = ""
+	}
+	return err
 }
 
 func (f *preparedFile) syncDirectory(ops atomicWriteOps) error {

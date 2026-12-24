@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -887,6 +889,46 @@ func TestReplaceFilesChangesAllOrNone(t *testing.T) {
 			requireNoAtomicTemps(t, first)
 			requireNoAtomicTemps(t, created)
 		})
+	}
+}
+
+// The only copy of a file must not go with the temporary files.
+func TestReplaceFilesKeepsWhatItCannotPutBack(t *testing.T) {
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	modtest.WriteFiles(t, dir, map[string]string{"first.ts": "old first", "stale.ts": "old stale", "last.ts": "old last"})
+	failure, failed := errors.New("disk is gone"), false
+	err := replaceFiles([]File{{at("first.ts"), []byte("new")}, {at("created.ts"), []byte("new")}, {at("stale.ts"), nil}, {at("last.ts"), []byte("new")}}, atomicWriteOps{
+		replace: func(from, to string) error {
+			if failed = failed || filepath.Base(to) == "last.ts"; failed {
+				return failure
+			}
+			return os.Rename(from, to)
+		},
+		syncDirectory: syncDirectory,
+	})
+	if !errors.Is(err, failure) {
+		t.Fatalf("error = %v, want one about the disk", err)
+	}
+	for _, name := range []string{"first.ts", "stale.ts"} {
+		saved := regexp.MustCompile(regexp.QuoteMeta(strconv.Quote(at(name))) + ` could not be put back and is now (".*?"): `).FindStringSubmatch(err.Error())
+		if saved == nil {
+			t.Errorf("the error does not say where %s is: %v", name, err)
+			continue
+		}
+		path, err := strconv.Unquote(saved[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := readFiles(t, path), []string{"old " + strings.TrimSuffix(name, ".ts")}; !slices.Equal(got, want) {
+			t.Errorf("%s holds %q, want %q", path, got, want)
+		}
+	}
+	if got, want := readFiles(t, at("created.ts"), at("last.ts")), []string{"missing", "old last"}; !slices.Equal(got, want) {
+		t.Errorf("files = %q, want %q", got, want)
+	}
+	if left, err := filepath.Glob(at(".*")); err != nil || len(left) != 2 {
+		t.Errorf("left %v, %v, want the two files that could not be put back", left, err)
 	}
 }
 
