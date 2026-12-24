@@ -217,7 +217,23 @@ func (g *generator) structure(depth int) Struct {
 		}
 		s.Fields = append(s.Fields, f)
 	}
+	if g.chance(15) {
+		s.Fields = slices.Insert(s.Fields, g.r.IntN(len(s.Fields)+1), g.hidden(depth))
+	}
 	return s
+}
+
+// hidden returns a field that JSON does not have, and a client neither.
+func (g *generator) hidden(depth int) Field {
+	if g.chance(50) {
+		return Field{Name: "h", Type: g.expr(depth, false)}
+	}
+	// The validator reads this one, so it holds no struct with rules.
+	f := Field{Name: "H", Type: g.leaf(), JSON: "-"}
+	if g.chance(50) {
+		f.Type = Pointer{f.Type}
+	}
+	return f
 }
 
 // reaches reports whether e leads to one of open.

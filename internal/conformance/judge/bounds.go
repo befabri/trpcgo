@@ -151,6 +151,7 @@ func (b *bounder) orNull(t reflect.Type, nils nils, ruled bool, ts string) strin
 // no null, and a rule that asks for the field makes it required.
 func (b *bounder) object(t reflect.Type, at place) string {
 	var members strings.Builder
+	shown := make(map[string]bool)
 	for _, field := range gojson.StructFields(t).List {
 		f, behind := t.Field(field.Index[0]), false
 		for _, i := range field.Index[1:] {
@@ -165,8 +166,38 @@ func (b *bounder) object(t reflect.Type, at place) string {
 			optional = "?"
 		}
 		fmt.Fprintf(&members, "%s%s: %s; ", quote(field.Name), optional, b.field(f, at))
+		shown[field.Name] = true
+	}
+	if b.most { // TypeScript would allow another field, and one can only come from those.
+		for _, name := range fieldNames(t, make(map[reflect.Type]bool)) {
+			if !shown[name] {
+				fmt.Fprintf(&members, "%s?: never; ", quote(name))
+				shown[name] = true
+			}
+		}
 	}
 	return "{ " + members.String() + "}"
+}
+
+// fieldNames returns the names that the fields of the struct t and of those that it
+// embeds have in Go and in their tags, whether JSON has them or not.
+func fieldNames(t reflect.Type, seen map[reflect.Type]bool) (names []string) {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct || seen[t] {
+		return nil
+	}
+	seen[t] = true
+	for f := range t.Fields() {
+		if name, dropped := gojson.FieldName(f.Tag.Get("json")); name != "" && !dropped {
+			names = append(names, name)
+		}
+		if names = append(names, f.Name); f.Anonymous {
+			names = append(names, fieldNames(f.Type, seen)...)
+		}
+	}
+	return names
 }
 
 func (b *bounder) field(f reflect.StructField, at place) string {
