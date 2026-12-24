@@ -16,34 +16,38 @@ env:
 
 jobs:
   test:
-    name: Test (${{ matrix.go }}${{ matrix.experiment && format(' {0}', matrix.experiment) || '' }})
+    name: Test (${{ matrix.setup.go }}${{ matrix.setup.experiment && format(' {0}', matrix.setup.experiment) || '' }}, ${{ matrix.packages }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        # go.mod: the minimum version the module promises to support. Only a
-        #         go.mod bump can change what this leg runs.
-        # stable: the newest Go release, so a toolchain change that breaks the
-        #         library (e.g. a stdlib type becoming an alias) surfaces here
-        #         first instead of in a user's build.
-        go: ['go.mod', 'stable']
-        experiment: ['']
-        include:
+        setup:
+          # The minimum version the module promises to support. Only a go.mod
+          # bump can change what this leg runs.
+          - go: 'go.mod'
+          # The newest Go release, so a toolchain change that breaks the
+          # library (e.g. a stdlib type becoming an alias) surfaces here first
+          # instead of in a user's build.
+          - go: 'stable'
           # Go 1.27 keeps the original encoding/json behind this experiment.
           # Generated schemas follow whichever decoder builds the generator,
           # so both decoders of the newest release must pass.
           - go: 'stable'
             experiment: 'nojsonv2'
+        # Most tests read Go source with everything it imports, which takes
+        # minutes under the race detector. The packages with many of them have
+        # a job each, and the others share one.
+        packages: ['.', './internal/codegen', './internal/analysis', 'others']
     env:
-      GOEXPERIMENT: ${{ matrix.experiment }}
+      GOEXPERIMENT: ${{ matrix.setup.experiment }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
         with:
-          go-version: ${{ matrix.go == 'stable' && 'stable' || '' }}
-          go-version-file: ${{ matrix.go == 'go.mod' && 'go.mod' || '' }}
+          go-version: ${{ matrix.setup.go == 'stable' && 'stable' || '' }}
+          go-version-file: ${{ matrix.setup.go == 'go.mod' && 'go.mod' || '' }}
 
       - run: go version
 
@@ -57,29 +61,57 @@ jobs:
 
       - run: testdata/zodruntime/node_modules/.bin/tsc --version
 
-      - run: go test -race -count=1 ./...
-
-      # Generated schemas promise Zod 4.6.6 or newer while the lockfile may
-      # resolve to a later release. Rerunning the suite at the floor keeps the
-      # generator from depending on a later release unnoticed. Many tests
-      # compile against Zod without naming it, so the whole suite reruns. The
-      # floor does not depend on Go, so one leg is enough.
-      - name: Test at the supported Zod floor
-        if: matrix.go == 'go.mod'
+      - name: Test with the race detector
+        env:
+          PACKAGES: ${{ matrix.packages }}
         run: |
-          npm install --prefix testdata/zodruntime --no-save zod@4.6.6
-          npm ls --prefix testdata/zodruntime zod
-          go test -count=1 ./...
+          if [ "$PACKAGES" = others ]; then
+            PACKAGES=$(go list ./... | grep -vE '^github.com/befabri/trpcgo(/internal/(codegen|analysis))?$')
+          fi
+          go test -race -count=1 -timeout 20m $PACKAGES
 
       - name: Test example server and Go validation contracts
+        if: matrix.packages == 'others'
         working-directory: examples/start-trpc/server
         run: go test -race -count=1 ./...
 
       # Real Go judges the generated files of declared types and of a fixed
       # set of random ones.
       - name: Check generated files against Go
+        if: matrix.packages == 'others'
         working-directory: internal/conformance
         run: go test -count=1 ./...
+
+  zod-floor:
+    name: Test at the supported Zod floor
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 'lts/*'
+          cache: npm
+          cache-dependency-path: testdata/zodruntime/package-lock.json
+
+      - run: npm ci --prefix testdata/zodruntime
+
+      # Generated schemas promise Zod 4.6.6 or newer while the lockfile may
+      # resolve to a later release. Rerunning the suite at the floor keeps the
+      # generator from depending on a later release unnoticed. Many tests
+      # compile against Zod without naming it, so the whole suite reruns. The
+      # floor does not depend on Go, so one Go release is enough.
+      - name: Use the oldest supported Zod
+        run: |
+          npm install --prefix testdata/zodruntime --no-save zod@4.6.6
+          npm ls --prefix testdata/zodruntime zod
+
+      - run: go test -count=1 -timeout 20m ./...
 
   example:
     name: Example app
