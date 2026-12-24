@@ -6,6 +6,7 @@ package tstest
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -31,9 +32,8 @@ func Run(t testing.TB, sources map[string]string, main string) {
 }
 
 // Compile writes sources into a fresh directory that resolves the locked
-// packages and type-checks every TypeScript file in strict mode, with flags
-// added to the compiler options. Generated files must also declare nothing
-// they leave unused; see [Errors]. It returns the directory.
+// packages and type-checks every TypeScript file with [Check]. It returns the
+// directory.
 func Compile(t testing.TB, sources map[string]string, flags []string) string {
 	t.Helper()
 	modules := ModulesDir(t)
@@ -49,14 +49,23 @@ func Compile(t testing.TB, sources map[string]string, flags []string) string {
 		files = append(files, name)
 	}
 	slices.Sort(files)
-	args := append([]string{"--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "ES2022", "--moduleResolution", "bundler"}, UnusedFlags...)
-	args = append(args, flags...)
-	compile := exec.CommandContext(t.Context(), Compiler(modules), append(args, files...)...)
-	compile.Dir = dir
-	if output, err := compile.CombinedOutput(); err != nil && len(Errors(output, dir)) > 0 {
-		t.Fatalf("TypeScript does not compile: %v\n%s", err, output)
+	if err := Check(t.Context(), Compiler(modules), dir, flags, files); err != nil {
+		t.Fatal(err)
 	}
 	return dir
+}
+
+// Check type-checks files in dir in strict mode with the compiler at the path
+// given, with flags added to its options. Generated files must also declare
+// nothing they leave unused.
+func Check(ctx context.Context, compiler, dir string, flags, files []string) error {
+	args := slices.Concat([]string{"--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022", "--module", "ES2022", "--moduleResolution", "bundler"}, UnusedFlags, flags, files)
+	compile := exec.CommandContext(ctx, compiler, args...)
+	compile.Dir = dir
+	if output, err := compile.CombinedOutput(); err != nil && !unusedAlone(output, dir) {
+		return fmt.Errorf("TypeScript does not compile: %w\n%s", err, output)
+	}
+	return nil
 }
 
 // UnusedFlags make the compiler report unused declarations and parameters.
@@ -71,30 +80,33 @@ var (
 	unusedCodes = map[string]bool{"TS6133": true, "TS6138": true, "TS6192": true, "TS6196": true, "TS6198": true, "TS6199": true, "TS6205": true}
 )
 
-// Errors returns the compiler errors in output that fail a check of the files
-// in dir: every error except an unused value in a file trpcgo did not
-// generate. A test program may leave a value unused; a generated file, which
-// users compile with their own options, may not.
-func Errors(output []byte, dir string) []string {
+// unusedAlone reports whether a compiler that failed with output found nothing
+// but unused values, in files of dir that trpcgo did not generate. A test
+// program may leave a value unused; a generated file, which users compile with
+// their own options, may not. A compiler that fails without a diagnostic has
+// checked nothing.
+func unusedAlone(output []byte, dir string) bool {
 	generated := make(map[string]bool)
-	var errors []string
+	found := false
 	for line := range strings.SplitSeq(string(output), "\n") {
 		if !strings.Contains(line, "error TS") {
 			continue
 		}
-		if match := diagnostic.FindStringSubmatch(line); match != nil && unusedCodes[match[2]] {
-			file := match[1]
-			if _, ok := generated[file]; !ok {
-				source, err := os.ReadFile(filepath.Join(dir, file))
-				generated[file] = err != nil || strings.HasPrefix(string(source), GeneratedHeader)
-			}
-			if !generated[file] {
-				continue
-			}
+		found = true
+		match := diagnostic.FindStringSubmatch(line)
+		if match == nil || !unusedCodes[match[2]] {
+			return false
 		}
-		errors = append(errors, line)
+		file := match[1]
+		if _, ok := generated[file]; !ok {
+			source, err := os.ReadFile(filepath.Join(dir, file))
+			generated[file] = err != nil || strings.HasPrefix(string(source), GeneratedHeader)
+		}
+		if generated[file] {
+			return false
+		}
 	}
-	return errors
+	return found
 }
 
 // ModulesDir returns the locked node_modules directory. The test is skipped

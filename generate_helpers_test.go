@@ -10,7 +10,6 @@ import (
 	"go/types"
 	"math"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -380,21 +379,12 @@ func typeScriptCompiler(t *testing.T) string {
 	return path
 }
 
-// assertTypeScriptCompiles type-checks files in strict mode. Generated files
-// must also declare nothing they leave unused; see [tstest.Errors].
+// assertTypeScriptCompiles is [tstest.Check] with the compiler of
+// [typeScriptCompiler], for files that may import others by their full name.
 func assertTypeScriptCompiles(t *testing.T, dir string, files ...string) {
 	t.Helper()
-	args := append([]string{
-		"--noEmit", "--strict", "--skipLibCheck", "--target", "ES2022",
-		"--allowImportingTsExtensions",
-		"--module", "ES2022", "--moduleResolution", "bundler",
-	}, tstest.UnusedFlags...)
-	cmd := exec.CommandContext(t.Context(), typeScriptCompiler(t), append(args, files...)...)
-	cmd.Dir = dir
-	output, err := cmd.CombinedOutput()
-	// A compiler that fails without a diagnostic has checked nothing.
-	if err != nil && (len(tstest.Errors(output, dir)) > 0 || !strings.Contains(string(output), "error TS")) {
-		t.Fatalf("generated TypeScript does not compile: %v\n%s", err, output)
+	if err := tstest.Check(t.Context(), typeScriptCompiler(t), dir, []string{"--allowImportingTsExtensions"}, files); err != nil {
+		t.Fatal(err)
 	}
 }
 
