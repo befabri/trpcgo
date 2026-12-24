@@ -2,7 +2,9 @@ package sourcewatch
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -132,18 +134,37 @@ func (w *Watcher) forget(dir string) (watched bool) {
 func (w *Watcher) watchFresh() {
 	fresh := w.fresh
 	w.fresh = nil
+	failed := make(map[string][]string) // the directories by what the system says
 	for _, dir := range fresh {
 		err := w.addWatch(dir)
-		if err == nil || !w.source[dir] || errors.Is(err, fs.ErrNotExist) {
-			continue
+		switch {
+		case err == nil || !w.source[dir] || errors.Is(err, fs.ErrNotExist):
+		case errors.Is(err, fs.ErrPermission):
+			w.logOnce(dir, "cannot watch %s, so its edits are not noticed: %v", dir, err)
+		default: // A limit is met by every directory after it. The error itself may name each.
+			for inner := err; inner != nil; inner = errors.Unwrap(inner) {
+				err = inner
+			}
+			failed[err.Error()] = append(failed[err.Error()], dir)
 		}
-		key := err.Error()
-		if errors.Is(err, fs.ErrPermission) {
-			key += dir // Any other error, such as too many watches, is that of every directory.
+	}
+	for _, reason := range slices.Sorted(maps.Keys(failed)) {
+		dirs := failed[reason]
+		what, whose := dirs[0], "its"
+		if len(dirs) > 1 {
+			what, whose = fmt.Sprintf("%d directories, such as %s", len(dirs), dirs[0]), "their"
 		}
-		w.logOnce(key, "cannot watch %s, so its edits are not noticed: %v", dir, err)
+		hint := ""
+		if reason == noSpace {
+			hint = " (raise fs.inotify.max_user_watches)"
+		}
+		w.logOnce(reason, "cannot watch %s, so %s edits are not noticed: %s%s", what, whose, reason, hint)
 	}
 }
+
+// noSpace is what Linux says when the user has no inotify watches left, and no
+// disk is full. It is a text because Plan 9 has no syscall.ENOSPC.
+const noSpace = "no space left on device"
 
 // locate lists the packages and returns the directories that the patterns
 // need, the roots below which they match any directory, and the files that count

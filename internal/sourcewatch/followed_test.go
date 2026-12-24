@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -719,5 +720,48 @@ func TestWatcherLogsOnce(t *testing.T) {
 	}
 	if !slices.Equal(*logs, want) {
 		t.Errorf("logs = %q, want %q", *logs, want)
+	}
+}
+
+// Every directory after the one that meets a limit of the system meets it too, and
+// some systems name a file in each.
+func TestWatcherLogsALimitOfTheSystemOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  func(dir string) error // as fsnotify returns it there
+		want string
+	}{
+		{"inotify", func(string) error { return syscall.ENOSPC }, "no space left on device (raise fs.inotify.max_user_watches)"},
+		{"kqueue", func(dir string) error { return fmt.Errorf("%q: %w", filepath.Join(dir, "x.go"), syscall.EMFILE) }, "too many open files"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeSourceModules(t)
+			logs := new([]string)
+			w, err := New(dir, []string{"./..."}, func(format string, args ...any) { *logs = append(*logs, fmt.Sprintf(format, args...)) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = w.Close() }()
+			watched := []string{dir, filepath.Join(dir, "api")}
+			w.addWatch = func(dir string) error {
+				if !slices.Contains(watched, dir) {
+					return tc.err(dir)
+				}
+				return w.watcher.Add(dir)
+			}
+			w.Next()
+			modtest.WriteFiles(t, dir, map[string]string{"api/api.go": "package api\n"})
+			next(t, w, "an edit in a directory that is watched")
+			if err := os.Mkdir(filepath.Join(dir, "new"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			modtest.WriteFiles(t, dir, map[string]string{"api/api.go": "package api\n\ntype A int\n"})
+			next(t, w, "an edit after a new directory")
+			before, after, _ := strings.Cut(strings.Join(*logs, "\n"), ", such as ")
+			unwatched, reason, _ := strings.Cut(after, ", so their edits are not noticed: ")
+			if want := "cannot watch 9 directories"; before != want || !strings.HasPrefix(unwatched, filepath.Dir(dir)) || reason != tc.want {
+				t.Errorf("logs = %q, want %q such as one of them, for %q", *logs, want, tc.want)
+			}
+		})
 	}
 }
