@@ -118,6 +118,8 @@ func TestWatcherConcerns(t *testing.T) {
 		{one, "main.go", fsnotify.Create, false},
 		{one, "new", fsnotify.Create, false},
 		{one, "api/sub", fsnotify.Create, false},
+		{one, "api", fsnotify.Rename, true},
+		{one, ".", fsnotify.Remove, true}, // What is made in its place is no new directory below a tree.
 	} {
 		if got := tc.watcher.concerns(fsnotify.Event{Name: at(tc.path), Op: tc.op}); got != tc.want {
 			t.Errorf("%v: %s %s concerns it = %t, want %t", tc.watcher.patterns, tc.op, tc.path, got, tc.want)

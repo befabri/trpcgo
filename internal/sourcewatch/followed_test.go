@@ -323,10 +323,56 @@ func TestWatcherFollowsAnEmptyDirectoryMadeAgain(t *testing.T) {
 	next(t, w, "source in the new directory")
 }
 
+// The events of a directory that was removed can come after the one made in its
+// place is followed, and that may be renamed by then.
+func TestWatcherFollowsADirectoryMadeAgainAndMoved(t *testing.T) {
+	dir := writeSourceModules(t)
+	at := func(path string) string { return filepath.Join(dir, filepath.FromSlash(path)) }
+	w, _ := watchSource(t, dir, "./...")
+	if err := os.MkdirAll(at("made/deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.concerns(fsnotify.Event{Name: at("made"), Op: fsnotify.Create})
+	if err := os.Rename(at("made"), at("moved")); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []fsnotify.Event{
+		{Name: at("made/deep"), Op: fsnotify.Remove}, {Name: at("made"), Op: fsnotify.Remove},
+		{Name: at("made"), Op: fsnotify.Create}, {Name: at("made"), Op: fsnotify.Rename},
+		{Name: at("moved"), Op: fsnotify.Create},
+	} {
+		w.concerns(event)
+	}
+	watched := w.watcher.WatchList()
+	if !slices.Contains(watched, at("moved/deep")) || slices.Contains(watched, at("made/deep")) {
+		t.Errorf("moved/deep is not watched under its name: %v", watched)
+	}
+	// Not every system reports the new directory after the old one is removed.
+	w.concerns(fsnotify.Event{Name: at("moved"), Op: fsnotify.Remove})
+	if watched := w.watcher.WatchList(); !slices.Contains(watched, at("moved")) || !slices.Contains(watched, at("moved/deep")) {
+		t.Errorf("moved is there and not watched: %v", watched)
+	}
+}
+
+// Editors and builds rename files all the time.
+func TestWatcherLooksForWhatARenameMovesInOneStep(t *testing.T) {
+	dir := writeSourceModules(t)
+	files := make(map[string]string)
+	for i := range 200 {
+		files[fmt.Sprintf("many/%d/x.go", i)] = "package x\n"
+	}
+	modtest.WriteFiles(t, dir, files)
+	w, _ := watchSource(t, dir, "./...")
+	renamed := fsnotify.Event{Name: filepath.Join(dir, "data.json"), Op: fsnotify.Rename}
+	if steps := testing.AllocsPerRun(10, func() { w.concerns(renamed) }); steps > 10 {
+		t.Errorf("the rename of a file allocates %v times beside %d watches", steps, len(w.watcher.WatchList()))
+	}
+}
+
 func TestWatcherKeepsNothingOfRemovedDirectories(t *testing.T) {
 	dir := writeSourceModules(t)
 	w, _ := watchSource(t, dir, "./...")
-	before := len(w.watched)
+	before, below := len(w.watched), len(w.below)
 	go func() {
 		made := func(i int) string { return filepath.Join(dir, fmt.Sprint("made", i)) }
 		for i := range 50 {
@@ -344,6 +390,9 @@ func TestWatcherKeepsNothingOfRemovedDirectories(t *testing.T) {
 	}
 	if len(w.watched) > before || len(w.source) > before {
 		t.Errorf("%d directories to watch and %d of source, want no more than %d", len(w.watched), len(w.source), before)
+	}
+	if len(w.below) > below || len(w.below[dir]) > before {
+		t.Errorf("%d directories hold others and the module %d, want no more than %d and %d", len(w.below), len(w.below[dir]), below, before)
 	}
 }
 

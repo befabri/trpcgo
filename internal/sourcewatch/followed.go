@@ -3,7 +3,6 @@ package sourcewatch
 import (
 	"errors"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,29 +17,14 @@ import (
 // followed is what the patterns load now. Its paths have no symlinks, as one
 // directory reached in two ways has one watch, which reports one path.
 type followed struct {
-	source  map[string]bool // directories whose Go files count
-	trees   []string        // roots below which a new directory counts
-	files   map[string]bool // other files that count
-	entries map[string]bool // the directories and links that lead to these
-	watched map[string]bool // the directories to watch for all of it
-	fresh   []string        // those of them that have no watch yet
-	added   map[string]bool // the paths that addPath has seen
-}
-
-// forget ends the watches of dir and below it, and reports whether there were
-// any. The watch of a directory goes along when one above it is renamed, and
-// keeps reporting the old path.
-func (w *Watcher) forget(dir string) (watched bool) {
-	for _, path := range w.watcher.WatchList() {
-		if fsutil.IsWithin(dir, path) {
-			_ = w.watcher.Remove(path)
-			watched = true
-		}
-	}
-	gone := func(path string, _ bool) bool { return fsutil.IsWithin(dir, path) }
-	maps.DeleteFunc(w.watched, gone)
-	maps.DeleteFunc(w.source, gone)
-	return watched
+	source  map[string]bool            // directories whose Go files count
+	trees   []string                   // roots below which a new directory counts
+	files   map[string]bool            // other files that count
+	entries map[string]bool            // the directories and links that lead to these
+	watched map[string]bool            // the directories to watch for all of it
+	below   map[string]map[string]bool // by directory, those in it that are watched or hold one that is
+	fresh   []string                   // the directories to watch that have no watch yet
+	added   map[string]bool            // the paths that addPath has seen
 }
 
 // follow watches what the patterns load now, and reports whether the watcher
@@ -79,7 +63,7 @@ func (w *Watcher) watch(needed, trees, files []string) (open bool) {
 	if w.ctx.Err() != nil {
 		return false
 	}
-	w.followed = followed{source: make(map[string]bool), files: make(map[string]bool), entries: make(map[string]bool), watched: make(map[string]bool), added: make(map[string]bool)}
+	w.followed = followed{source: make(map[string]bool), files: make(map[string]bool), entries: make(map[string]bool), watched: make(map[string]bool), below: make(map[string]map[string]bool), added: make(map[string]bool)}
 	for _, dir := range slices.Concat(needed, trees) {
 		w.addPath(dir)
 	}
@@ -110,10 +94,35 @@ func (w *Watcher) watch(needed, trees, files []string) (open bool) {
 
 // add makes dir one of the directories to watch.
 func (w *Watcher) add(dir string) {
-	if !w.watched[dir] {
-		w.watched[dir] = true
-		w.fresh = append(w.fresh, dir)
+	if w.watched[dir] {
+		return
 	}
+	w.watched[dir] = true
+	w.fresh = append(w.fresh, dir)
+	for parent := filepath.Dir(dir); parent != dir && !w.below[parent][dir]; dir, parent = parent, filepath.Dir(parent) {
+		if w.below[parent] == nil {
+			w.below[parent] = make(map[string]bool)
+		}
+		w.below[parent][dir] = true
+	}
+}
+
+// forget ends the watches of dir and below it, and reports whether there were
+// any. The watch of a directory goes along when one above it is renamed, and
+// keeps reporting the old path.
+func (w *Watcher) forget(dir string) (watched bool) {
+	for path := range w.below[dir] {
+		watched = w.forget(path) || watched
+	}
+	delete(w.below, dir)
+	delete(w.below[filepath.Dir(dir)], dir)
+	if !w.watched[dir] {
+		return watched
+	}
+	delete(w.watched, dir)
+	delete(w.source, dir)
+	_ = w.watcher.Remove(dir)
+	return true
 }
 
 // watchFresh watches the directories that have no watch yet.

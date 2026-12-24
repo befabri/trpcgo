@@ -190,21 +190,23 @@ func (w *Watcher) wait() bool {
 func (w *Watcher) concerns(event fsnotify.Event) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	created := event.Has(fsnotify.Create)
-	moved := created || event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename)
-	switch {
-	case w.ctx.Err() != nil || !moved && !event.Has(fsnotify.Write):
+	created, renamed := event.Has(fsnotify.Create), event.Has(fsnotify.Rename)
+	gone := renamed || event.Has(fsnotify.Remove)
+	if w.ctx.Err() != nil || !created && !gone && !event.Has(fsnotify.Write) {
 		return false
-	case event.Has(fsnotify.Rename) && w.forget(event.Name):
-		return true
-	case event.Has(fsnotify.Remove): // The watch of a directory is gone with it.
-		delete(w.watched, event.Name)
-		delete(w.source, event.Name)
+	}
+	if gone && w.forget(event.Name) {
+		// What is in a renamed directory has no events of its own, and one that is
+		// made again is a new directory only below a tree.
+		if renamed || !w.inTree(event.Name) {
+			return true
+		}
+		created = true // It may be there again.
 	}
 	switch {
 	case w.files[event.Name] || isModuleFile(event.Name) || isGoFile(event.Name) && w.source[filepath.Dir(event.Name)]:
 		return true
-	case !moved: // Windows reports a write to a directory for every file in it.
+	case !created && !gone: // Windows reports a write to a directory for every file in it.
 		return false
 	case w.entries[event.Name]:
 		return true
