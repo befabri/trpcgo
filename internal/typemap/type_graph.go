@@ -554,7 +554,7 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref) {
 	defer m.definitionScope()()
 	m.resolved = nil
 	d := m.definition(t.Obj(), TypeDefInterface)
-	d.ID, d.Instance = id, instance
+	d.ID, d.GoName, d.Instance = id, InstanceID(t), instance
 	if st, ok := t.Underlying().(*types.Struct); ok {
 		d.Refinements = m.collectSchemaFields(st, &d.Fields, &d.Bases, &d.ExtendsAt, m.metas[instance.ID].FieldComments)
 	} else {

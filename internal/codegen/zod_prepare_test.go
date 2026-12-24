@@ -5,6 +5,7 @@ import (
 	"go/importer"
 	"go/token"
 	"go/types"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -253,6 +254,40 @@ func TestZodStructRuleUsesQualifiedIdentity(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "data.value === 'ok'") {
 		t.Fatal("qualified struct rule was not emitted")
+	}
+}
+
+// Functions of a package can declare types of one name. A rule for that name that
+// reached one of them alone would leave the others to the server without a word.
+func TestZodStructRuleNamesOneType(t *testing.T) {
+	defs, inputs := make(map[string]typemap.TypeDef), make(map[string]bool)
+	declare := func(name, goName, id string, input bool) {
+		defs[name] = typemap.TypeDef{Name: name, ID: id, GoName: goName, PkgPath: "x/api", Kind: typemap.TypeDefInterface}
+		inputs[name] = input
+	}
+	declare("Range", "x/api.Range", "x/api.Range", true)
+	declare("Range2", "x/api.Range", "x/api.Range in f", true)
+	declare("Span", "x/api.Span", "x/api.Span in f", true)
+	declare("Span2", "x/api.Span", "x/api.Span in g", true)
+	declare("Sent", "x/api.Sent", "x/api.Sent in f", false)
+	declare("Sent2", "x/api.Sent", "x/api.Sent in g", true)
+	declare("Page_1", "x/api.Page[x/api.Span]", "x/api.Page[x/api.Span in f]", true)
+	declare("Page_2", "x/api.Page[x/api.Span]", "x/api.Page[x/api.Span in g]", true)
+	for key, want := range map[string]string{
+		"Range": "Range", "x/api.Range": "Range", "Range2": "Range2", "x/api.Range2": "Range2",
+		"Span": "matched Span and Span2", "x/api.Span": "matched Span and Span2", "Span2": "Span2",
+		"Sent": "Sent2", "x/api.Sent": "Sent2",
+		"Page_1": "Page_1", "x/api.Page[x/api.Span]": "matched Page_1 and Page_2",
+		"api.Range": "matched none",
+	} {
+		rules, err := resolveZodStructRules(zodconfig.Config{StructRules: map[string][]zodconfig.StructRule{key: {{Predicate: "v => true"}}}}, defs, inputs)
+		got := strings.Join(slices.Sorted(maps.Keys(rules)), " and ")
+		if err != nil {
+			_, got, _ = strings.Cut(strings.TrimSuffix(err.Error(), ")"), "(")
+		}
+		if got != want {
+			t.Errorf("%s: %s, want %s", key, got, want)
+		}
 	}
 }
 

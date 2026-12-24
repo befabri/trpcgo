@@ -102,6 +102,14 @@ func TestTypesOfFunctionsAreNumberedInSourceOrder(t *testing.T) {
 			t.Errorf("the names of type %d are %s, want %s %s", i+1, name, row, schema)
 		}
 	}
+	// Go has one name for all of them.
+	m := NewMapper(nil)
+	m.Tree(declaredIn(graphTypes(t, generic+source(1, 1)), "f1", "Rows"))
+	for _, def := range m.Defs() {
+		if def.Name == "Row" && def.GoName != "example.com/graph.Row" || def.Name == "Page" && def.Specializations[0].GoName != "example.com/graph.Page[example.com/graph.Row]" {
+			t.Errorf("the Go name of %s is %s", def.Name, def.GoName)
+		}
+	}
 	// What no procedure needs does not count, and only moves the others.
 	more := graphTypes(t, generic+"func unused() { type Row int }\n"+source(1, 5), source(6, 13))
 	for range 5 {

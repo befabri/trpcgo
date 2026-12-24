@@ -24,7 +24,11 @@ const (
 
 // TypeDef represents a top-level TypeScript type declaration.
 type TypeDef struct {
-	ID           string // fully-qualified: "github.com/foo/models.User"
+	ID string
+	// GoName is the package path and the name of the Go type, with its type
+	// arguments: "github.com/foo/models.User". It is the ID of a type that the
+	// package declares. Types that its functions declare can share one.
+	GoName       string
 	PkgPath      string
 	Name         string
 	Kind         TypeDefKind
@@ -62,7 +66,7 @@ func (d TypeDef) standingFor(t Type) TypeDef {
 	if t == nil {
 		return d
 	}
-	return TypeDef{ID: d.ID, PkgPath: d.PkgPath, Name: d.Name, Comment: d.Comment, Kind: TypeDefAlias, Alias: t, Instance: d.Instance, Specializations: d.Specializations}
+	return TypeDef{ID: d.ID, GoName: d.GoName, PkgPath: d.PkgPath, Name: d.Name, Comment: d.Comment, Kind: TypeDefAlias, Alias: t, Instance: d.Instance, Specializations: d.Specializations}
 }
 
 // IsStringUnion reports whether this is a non-empty string-literal union.
@@ -846,7 +850,7 @@ func basicToTS(t *types.Basic) string {
 // definition returns what the definition of obj has whatever obj declares.
 func (m *Mapper) definition(obj types.Object, kind TypeDefKind) TypeDef {
 	id := m.typeID(obj)
-	return TypeDef{ID: id, PkgPath: pkgPath(obj), Name: obj.Name(), Kind: kind, Comment: m.metas[id].Comment}
+	return TypeDef{ID: id, GoName: TypeID(obj), PkgPath: pkgPath(obj), Name: obj.Name(), Kind: kind, Comment: m.metas[id].Comment}
 }
 
 // resolveStructDef registers a named struct type as a TypeScript interface.

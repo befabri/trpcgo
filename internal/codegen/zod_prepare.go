@@ -504,15 +504,12 @@ func validateZodConfiguredRules(f typemap.Field, strict bool) error {
 func resolveZodStructRules(config zodconfig.Config, defs map[string]typemap.TypeDef, reachable map[string]bool) (map[string][]zodconfig.StructRule, error) {
 	result := make(map[string][]zodconfig.StructRule)
 	for _, key := range slices.Sorted(maps.Keys(config.StructRules)) {
-		var matches []string
-		for _, name := range slices.Sorted(maps.Keys(defs)) {
-			def := defs[name]
-			if key == def.Name || key == def.ID || def.PkgPath != "" && key == def.PkgPath+"."+def.Name {
-				matches = append(matches, name)
-			}
+		matches := typesNamed(key, defs)
+		if len(matches) > 1 { // Only an input has a schema for the rule.
+			matches = slices.DeleteFunc(matches, func(name string) bool { return !reachable[name] })
 		}
 		if len(matches) != 1 {
-			return nil, fmt.Errorf("struct validation %q must identify one generated Go type (matched %d)", key, len(matches))
+			return nil, fmt.Errorf("struct validation %q must identify one generated Go type (matched %s)", key, cmp.Or(strings.Join(matches, " and "), "none"))
 		}
 		name := matches[0]
 		if defs[name].Kind != typemap.TypeDefInterface {
@@ -529,6 +526,29 @@ func resolveZodStructRules(config zodconfig.Config, defs map[string]typemap.Type
 		}
 	}
 	return result, nil
+}
+
+// typesNamed returns the names of the types that key can mean: the generated
+// name of one, or the Go name with the path of the package. As in Go, a type of
+// the package hides those that its functions declare. Several of those can have
+// one Go name, which is also the generated name of the first.
+func typesNamed(key string, defs map[string]typemap.TypeDef) []string {
+	if def, generated := defs[key]; generated {
+		if def.GoName != def.PkgPath+"."+key {
+			return []string{key}
+		}
+		key = def.GoName
+	}
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(defs)) {
+		switch def := defs[name]; key {
+		case def.ID:
+			return []string{name}
+		case def.GoName, def.PkgPath + "." + def.Name:
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // hoistZodCustomPredicates moves each configured predicate into a
