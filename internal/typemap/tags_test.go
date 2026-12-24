@@ -274,8 +274,7 @@ func TestCollectFieldsDive(t *testing.T) {
 	)
 
 	m := NewMapper(nil)
-	var fields []Field
-	m.collectFields(st, &fields, nil, nil)
+	fields, _, _, _ := m.collectFields(st, false, nil)
 
 	if len(fields) != 1 {
 		t.Fatalf("got %d fields, want 1", len(fields))
@@ -328,8 +327,7 @@ func TestCollectFieldsInvalidZodRules(t *testing.T) {
 	)
 
 	m := NewMapper(nil)
-	var fields []Field
-	m.collectFields(st, &fields, nil, nil)
+	fields, _, _, _ := m.collectFields(st, false, nil)
 
 	if len(fields) != 2 {
 		t.Fatalf("got %d fields, want 2", len(fields))
@@ -357,8 +355,7 @@ func TestCollectFieldsTracksPointerSemantics(t *testing.T) {
 	)
 
 	m := NewMapper(nil)
-	var fields []Field
-	m.collectFields(st, &fields, nil, nil)
+	fields, _, _, _ := m.collectFields(st, false, nil)
 
 	if len(fields) != 2 {
 		t.Fatalf("got %d fields, want 2", len(fields))
@@ -381,8 +378,7 @@ func TestCollectFieldsNoDive(t *testing.T) {
 	)
 
 	m := NewMapper(nil)
-	var fields []Field
-	m.collectFields(st, &fields, nil, nil)
+	fields, _, _, _ := m.collectFields(st, false, nil)
 
 	if len(fields) != 1 {
 		t.Fatalf("got %d fields, want 1", len(fields))
@@ -411,8 +407,7 @@ func TestCollectFieldsDiveOnNonSlice(t *testing.T) {
 	)
 
 	m := NewMapper(nil)
-	var fields []Field
-	m.collectFields(st, &fields, nil, nil)
+	fields, _, _, _ := m.collectFields(st, false, nil)
 
 	if len(fields) != 1 {
 		t.Fatalf("got %d fields, want 1", len(fields))

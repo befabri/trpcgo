@@ -52,9 +52,7 @@ func TestCollectFieldsEmbeddedExtendsAndFlattening(t *testing.T) {
 		`json:"name" validate:"required,omitempty,unknown_rule=abc" ts_doc:"Display name" zod_omit:"true"`,
 	})
 
-	var fields []Field
-	var extends []Extend
-	m.collectFields(st, &fields, &extends, nil)
+	fields, extends, _, _ := m.collectFields(st, true, nil)
 
 	if len(fields) != 2 {
 		t.Fatalf("collectFields produced %d fields, want 2: %#v", len(fields), fields)

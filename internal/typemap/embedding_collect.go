@@ -41,19 +41,9 @@ func embeddedType(t types.Type) types.Type {
 type fieldCollector struct {
 	// mapField returns the field of owner at index, whose JSON name is name.
 	mapField func(owner types.Type, index int, name string, omitted bool, tag TSTypeTag, hasTag bool) Field
-	// lookup finds the field that a cross-field rule of a type names. Optional.
-	lookup func(types.Type, string) ([]int, bool)
-	// declared reports whether an embedded struct has a declaration that an
-	// interface can extend. An alias of an anonymous struct has none, so its
-	// fields stay with the struct that embeds it. Mapping it as a base first
-	// would declare the alias for nothing, and an unused declaration still
-	// takes part in naming the others.
-	declared func(types.Type) bool
-	base     func(types.Type) Type
-	// describe returns the Go kind metadata of a field JSON never sets, such
-	// as an unexported field or one tagged json:"-", so a cross-field rule can
-	// compare against the zero value it always holds. Optional.
-	describe func(*types.Var) Field
+	// base returns the type that an interface extends for an embedded struct.
+	// Only a caller that allows it needs one.
+	base func(types.Type) Type
 	// rules returns the validate rules in a struct tag, for those of an
 	// embedded struct. Optional.
 	rules func(tag string) []ValidateRule
@@ -63,7 +53,8 @@ type fieldCollector struct {
 // encoding/json's breadth-first walk. A type reached twice at one depth
 // contributes its direct fields twice, making them ambiguous, but its embedded
 // children are enqueued once; duplicating whole subtrees would wrongly drop
-// deeper diamonds.
+// deeper diamonds. It returns the fields, the bases that the interface of root
+// extends with the number of fields before each, and the cross-field rules.
 func collectJSONFields(root types.Type, c fieldCollector, allowExtends bool) ([]Field, []Extend, []int, []Refinement) {
 	type node struct {
 		typ                 types.Type
@@ -94,11 +85,9 @@ func collectJSONFields(root types.Type, c fieldCollector, allowExtends bool) ([]
 				base, isStruct, pointer := embeddedStruct(f.Type())
 				path := FieldIndexPath(parent.path, index)
 				hide := func() {
-					if c.describe != nil {
-						field := c.describe(f)
-						field.GoName = f.Name()
-						candidates = append(candidates, FieldCandidate{Field: field, Hidden: true, Path: path})
-					}
+					field := describeHiddenField(f.Type())
+					field.GoName = f.Name()
+					candidates = append(candidates, FieldCandidate{Field: field, Hidden: true, Path: path})
 				}
 				if !f.Exported() && (!f.Embedded() || !isStruct) {
 					hide()
@@ -127,7 +116,7 @@ func collectJSONFields(root types.Type, c fieldCollector, allowExtends bool) ([]
 							child.omitted = child.omitted || !pointer && (rule.Tag == "omitempty" || rule.Tag == "omitzero")
 						}
 					}
-					if !excluded && !parent.inherited && allowExtends && tag.Extends && c.declared(base) {
+					if !excluded && !parent.inherited && allowExtends && tag.Extends && extendable(base) {
 						ext := Extend{Base: c.base(base), Partial: pointer && !tag.Required}
 						if _, inline := Schema(ext.Base).(Object); !inline {
 							extends = append(extends, ExtendsCandidate{Type: ext, Path: path})
@@ -155,9 +144,7 @@ func collectJSONFields(root types.Type, c fieldCollector, allowExtends bool) ([]
 					if parent.scope != "" {
 						candidate.Field.Optional = true
 					}
-					if c.lookup != nil {
-						candidate.References = BindFieldReferences(candidate.Field.Validate, parent.path, func(name string) ([]int, bool) { return c.lookup(parent.typ, name) })
-					}
+					candidate.References = BindFieldReferences(candidate.Field.Validate, parent.path, func(name string) ([]int, bool) { return fieldNamed(parent.typ, name) })
 				}
 				candidates = append(candidates, candidate)
 				if count[parent.typ] > 1 {
@@ -168,6 +155,24 @@ func collectJSONFields(root types.Type, c fieldCollector, allowExtends bool) ([]
 	}
 	slices.SortStableFunc(candidates, func(a, b FieldCandidate) int { return compareFieldPath(a.Path, b.Path) })
 	return ResolveFields(candidates, extends, recursive)
+}
+
+// extendable reports whether the embedded struct t has a declaration that an
+// interface can extend. An alias of an anonymous struct has none, so its fields
+// stay with the struct that embeds it. Mapping it as a base first would declare
+// the alias for nothing, and an unused declaration still takes part in naming the
+// others. What embeds a type with methods and does not get them goes by its
+// fields, which the declaration of the type does not show.
+func extendable(t types.Type) bool {
+	_, anonymous := types.Unalias(t).(*types.Struct)
+	return !anonymous && formOf(t, false).ByKind()
+}
+
+// fieldNamed finds the field of t that a cross-field rule names.
+func fieldNamed(t types.Type, name string) ([]int, bool) {
+	obj, indexes, _ := types.LookupFieldOrMethod(t, false, structPackage(t), name)
+	f, ok := obj.(*types.Var)
+	return indexes, ok && f.IsField()
 }
 
 func compareFieldPath(a, b string) int {

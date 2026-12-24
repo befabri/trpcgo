@@ -617,8 +617,7 @@ func (m *Mapper) kindShape(t types.Type, written bool) Type {
 	case *types.Basic:
 		return Prim{Name: basicToTS(t), Broken: t.Kind() == types.Invalid}
 	case *types.Struct:
-		var fields []Field
-		refs := m.collectFields(t, &fields, nil, nil)
+		fields, _, _, refs := m.collectFields(t, false, nil)
 		return Object{Fields: fields, Refinements: refs}
 	}
 	return Prim{Name: "unknown"}
@@ -865,7 +864,7 @@ func (m *Mapper) resolveStructDef(named *types.Named) {
 	st := named.Underlying().(*types.Struct)
 	def := m.definition(named.Obj(), TypeDefInterface)
 	def.TypeParams, def.Bounds = declarationTypeParams(named.Obj(), st)
-	def.Refinements = m.collectSchemaFields(st, &def.Fields, &def.Bases, &def.ExtendsAt, m.metas[id].FieldComments)
+	def.Fields, def.Bases, def.ExtendsAt, def.Refinements = m.collectFields(st, true, m.metas[id].FieldComments)
 	m.defs[id] = def
 }
 
@@ -988,10 +987,6 @@ func pkgPath(obj types.Object) string {
 	return ""
 }
 
-func (m *Mapper) collectFields(st *types.Struct, fields *[]Field, extends *[]Extend, comments map[int]string) []Refinement {
-	return m.collectSchemaFields(st, fields, extends, nil, comments)
-}
-
 type genericOwner interface {
 	TypeParams() *types.TypeParamList
 	TypeArgs() *types.TypeList
@@ -1008,20 +1003,10 @@ func genericBody(t types.Type) types.Type {
 	return t
 }
 
-func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends *[]Extend, extendsAt *[]int, fieldComments map[int]string) []Refinement {
+// collectFields returns what [collectJSONFields] finds in st, with the TypeScript
+// type of each field. Those of the struct itself have fieldComments by their index.
+func (m *Mapper) collectFields(st *types.Struct, allowExtends bool, fieldComments map[int]string) ([]Field, []Extend, []int, []Refinement) {
 	collector := fieldCollector{base: m.Tree, rules: m.validation.TagRules}
-	collector.declared = func(t types.Type) bool {
-		_, anonymous := types.Unalias(t).(*types.Struct)
-		// What embeds a type with methods and does not get them goes by its
-		// fields, which the declaration of the type does not show.
-		return !anonymous && formOf(t, false).ByKind()
-	}
-	collector.lookup = func(t types.Type, name string) ([]int, bool) {
-		obj, indexes, _ := types.LookupFieldOrMethod(t, false, structPackage(t), name)
-		f, ok := obj.(*types.Var)
-		return indexes, ok && f.IsField()
-	}
-	collector.describe = func(f *types.Var) Field { return describeHiddenField(f.Type()) }
 	collector.mapField = func(owner types.Type, index int, name string, omitted bool, tag TSTypeTag, hasTag bool) Field {
 		inner := owner.Underlying().(*types.Struct)
 		var comments map[int]string
@@ -1044,15 +1029,7 @@ func (m *Mapper) collectSchemaFields(st *types.Struct, fields *[]Field, extends 
 		}
 		return f
 	}
-	mapped, bases, positions, refs := collectJSONFields(st, collector, extends != nil)
-	*fields = mapped
-	if extends != nil {
-		*extends = bases
-	}
-	if extendsAt != nil {
-		*extendsAt = positions
-	}
-	return refs
+	return collectJSONFields(st, collector, allowExtends)
 }
 
 func (m *Mapper) collectField(field *types.Var, tag, jsonName string, omitempty bool, tstag TSTypeTag, hasTSTag bool, fieldComments map[int]string, index int) Field {
