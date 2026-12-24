@@ -349,54 +349,24 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref) {
 // Box[Event[Logout]] are one instance. Such an argument becomes a parameter of
 // the same constraint here, and each reference keeps its own.
 func (m *Mapper) sharedInstance(t *types.Named) *types.Named {
-	args, changed := m.sharedArguments(t.TypeArgs())
-	if !changed {
-		return t
-	}
-	shared, err := types.Instantiate(nil, t.Origin(), args, false)
-	if err != nil {
-		return t
-	}
+	shared, _ := mapParts(t, m.sharedArgument)
 	return shared.(*types.Named)
-}
-
-func (m *Mapper) sharedArguments(list *types.TypeList) ([]types.Type, bool) {
-	args, changed := make([]types.Type, list.Len()), false
-	for i := range args {
-		arg, ok := m.sharedArgument(list.At(i))
-		args[i], changed = arg, changed || ok
-	}
-	return args, changed
 }
 
 // sharedArgument returns the type argument t without what the Go type does
 // not hold, and whether that differs from t.
 func (m *Mapper) sharedArgument(t types.Type) (types.Type, bool) {
-	switch t := t.(type) {
-	case *types.Alias:
-		if t.TypeArgs().Len() == 0 {
-			return t, false
-		}
-		origin := t.Origin()
-		args, changed := m.sharedArguments(t.TypeArgs())
-		for i := range args {
-			if !holdsTypeParameter(origin.Rhs(), origin.TypeParams().At(i)) {
-				args[i], changed = m.openParameter(origin.TypeParams(), i, origin.Rhs()), true
-			}
-		}
-		if !changed {
-			return t, false
-		}
-		shared, err := types.Instantiate(nil, origin, args, false)
-		if err != nil {
-			return t, false
-		}
-		return shared, true
-	case *types.Named:
-		shared := m.sharedInstance(t)
-		return shared, shared != t
+	alias, ok := t.(*types.Alias)
+	if !ok {
+		return mapParts(t, m.sharedArgument)
 	}
-	return mapParts(t, m.sharedArgument)
+	params, body, i := alias.Origin().TypeParams(), alias.Origin().Rhs(), -1
+	return mapParts(alias, func(arg types.Type) (types.Type, bool) {
+		if i++; !holdsTypeParameter(body, params.At(i)) {
+			return m.openParameter(params, i, body), true
+		}
+		return m.sharedArgument(arg)
+	})
 }
 
 // specializationName returns the name of the schema for an instantiation of the

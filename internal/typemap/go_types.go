@@ -64,35 +64,15 @@ func sameArguments(a, b types.Type, seen map[[2]types.Type]bool) bool {
 	if !types.Identical(a, b) {
 		return false
 	}
-	list := func(a, b *types.TypeList) bool {
-		for i := range a.Len() {
-			if !sameArguments(a.At(i), b.At(i), seen) {
-				return false
-			}
-		}
-		return true
-	}
 	a, b = withoutAlias(a), withoutAlias(b)
 	x, tagged := a.(*types.Alias)
-	if y, both := b.(*types.Alias); tagged || both {
-		return tagged && both && x.Origin() == y.Origin() && list(x.TypeArgs(), y.TypeArgs())
+	if y, both := b.(*types.Alias); tagged != both || tagged && x.Origin() != y.Origin() {
+		return false
 	}
-	switch a := a.(type) {
-	case *types.Named:
-		return list(a.TypeArgs(), b.(*types.Named).TypeArgs())
-	case *types.Pointer:
-		return sameArguments(a.Elem(), b.(*types.Pointer).Elem(), seen)
-	case *types.Slice:
-		return sameArguments(a.Elem(), b.(*types.Slice).Elem(), seen)
-	case *types.Array:
-		return sameArguments(a.Elem(), b.(*types.Array).Elem(), seen)
-	case *types.Map:
-		return sameArguments(a.Key(), b.(*types.Map).Key(), seen) && sameArguments(a.Elem(), b.(*types.Map).Elem(), seen)
-	case *types.Struct:
-		for i := range a.NumFields() {
-			if !sameArguments(a.Field(i).Type(), b.(*types.Struct).Field(i).Type(), seen) {
-				return false
-			}
+	parts, others := partsOf(a), partsOf(b)
+	for i := range parts {
+		if !sameArguments(parts[i], others[i], seen) {
+			return false
 		}
 	}
 	return true
@@ -170,69 +150,29 @@ func refersTo(t types.Type, match func(types.Type) bool, deep bool, seen map[typ
 	if match(t) {
 		return true
 	}
+	parts := partsOf(t)
 	switch t := t.(type) {
 	case *types.Alias:
-		for arg := range t.TypeArgs().Types() {
-			if refersTo(arg, match, deep, seen) {
-				return true
-			}
-		}
-		return refersTo(t.Rhs(), match, deep, seen)
+		parts = append(parts, t.Rhs())
 	case *types.Named:
-		for arg := range t.TypeArgs().Types() {
-			if refersTo(arg, match, deep, seen) {
-				return true
-			}
-		}
 		if obj := t.Obj(); deep && obj.Pkg() != nil && obj.Parent() != obj.Pkg().Scope() {
-			return refersTo(t.Underlying(), match, deep, seen)
-		}
-	case *types.Pointer:
-		return refersTo(t.Elem(), match, deep, seen)
-	case *types.Slice:
-		return refersTo(t.Elem(), match, deep, seen)
-	case *types.Array:
-		return refersTo(t.Elem(), match, deep, seen)
-	case *types.Map:
-		return refersTo(t.Key(), match, deep, seen) || refersTo(t.Elem(), match, deep, seen)
-	case *types.Struct:
-		for field := range t.Fields() {
-			if refersTo(field.Type(), match, deep, seen) {
-				return true
-			}
-		}
-	case *types.Chan:
-		return refersTo(t.Elem(), match, deep, seen)
-	case *types.Signature:
-		for _, tuple := range []*types.Tuple{t.Params(), t.Results()} {
-			for v := range tuple.Variables() {
-				if refersTo(v.Type(), match, deep, seen) {
-					return true
-				}
-			}
+			parts = append(parts, t.Underlying())
 		}
 	case *types.Interface:
 		for method := range t.ExplicitMethods() {
-			if refersTo(method.Type(), match, deep, seen) {
-				return true
-			}
+			parts = append(parts, method.Type())
 		}
-		for embedded := range t.EmbeddedTypes() {
-			if refersTo(embedded, match, deep, seen) {
-				return true
-			}
-		}
+		parts = slices.AppendSeq(parts, t.EmbeddedTypes())
 	case *types.Union:
 		for term := range t.Terms() {
-			if refersTo(term.Type(), match, deep, seen) {
-				return true
-			}
+			parts = append(parts, term.Type())
 		}
 	}
-	return false
+	return slices.ContainsFunc(parts, func(part types.Type) bool { return refersTo(part, match, deep, seen) })
 }
 
-// partsOf returns the types that t is written with, in the order of [mapParts].
+// partsOf returns the types that t consists of, in the order of [mapParts]. An
+// interface or a union has none.
 func partsOf(t types.Type) []types.Type {
 	var parts []types.Type
 	mapParts(t, func(part types.Type) (types.Type, bool) {
@@ -243,7 +183,8 @@ func partsOf(t types.Type) []types.Type {
 }
 
 // mapParts returns t with the types that it consists of changed, and whether
-// that differs from t.
+// that differs from t. Those of an alias or a defined type are its type
+// arguments.
 func mapParts(t types.Type, change func(types.Type) (types.Type, bool)) (types.Type, bool) {
 	switch t := t.(type) {
 	case interface { // an alias or a defined type
@@ -373,11 +314,7 @@ func bindTags(a, b types.Type, done map[[2]types.Type]types.Type) (bound types.T
 	case both && !tagged:
 		return b
 	}
-	var parts []types.Type
-	mapParts(from, func(part types.Type) (types.Type, bool) {
-		parts = append(parts, part)
-		return part, false
-	})
+	parts := partsOf(from)
 	bound, changed := mapParts(to, func(part types.Type) (types.Type, bool) {
 		other := parts[0]
 		parts = parts[1:]
