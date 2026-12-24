@@ -19,6 +19,12 @@
 // The types in known are wrong today and have to fail. judge.Open keeps their
 // parts out of the random types.
 //
+// The router judges the analysis of procedure options in the same way: random
+// programs pass an output parser around, and the analysis has to find the output
+// type that the router has:
+//
+//	go test . -run TestRandomOptions -seed 7 -programs 200
+//
 // This is a module of its own, so that the types it needs from other modules
 // stay out of the requirements of trpcgo.
 package conformance
