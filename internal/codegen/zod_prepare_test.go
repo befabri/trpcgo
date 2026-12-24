@@ -294,10 +294,23 @@ func TestZodStructRuleNamesOneType(t *testing.T) {
 		"Page_1": "Page_1", "x/api.Page[x/api.Span]": "matched Page_1 and Page_2",
 		"api.Range": "matched none",
 	} {
-		rules, err := resolveZodStructRules(zodconfig.Config{StructRules: map[string][]zodconfig.StructRule{key: {{Predicate: "v => true"}}}}, defs, inputs)
-		got := strings.Join(slices.Sorted(maps.Keys(rules)), " and ")
+		named := func(key string) (string, error) {
+			rules, err := resolveZodStructRules(zodconfig.Config{StructRules: map[string][]zodconfig.StructRule{key: {{Predicate: "v => true"}}}}, defs, inputs)
+			return strings.Join(slices.Sorted(maps.Keys(rules)), " and "), err
+		}
+		got, err := named(key)
 		if err != nil {
-			_, got, _ = strings.Cut(strings.TrimSuffix(err.Error(), ")"), "(")
+			_, message, _ := strings.Cut(err.Error(), "(")
+			matched, advice, _ := strings.Cut(message, ")")
+			got = matched
+			if _, advice, ok := strings.Cut(advice, "write "); ok {
+				other, _, _ := strings.Cut(advice, " ")
+				if name, err := named(other); name != other {
+					t.Errorf("%s: the advice to write %s leads to %q, %v", key, other, name, err)
+				}
+			} else if matched != "matched none" {
+				t.Errorf("%s: no way out in %q", key, err)
+			}
 		}
 		if got != want {
 			t.Errorf("%s: %s, want %s", key, got, want)

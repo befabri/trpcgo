@@ -135,7 +135,7 @@ Schemas follow the Go toolchain that generates them: its Unicode tables and its 
 - Aliases expand before field names resolve and before `dive` and `keys` scopes compile.
 - Alias cycles, malformed scopes, aliases used in OR groups or given parameters, and rules used outside their `GoKinds` fail generation.
 - Built-in tags cannot be redefined. Set a different `TagName` to change their behavior.
-- A `StructRules` key that matches no type, several types, or a non-struct fails generation.
+- A `StructRules` key that matches no type, several types, or a non-struct fails generation. Where functions declare several types of one name, write the generated name of a later one, such as `Range2`, or give the types different names.
 - `StructRules` do not translate Go struct-level validation functions. Attach checks for fields promoted from embedded structs to the containing type.
 - `Strict` accepts rules marked `ServerOnly`.
 

@@ -508,8 +508,11 @@ func resolveZodStructRules(config zodconfig.Config, defs map[string]typemap.Type
 		if len(matches) > 1 { // Only an input has a schema for the rule.
 			matches = slices.DeleteFunc(matches, func(name string) bool { return !reachable[name] })
 		}
-		if len(matches) != 1 {
-			return nil, fmt.Errorf("struct validation %q must identify one generated Go type (matched %s)", key, cmp.Or(strings.Join(matches, " and "), "none"))
+		switch last := len(matches) - 1; {
+		case last < 0:
+			return nil, fmt.Errorf("struct validation %q must identify one generated Go type (matched none)", key)
+		case last > 0: // The first can have the Go name of all.
+			return nil, fmt.Errorf("struct validation %q must identify one generated Go type (matched %s): write %s for that one, or give the types different names in Go", key, strings.Join(matches, " and "), matches[last])
 		}
 		name := matches[0]
 		if defs[name].Kind != typemap.TypeDefInterface {
