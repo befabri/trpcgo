@@ -27,6 +27,14 @@ type Listed[T comparable] []T
 type Wide[T ~string | ~[]byte] map[string]T
 type Both[K interface{ comparable; ~string | ~int }] map[K]int
 type Second[A comparable, B comparable] struct{ Pairs []Keyed[B, A] }
+type Set[K comparable] struct {
+	index map[K]int
+	Seen  map[K]bool `+"`json:\"-\"`"+`
+	Calls map[K]int `+"`tstype:\"-\"`"+`
+	Items []K
+}
+type counts[K comparable] struct { ByKey map[K]int }
+type Embeds[K comparable] struct { counts[K] }
 `)
 	tests := []struct {
 		name string
@@ -43,6 +51,8 @@ type Second[A comparable, B comparable] struct{ Pairs []Keyed[B, A] }
 		{"Wide", []string{""}},
 		{"Both", []string{"string | number"}},
 		{"Second", []string{"", "string | number"}},
+		{"Set", []string{""}},
+		{"Embeds", []string{"string | number"}},
 	}
 	for _, tt := range tests {
 		named := pkg.Scope().Lookup(tt.name).Type().(*types.Named)

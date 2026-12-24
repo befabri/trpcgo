@@ -3,6 +3,7 @@ package typemap
 import (
 	"go/token"
 	"go/types"
+	"slices"
 )
 
 // openParameter returns a type that stands for every argument the parameter at
@@ -200,8 +201,8 @@ type keyUse struct {
 	param *types.TypeParam
 }
 
-// usesAsMapKey reports whether t uses param as a map key, directly or as the
-// argument of an instantiation whose own parameter is one.
+// usesAsMapKey reports whether t uses param as a map key where a client sees it,
+// directly or as the argument of an instantiation whose own parameter is one.
 func usesAsMapKey(t types.Type, param *types.TypeParam, seen map[keyUse]bool) bool {
 	t = types.Unalias(t)
 	use := keyUse{t, param}
@@ -219,11 +220,7 @@ func usesAsMapKey(t types.Type, param *types.TypeParam, seen map[keyUse]bool) bo
 	case *types.Array:
 		return usesAsMapKey(t.Elem(), param, seen)
 	case *types.Struct:
-		for i := range t.NumFields() {
-			if usesAsMapKey(t.Field(i).Type(), param, seen) {
-				return true
-			}
-		}
+		return slices.ContainsFunc(fieldTypes(t), func(field types.Type) bool { return usesAsMapKey(field, param, seen) })
 	case *types.Named:
 		args, origin := t.TypeArgs(), t.Origin()
 		for i := range args.Len() {
