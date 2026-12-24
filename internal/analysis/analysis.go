@@ -33,6 +33,14 @@ type Procedure struct {
 	Others []Procedure
 }
 
+// sent returns the type of the values that the client gets.
+func (p Procedure) sent() types.Type {
+	if p.Type == "subscription" {
+		return typemap.SubscriptionPayload(p.OutputType)
+	}
+	return p.OutputType
+}
+
 // ExportedType is an exported named type declared in a matched package.
 type ExportedType struct {
 	ID   string // package path and name
@@ -483,6 +491,7 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 				continue
 			}
 			proc.Pos = pkg.Fset.Position(call.Pos())
+			handled := proc.sent()
 			parsers := options.setOutput(&proc, call, pkg.TypesInfo)
 			if len(parsers) > 0 {
 				var at []string
@@ -490,15 +499,20 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 					at = append(at, p.pos.String())
 				}
 				at = slices.Compact(at) // A generic function makes several at one place.
-				report(call.Pos(), "the options of %q may hold the output parser at %s: write the parser on the registration, or trpcgo.WithOutputParser(nil) last if it has none", path, strings.Join(at, " and at "))
+				advice := "write the parser on the registration, or trpcgo.WithOutputParser(nil) last if it has none"
+				if call.Ellipsis.IsValid() { // Nothing can follow those.
+					advice = fmt.Sprintf("pass trpcgo.Procedure(%[1]s...).With and the parser, or trpcgo.Procedure(%[1]s...).WithOutputParser(nil) if it has none", types.ExprString(call.Args[3]))
+				}
+				report(call.Pos(), "the options of %q may hold the output parser at %s: %s", path, strings.Join(at, " and at "), advice)
 				continue
 			}
-			sent := proc.OutputType
-			if proc.Type == "subscription" {
-				sent = typemap.SubscriptionPayload(sent)
-			}
-			if typemap.WritesTypeParameter(proc.InputType, true, metas) || typemap.WritesTypeParameter(sent, false, metas) {
-				report(call.Pos(), "the types of %q depend on a type parameter", proc.Path)
+			sent := proc.sent()
+			if open := typemap.WritesTypeParameter(proc.InputType, true, metas); open || typemap.WritesTypeParameter(sent, false, metas) {
+				if open || typemap.WritesTypeParameter(handled, false, metas) {
+					report(call.Pos(), "the types of %q depend on a type parameter", path)
+				} else {
+					report(call.Pos(), "the output parser of %q returns a type that names a type parameter of the function that sets it: declare that type outside of the function, with a parameter of its own", path)
+				}
 				continue
 			}
 			if pkg.IllTyped {

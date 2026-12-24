@@ -85,11 +85,15 @@ func failure(context.Context) (error, error) { return nil, nil }
 // mayHold writes out the comments "want: parser" and "want: parser at position",
 // for a registration that may have such a parser, by default the one in Public.
 func mayHold(source string) string {
+	spread := regexp.MustCompile(`, (\w+)\.\.\.\) //`)
 	return regexp.MustCompile(`(?m)("[a-z.]+")(.*// want: )parser( at .*)?$`).ReplaceAllStringFunc(source, func(line string) string {
 		path := line[:strings.Index(line[1:], `"`)+2]
 		before, at, _ := strings.Cut(line, "// want: parser")
-		return before + "// want: the options of " + path + " may hold the output parser" + cmp.Or(at, " at api.go:25:38") +
-			": write the parser on the registration, or trpcgo.WithOutputParser(nil) last if it has none"
+		advice := "write the parser on the registration, or trpcgo.WithOutputParser(nil) last if it has none"
+		if options := spread.FindStringSubmatch(line); options != nil {
+			advice = fmt.Sprintf("pass trpcgo.Procedure(%[1]s...).With and the parser, or trpcgo.Procedure(%[1]s...).WithOutputParser(nil) if it has none", options[1])
+		}
+		return before + "// want: the options of " + path + " may hold the output parser" + cmp.Or(at, " at api.go:25:38") + ": " + advice
 	})
 }
 
@@ -692,9 +696,9 @@ func TestAnalyzeReportsParsersThatMayBeRemoved(t *testing.T) {
 import "github.com/befabri/trpcgo"
 
 func removed(r *trpcgo.Router) {
-	options := []Option{trpcgo.WithOutputParser(nil)}
-	trpcgo.MustVoidQuery(r, "removed.none", get, options...)
-	trpcgo.MustVoidQuery(r, "removed.parser", get, trpcgo.Procedure(trpcgo.OutputParser(public)).With(options...)) // want: parser at removed.go:8:73
+	options := map[string]Option{"none": trpcgo.WithOutputParser(nil)}
+	trpcgo.MustVoidQuery(r, "removed.none", get, options["none"])
+	trpcgo.MustVoidQuery(r, "removed.parser", get, trpcgo.Procedure(trpcgo.OutputParser(public)).With(options["none"])) // want: parser at removed.go:8:73
 }
 `)})
 }
@@ -734,8 +738,8 @@ func TestAnalyzeReportsParsersOfAnyValue(t *testing.T) {
 import "github.com/befabri/trpcgo"
 
 func lost(r *trpcgo.Router) {
-	options := []Option{trpcgo.OutputParser(func(v any) (any, error) { return v, nil })}
-	trpcgo.MustVoidQuery(r, "lost.any", get, options...) // want: parser at lost.go:6:29
+	options := map[string]Option{"any": trpcgo.OutputParser(func(v any) (any, error) { return v, nil })}
+	trpcgo.MustVoidQuery(r, "lost.any", get, options["any"]) // want: parser at lost.go:6:45
 }
 `)})
 }
@@ -912,11 +916,35 @@ func setup(r *trpcgo.Router) {
 `)})
 }
 
-// Only what the program uses can be the option that is not known.
-func TestAnalyzeIgnoresParsersThatNothingUses(t *testing.T) {
+// Another package may call any function that returns a parser, and pass that on.
+func TestAnalyzeReportsParsersThatNothingCalls(t *testing.T) {
 	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
-	source := `package api
+	reportsWanted(t, map[string]string{"api.go": header, "unused.go": mayHold(`package api
+
+import "github.com/befabri/trpcgo"
+
+func Unused() Option { return trpcgo.OutputParser(name) }
+
+func UnusedToo[T any]() ([]Option, error) {
+	return []Option{trpcgo.OutputParser(func(v T) (string, error) { return "", nil })}, nil
+}
+
+var Options = map[string]Option{}
+
+func Setup(r *trpcgo.Router, option func() Option) {
+	trpcgo.MustVoidQuery(r, "called", get, option()) // want: parser at unused.go:5:38 and at unused.go:8:25
+	trpcgo.MustVoidQuery(r, "exported", get, Options["user"]) // want: parser at unused.go:5:38 and at unused.go:8:25
+}
+`)})
+}
+
+// An interface has a method of the same name that takes something else, so the
+// policy of any value has no parser.
+func TestAnalyzeIgnoresMethodsThatNoInterfaceCalls(t *testing.T) {
+	t.Parallel()
+	header, _, _ := strings.Cut(parserHeader, "var Public")
+	dir := writeModule(t, map[string]string{"api.go": header, "policy.go": `package api
 
 import (
 	"example.test/api/text"
@@ -927,42 +955,76 @@ type policy[T any] struct{ clean func(T) (T, error) }
 
 func (p policy[T]) Transform() Option { return trpcgo.OutputParser(p.clean) }
 
-func (p policy[T]) Name() Option { return trpcgo.OutputParser(func(T) (string, error) { return "", nil }) }
-
 func (p policy[T]) Check() Option { return trpcgo.OutputValidator(func(T) error { return nil }) }
-
-func Unused() Option { return trpcgo.OutputParser(name) }
-
-func UnusedToo() ([]Option, error) { return []Option{trpcgo.Use(same), trpcgo.OutputParser(name)}, nil }
-
-// Base has a value, so nobody sets it.
-var Base = trpcgo.Procedure(trpcgo.Use(same))
 
 var _ = text.Apply
 
-func setup(r *trpcgo.Router%s) {
+func setup(r *trpcgo.Router) {
 	_ = policy[PublicUser]{}.Transform()
-	options := []Option{policy[any]{}.Check()}
-	trpcgo.MustVoidQuery(r, "user", get, options...)%s
+	options := map[string]Option{"user": policy[any]{}.Check()}
+	trpcgo.MustVoidQuery(r, "user", get, options["user"])
 }
-`
-	files := func(parameter, want string) map[string]string {
-		return map[string]string{"api.go": header, "policy.go": mayHold(fmt.Sprintf(source, parameter, want)), "text/text.go": `package text
+`, "text/text.go": `package text
 
 type Transformer interface{ Transform(target, source []byte) (int, error) }
 
 func Apply(t Transformer) { _, _ = t.Transform(nil, nil) }
-`}
-	}
-	result, err := analysis.Analyze([]string{"."}, writeModule(t, files("", "")), analysis.Options{})
+`})
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := types.TypeString(result.Procedures[0].OutputType, func(*types.Package) string { return "" }); got != "User" {
 		t.Errorf("user sends %s, want User", got)
 	}
-	// Another package may pass one of them to setup.
-	reportsWanted(t, files(", option Option", " // want: parser at policy.go:12:50 and at policy.go:16:38 and at policy.go:18:79"))
+}
+
+// A table has the options of many routes in one field, so each route may have
+// any of them.
+func TestAnalyzeReadsATableOfOptions(t *testing.T) {
+	t.Parallel()
+	const routes = 500
+	header, _, _ := strings.Cut(parserHeader, "var Public")
+	var table, handlers, registrations strings.Builder
+	for i := range routes {
+		fmt.Fprintf(&table, "\t{authed(logged(traced(keep[T%d]())))},\n", i)
+		fmt.Fprintf(&handlers, "\ntype T%[1]d struct{ F%[1]d int }\n\nfunc get%[1]d(context.Context) (T%[1]d, error) { panic(\"\") }\n", i)
+		fmt.Fprintf(&registrations, "\ttrpcgo.MustVoidQuery(r, \"r%[1]d\", get%[1]d, table[%[1]d].option)\n", i)
+	}
+	dir := writeModule(t, map[string]string{"api.go": header, "table.go": `package api
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+func keep[T any]() Option { return trpcgo.OutputParser(func(v T) (T, error) { return v, nil }) }
+
+func traced(option Option) Option { return trpcgo.Procedure(option).Use(same) }
+
+func logged(option Option) Option { return trpcgo.Procedure(option).Use(same) }
+
+func authed(option Option) Option { return trpcgo.Procedure(option).Use(same) }
+
+var table = []struct{ option Option }{
+` + table.String() + `}
+
+func setup(r *trpcgo.Router) {
+` + registrations.String() + "}\n" + handlers.String()})
+	start := time.Now()
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("the analysis took %s", took)
+	}
+	for i, p := range result.Procedures {
+		if got, want := types.TypeString(p.OutputType, func(*types.Package) string { return "" }), fmt.Sprintf("T%d", i); got != want {
+			t.Errorf("%s sends %s, want %s", p.Path, got, want)
+		}
+	}
 }
 
 // Every route may have any of the parsers. That may not take much longer than
@@ -1090,8 +1152,6 @@ import (
 
 func Trim[T ~string]() Option { return trpcgo.OutputParser(func(v T) (T, error) { return v, nil }) }
 
-func Keep[T any]() Option { return trpcgo.OutputParser(func(v T) (T, error) { return v, nil }) }
-
 func Name[T interface{ Name() string }]() Option {
 	return trpcgo.OutputParser(func(v T) (string, error) { return v.Name(), nil })
 }
@@ -1103,17 +1163,10 @@ func (policy[T]) clean() Option { return trpcgo.OutputParser(func(v T) (T, error
 
 func (policy[T]) check() Option { return trpcgo.OutputValidator(func(T) error { return nil }) }
 
-// label has a method that nothing calls.
-type label[T any] struct{}
-
-func (label[T]) check() Option { return trpcgo.OutputValidator(func(T) error { return nil }) }
-
-func (label[T]) name() Option { return trpcgo.OutputParser(func(T) (string, error) { return "", nil }) }
-
 func options(r *trpcgo.Router) {
-	options := []Option{policy[any]{}.check(), policy[User]{}.clean(), label[PublicUser]{}.check()}
-	trpcgo.MustVoidQuery(r, "user", get, options...)
-	trpcgo.MustVoidQuery(r, "count", func(context.Context) (int, error) { return 0, nil }, options...)
+	options := map[string]Option{"any": policy[any]{}.check(), "user": policy[User]{}.clean(), "public": policy[PublicUser]{}.check()}
+	trpcgo.MustVoidQuery(r, "user", get, options["user"])
+	trpcgo.MustVoidQuery(r, "count", func(context.Context) (int, error) { return 0, nil }, options["any"])
 }
 `})
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
@@ -1216,6 +1269,7 @@ func endless(r *trpcgo.Router) {
 // one.
 func TestAnalyzeReportsParserOfTypeParameter(t *testing.T) {
 	t.Parallel()
+	const names = " returns a type that names a type parameter of the function that sets it: declare that type outside of the function, with a parameter of its own"
 	reportsWanted(t, map[string]string{"api.go": parserHeader, "generic.go": `package api
 
 import "github.com/befabri/trpcgo"
@@ -1244,11 +1298,218 @@ func named[T any]() Option {
 }
 
 func generic(r *trpcgo.Router) {
-	trpcgo.MustVoidQuery(r, "generic.named", get, named[User]()) // want: the types of "generic.named" depend on a type parameter
-	trpcgo.MustVoidQuery(r, "generic.tagged", get, tagged[User]()) // want: the types of "generic.tagged" depend on a type parameter
-	trpcgo.MustVoidQuery(r, "generic.parser", get, parser[int]()) // want: the types of "generic.parser" depend on a type parameter
+	trpcgo.MustVoidQuery(r, "generic.named", get, named[User]()) // want: the output parser of "generic.named"` + names + `
+	trpcgo.MustVoidQuery(r, "generic.tagged", get, tagged[User]()) // want: the output parser of "generic.tagged"` + names + `
+	trpcgo.MustVoidQuery(r, "generic.parser", get, parser[int]()) // want: the output parser of "generic.parser"` + names + `
 }
 `})
+}
+
+// Only a slice that nothing else can change has the options it was made of.
+func TestAnalyzeReportsSlicesThatMayChange(t *testing.T) {
+	t.Parallel()
+	reportsWanted(t, map[string]string{"api.go": parserHeader, "changed.go": mayHold(`package api
+
+import (
+	"slices"
+
+	"github.com/befabri/trpcgo"
+)
+
+func change(options []Option) { options[0] = Public }
+
+func changeAll(options ...Option) { options[0] = Public }
+
+func forward(options ...Option) { changeAll(options...) }
+
+type changer interface{ change([]Option) }
+
+func kept(options []Option) []Option { return options }
+
+func itself[T any](value T) T { return value }
+
+func grown(dev bool) []Option {
+	options := []Option{trpcgo.Use(same)}
+	if dev {
+		options = append(options, Public)
+	}
+	return options
+}
+
+func changed(r *trpcgo.Router, c changer) {
+	set := []Option{trpcgo.Use(same)}
+	set[0] = Public
+	trpcgo.MustVoidQuery(r, "changed.set", get, set...) // want: parser
+	original := []Option{trpcgo.Use(same)}
+	alias := original
+	alias[0] = Public
+	trpcgo.MustVoidQuery(r, "changed.original", get, original...) // want: parser
+	trpcgo.MustVoidQuery(r, "changed.alias", get, alias...) // want: parser
+	argument := []Option{trpcgo.Use(same)}
+	change(argument)
+	trpcgo.MustVoidQuery(r, "changed.argument", get, argument...) // want: parser
+	spread := []Option{trpcgo.Use(same)}
+	forward(spread...)
+	trpcgo.MustVoidQuery(r, "changed.spread", get, spread...) // want: parser
+	dynamic := []Option{trpcgo.Use(same)}
+	c.change(dynamic)
+	trpcgo.MustVoidQuery(r, "changed.dynamic", get, dynamic...) // want: parser
+	pointed := []Option{trpcgo.Use(same)}
+	first := &pointed[0]
+	*first = Public
+	trpcgo.MustVoidQuery(r, "changed.pointed", get, pointed...) // want: parser
+	copied := []Option{trpcgo.Use(same)}
+	copy(copied, []Option{Public})
+	trpcgo.MustVoidQuery(r, "changed.copied", get, copied...) // want: parser
+	sorted := []Option{Public, trpcgo.WithOutputParser(nil)}
+	slices.Reverse(sorted)
+	trpcgo.MustVoidQuery(r, "changed.sorted", get, sorted...) // want: parser
+
+	// These two share the array behind room, which has space for one more.
+	room := append([]Option{trpcgo.Use(same), trpcgo.Use(same)}, trpcgo.Use(same))
+	one := append(room, trpcgo.Use(same))
+	two := append(room, Public)
+	trpcgo.MustVoidQuery(r, "changed.one", get, one...) // want: parser
+	trpcgo.MustVoidQuery(r, "changed.two", get, two...) // want: parser
+	trpcgo.MustVoidQuery(r, "changed.room", get, room...)
+	three := room
+	three = append(three, trpcgo.Use(same))
+	four := append([]Option{trpcgo.Use(same), trpcgo.Use(same)}, trpcgo.Use(same))
+	five := four
+	five = append(five, trpcgo.Use(same))
+	four = append(four, Public)
+	trpcgo.MustVoidQuery(r, "changed.three", get, three...) // want: parser
+	trpcgo.MustVoidQuery(r, "changed.five", get, five...) // want: parser
+
+	returned := []Option{trpcgo.Use(same)}
+	trpcgo.MustVoidQuery(r, "changed.kept", get, trpcgo.Procedure(kept(returned)...)) // want: parser
+	trpcgo.MustVoidQuery(r, "changed.returned", get, returned...) // want: parser
+	generic := []Option{trpcgo.Use(same)}
+	itself(generic)[0] = Public
+	trpcgo.MustVoidQuery(r, "changed.generic", get, generic...) // want: parser
+	made := make([]Option, 1)
+	made[0] = Public
+	trpcgo.MustVoidQuery(r, "changed.made", get, made...) // want: parser
+	trpcgo.MustVoidQuery(r, "changed.grown", get, trpcgo.Procedure(grown(true)...)) // want: parser
+	trpcgo.MustVoidQuery(r, "changed.keyed", get, trpcgo.Procedure([]Option{1: Public, 0: nil}...)) // want: parser
+}
+`)})
+}
+
+// What an option holds can change without anything assigning to its variable.
+func TestAnalyzeReportsOptionsThatChangeInPlace(t *testing.T) {
+	t.Parallel()
+	reportsWanted(t, map[string]string{"api.go": parserHeader, "place.go": mayHold(`package api
+
+import "github.com/befabri/trpcgo"
+
+type held struct{ trpcgo.ProcedureOption }
+
+var shared held
+
+func init() { shared.ProcedureOption = Public }
+
+type routes struct{ user Option }
+
+type view routes
+
+func recovered() Option {
+	defer func() { _ = recover() }()
+	panic("")
+	return Public
+}
+
+func rescue() { _ = recover() }
+
+func rescued() Option {
+	defer rescue()
+	return Public
+}
+
+func place(r *trpcgo.Router) {
+	var local held
+	local.ProcedureOption = Public
+	trpcgo.MustVoidQuery(r, "place.local", get, local) // want: parser
+	trpcgo.MustVoidQuery(r, "place.shared", get, shared) // want: parser
+	copied := shared
+	trpcgo.MustVoidQuery(r, "place.copied", get, copied) // want: parser
+	users := &routes{user: trpcgo.Use(same)}
+	(*view)(users).user = Public
+	trpcgo.MustVoidQuery(r, "place.converted", get, users.user) // want: parser
+	trpcgo.MustVoidQuery(r, "place.recovered", get, recovered()) // want: parser
+	trpcgo.MustVoidQuery(r, "place.rescued", get, rescued()) // want: parser
+}
+`)})
+}
+
+// Only the function itself calls these, so another package has to.
+func TestAnalyzeReportsOptionsOfFunctionsThatOnlyCallThemselves(t *testing.T) {
+	t.Parallel()
+	reportsWanted(t, map[string]string{"api.go": parserHeader, "register.go": mayHold(`package api
+
+import "github.com/befabri/trpcgo"
+
+func Register(r *trpcgo.Router, option Option, depth int) {
+	trpcgo.MustVoidQuery(r, "itself", get, option) // want: parser
+	if depth > 0 {
+		Register(trpcgo.NewRouter(), trpcgo.Procedure(), depth-1)
+	}
+}
+
+func Even(r *trpcgo.Router, option Option) {
+	trpcgo.MustVoidQuery(r, "even", get, option) // want: parser
+	odd(r, trpcgo.Procedure())
+}
+
+func odd(r *trpcgo.Router, option Option) {
+	Even(r, option)
+}
+
+func called(r *trpcgo.Router, option Option, depth int) {
+	trpcgo.MustVoidQuery(r, "called", get, option)
+	if depth > 0 {
+		called(trpcgo.NewRouter(), option, depth-1)
+	}
+}
+
+func Setup(r *trpcgo.Router) { called(r, trpcgo.Procedure(), 1) }
+`)})
+}
+
+// A parser that takes the type of no handler takes what a middleware makes of a
+// result, so the procedure that leads to it has it.
+func TestAnalyzeReportsParsersOfWhatMiddlewareReturns(t *testing.T) {
+	t.Parallel()
+	reportsWanted(t, map[string]string{"api.go": parserHeader, "middleware.go": mayHold(`package api
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+type versioned struct{ value any }
+
+func version(next trpcgo.HandlerFunc) trpcgo.HandlerFunc {
+	return func(ctx context.Context, input any) (any, error) { v, err := next(ctx, input); return versioned{v}, err }
+}
+
+func latest(versioned) (PublicUser, error) { return PublicUser{}, nil }
+
+type bases struct{ versioned Builder }
+
+func middleware(r *trpcgo.Router, dev bool) {
+	b := bases{trpcgo.Procedure(trpcgo.Use(version), trpcgo.OutputParser(latest))}
+	trpcgo.MustVoidQuery(r, "middleware.field", get, b.versioned) // want: parser at middleware.go:20:58
+	option := trpcgo.Procedure()
+	if dev {
+		option = option.Use(version).With(trpcgo.OutputParser(latest))
+	}
+	trpcgo.MustVoidQuery(r, "middleware.branch", get, option) // want: parser at middleware.go:24:44
+	options := map[string]Option{}
+	trpcgo.MustVoidQuery(r, "middleware.other", func(context.Context) (int, error) { return 0, nil }, options["none"])
+}
+`)})
 }
 
 // Teach optionSearch.builtin what a new function does to the output parser, and

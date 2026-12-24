@@ -5,6 +5,7 @@ package optionflow
 
 import (
 	"context"
+	"slices"
 
 	"github.com/befabri/trpcgo"
 	"github.com/befabri/trpcgo/internal/analysis/testdata/optionflow/shared"
@@ -133,14 +134,79 @@ func Setup(r *trpcgo.Router) {
 	trpcgo.MustVoidQuery(r, "written.receiver", getComment, trpcgo.Procedure(trpcgo.OutputParser(text)).Use(same))
 	trpcgo.MustVoidQuery(r, "written.elsewhere", getComment, []trpcgo.ProcedureOption{shared.Viewer}...)
 
-	// Nothing says what is in a slice. A parser after it decides, and one for
+	// Nothing says what a map holds. A parser after it decides, and one for
 	// another type is not in it.
-	options := []trpcgo.ProcedureOption{shared.Public}
-	trpcgo.MustVoidQuery(r, "unknown.typed", getUser, options[0], trpcgo.OutputParser(func(shared.User) (int, error) { return 0, nil }))
-	trpcgo.MustVoidQuery(r, "unknown.untyped", getUser, trpcgo.Procedure(options...).WithOutputParser(func(v any) (any, error) { return v, nil }))
-	trpcgo.MustVoidQuery(r, "unknown.cleared", getUser, options[0], trpcgo.WithOutputParser(nil))
-	trpcgo.MustVoidQuery(r, "unknown.list", listUsers, []trpcgo.ProcedureOption{shared.Viewer}...)
-	trpcgo.MustVoidQuery(r, "unknown.checked", getPost, []trpcgo.ProcedureOption{shared.Checked()}...)
+	options := map[string]trpcgo.ProcedureOption{"public": shared.Public, "viewer": shared.Viewer, "checked": shared.Checked()}
+	trpcgo.MustVoidQuery(r, "unknown.typed", getUser, options["public"], trpcgo.OutputParser(func(shared.User) (int, error) { return 0, nil }))
+	trpcgo.MustVoidQuery(r, "unknown.untyped", getUser, trpcgo.Procedure(options["public"]).WithOutputParser(func(v any) (any, error) { return v, nil }))
+	trpcgo.MustVoidQuery(r, "unknown.cleared", getUser, options["public"], trpcgo.WithOutputParser(nil))
+	trpcgo.MustVoidQuery(r, "unknown.list", listUsers, options["viewer"])
+	trpcgo.MustVoidQuery(r, "unknown.checked", getPost, options["checked"])
+
+	lists(r, shared.Public)
+}
+
+// lists registers with slices of options that nothing changes.
+func lists(r *trpcgo.Router, more ...trpcgo.ProcedureOption) {
+	none := []trpcgo.ProcedureOption{trpcgo.Use(same)}
+	trpcgo.MustVoidQuery(r, "list.none", getUser, none...)
+	trpcgo.MustVoidQuery(r, "list.parameter", getUser, more...)
+	public := append(none, shared.Public)
+	trpcgo.MustVoidQuery(r, "list.appended", getUser, public...)
+	trpcgo.MustVoidQuery(r, "list.appendedTo", getUser, none...)
+	trpcgo.MustVoidQuery(r, "list.builder", getUser, trpcgo.Procedure(public...).Use(same))
+	trpcgo.MustVoidQuery(r, "list.cleared", getUser, trpcgo.Procedure(public...).WithOutputParser(nil))
+	trpcgo.MustVoidQuery(r, "list.cloned", getUser, slices.Clone(public)...)
+	trpcgo.MustVoidQuery(r, "list.joined", getUser, slices.Concat(public, none)...)
+	trpcgo.MustVoidQuery(r, "list.last", getUser, []trpcgo.ProcedureOption{shared.Public, trpcgo.WithOutputParser(nil)}...)
+	var empty []trpcgo.ProcedureOption
+	trpcgo.MustVoidQuery(r, "list.empty", getUser, empty...)
+	if empty != nil || len(public) == 0 {
+		return
+	}
+	made := make([]trpcgo.ProcedureOption, 0, 2)
+	made = append(made, trpcgo.Use(same))
+	made = append(made, trpcgo.WithMeta(1))
+	trpcgo.MustVoidQuery(r, "list.made", getUser, made...)
+
+	// Each call of a function has its own arguments here, too.
+	trpcgo.MustVoidQuery(r, "list.authed.none", getUser, authed())
+	trpcgo.MustVoidQuery(r, "list.authed.one", getUser, authed(trpcgo.WithMeta(1), shared.Public))
+	trpcgo.MustVoidQuery(r, "list.authed.slice", getUser, authed(public...))
+	trpcgo.MustVoidQuery(r, "list.admin.one", getUser, admin(shared.Public))
+	trpcgo.MustVoidQuery(r, "list.admin.none", getUser, admin())
+	trpcgo.MustVoidQuery(r, "list.returned.one", getUser, logged(shared.Public)...)
+	trpcgo.MustVoidQuery(r, "list.returned.none", getUser, logged()...)
+	trpcgo.MustVoidQuery(r, "list.extended.one", getUser, extend(none, shared.Public)...)
+	trpcgo.MustVoidQuery(r, "list.extended.none", getUser, extend(none)...)
+
+	alias := public
+	trpcgo.MustVoidQuery(r, "list.alias", getUser, alias...)
+	routes := &routes{plain: none}
+	routes.plain = append(none, trpcgo.WithMeta(1))
+	trpcgo.MustVoidQuery(r, "list.field", getUser, routes.plain...)
+}
+
+type routes struct{ plain []trpcgo.ProcedureOption }
+
+func authed(options ...trpcgo.ProcedureOption) *trpcgo.ProcedureBuilder {
+	return trpcgo.Procedure(options...).Use(same)
+}
+
+func admin(options ...trpcgo.ProcedureOption) trpcgo.ProcedureOption {
+	return authed(options...).WithMeta(len(options))
+}
+
+func logged(options ...trpcgo.ProcedureOption) []trpcgo.ProcedureOption {
+	all := append([]trpcgo.ProcedureOption{trpcgo.Use(same)}, options...)
+	return all
+}
+
+func extend(options []trpcgo.ProcedureOption, more ...trpcgo.ProcedureOption) []trpcgo.ProcedureOption {
+	for _, option := range more {
+		_ = option
+	}
+	return append(options, more...)
 }
 
 func parameters(r *trpcgo.Router, public, viewer *trpcgo.ProcedureBuilder) {
