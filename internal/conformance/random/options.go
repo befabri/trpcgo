@@ -37,26 +37,40 @@ func All(modules ...Module) {
 `,
 }
 
+// OptionKind says what a program of [Options] is about.
+type OptionKind int
+
+const (
+	// Known programs give each option one value that the source shows, so nothing
+	// in them is a reason to refuse a procedure.
+	Known OptionKind = iota
+	// Sliced programs are about slices of options.
+	Sliced
+	// Alone is a program that may have an effect on what is known of others.
+	Alone
+)
+
 // Options returns the source of the package called name in the program that seed
 // and index stand for. Its function Setup registers procedures whose options, and
-// so the output parser among them, reach the registration in a random way. If
-// known is set, each option has one value that the source shows, so nothing in
-// the program is a reason to refuse a procedure.
+// so the output parser among them, reach the registration in a random way.
 //
 // The packages it imports are those of [OptionPackages] in module. The comment
 // /*path*/ is on the line above each registration.
-func Options(seed uint64, index int, name, module string) (source string, known bool) {
+func Options(seed uint64, index int, name, module string) (source string, kind OptionKind) {
 	w := &optionWriter{generator: &generator{r: rand.New(rand.NewPCG(seed, uint64(index)))}, name: name, module: module, full: make(map[string]bool)}
-	switch index % 8 {
+	if index%2 == 1 {
+		return w.sliced(), Sliced
+	}
+	switch index / 2 % 8 {
 	case 1, 5:
-		return w.installed(), false
+		return w.installed(), Alone
 	case 3:
-		return w.built(), false
+		return w.built(), Alone
 	case 7:
-		return w.passed(), false
+		return w.passed(), Alone
 	}
 	w.known = true
-	return w.passed(), true
+	return w.passed(), Known
 }
 
 type optionWriter struct {
@@ -120,7 +134,10 @@ func (w *optionWriter) file(imports []string, types, setup string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "package %s\n\nimport (\n\t\"context\"\n\n\tt \"github.com/befabri/trpcgo\"\n", w.name)
 	for _, path := range imports {
-		fmt.Fprintf(&b, "\t%q\n", w.module+"/"+path)
+		if OptionPackages[path] != "" {
+			path = w.module + "/" + path
+		}
+		fmt.Fprintf(&b, "\t%q\n", path)
 	}
 	fmt.Fprintf(&b, ")\n\n%s\n%s\n\nfunc Setup(r *t.Router) {\n\t%s\n}\n", types, strings.Join(w.decls, "\n\n"), setup)
 	return b.String()

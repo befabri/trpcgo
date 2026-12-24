@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/befabri/trpcgo/internal/analysis"
@@ -20,7 +20,7 @@ import (
 	"github.com/befabri/trpcgo/internal/modtest"
 )
 
-var programs = flag.Int("programs", 32, "how many random programs with procedure options to check")
+var programs = flag.Int("programs", 64, "how many random programs with procedure options to check")
 
 // TestRandomOptions checks that the analysis finds the output type that the
 // router has, in programs nobody thought of. It may refuse a procedure whose
@@ -28,52 +28,56 @@ var programs = flag.Int("programs", 32, "how many random programs with procedure
 // one program again, add its seed and -only with the number in its name.
 func TestRandomOptions(t *testing.T) {
 	t.Parallel()
-	files, known := make(map[string]string), make(map[string]bool)
+	files := make(map[string]string)
 	for name, source := range random.OptionPackages {
 		files[name+"/"+name+".go"] = source
 	}
 	var names []string
+	groups := make(map[random.OptionKind][]string)
 	for i := range *programs {
 		if *only < 0 || i == *only {
 			name := fmt.Sprintf("p%d", i)
 			names = append(names, name)
-			files[name+"/p.go"], known[name] = random.Options(*seed, i, name, modtest.Module)
+			source, kind := random.Options(*seed, i, name, modtest.Module)
+			files[name+"/p.go"] = source
+			groups[kind] = append(groups[kind], name)
 		}
 	}
 	files["router/main.go"] = routerProgram(names)
 	dir := modtest.Write(t, files)
 	sent := routerTypes(t, dir)
 
-	var mu sync.Mutex
-	checked, refused := 0, 0
+	var checked, refused atomic.Int64
+	check := func(t *testing.T, kind random.OptionKind, names []string) {
+		t.Parallel()
+		found, reasons := outputTypes(t, dir, names)
+		refused.Add(int64(len(reasons)))
+		if kind == random.Known && len(reasons) > 0 {
+			t.Errorf("nothing hides an option of these procedures:\n%s", strings.Join(reasons, "\n"))
+		}
+		for path, got := range found {
+			want, ok := sent[path]
+			if !ok {
+				continue // Every call of it fails.
+			}
+			if checked.Add(1); got != want {
+				name, _, _ := strings.Cut(path, ".")
+				t.Errorf("%s sends %s, and the analysis finds %s in\n%s", path, want, got, files[name+"/p.go"])
+			}
+		}
+	}
 	t.Run("programs", func(t *testing.T) {
-		for _, name := range names {
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				source := files[name+"/p.go"]
-				found, reasons, err := outputTypes(dir, name)
-				if err != nil {
-					t.Fatalf("the analysis fails: %v\n%s", err, source)
-				}
-				if known[name] && len(reasons) > 0 {
-					t.Errorf("nothing hides an option of these procedures:\n%s\n%s", strings.Join(reasons, "\n"), source)
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				refused += len(reasons)
-				for path, got := range found {
-					want, ok := sent[path]
-					if !ok {
-						continue // Every call of it fails.
-					}
-					if checked++; got != want {
-						t.Errorf("%s sends %s, and the analysis finds %s in\n%s", path, want, got, source)
-					}
-				}
-			})
+		for kind, names := range groups {
+			if kind != random.Alone {
+				t.Run(fmt.Sprint("kind", kind), func(t *testing.T) { check(t, kind, names) })
+				continue
+			}
+			for _, name := range names {
+				t.Run(name, func(t *testing.T) { check(t, kind, []string{name}) })
+			}
 		}
 	})
-	t.Logf("%d procedures checked, %d refused, seed %d", checked, refused, *seed)
+	t.Logf("%d procedures checked, %d refused, seed %d", checked.Load(), refused.Load(), *seed)
 }
 
 // routerProgram returns a program that prints the output type of every procedure
@@ -139,36 +143,40 @@ func routerTypes(t *testing.T, dir string) map[string]string {
 	return sent
 }
 
-// outputTypes returns the output types that the analysis finds in a package, by
-// path, and why it refuses the other procedures.
-func outputTypes(dir, name string) (found map[string]string, reasons []string, err error) {
-	analyze := func() (*analysis.Result, error) {
-		return analysis.Analyze([]string{"./" + name}, dir, analysis.Options{})
+// outputTypes returns the output types that the analysis finds in the packages of
+// dir with the given names, by path, and why it refuses the other procedures.
+func outputTypes(t *testing.T, dir string, names []string) (found map[string]string, reasons []string) {
+	t.Helper()
+	patterns := make([]string, len(names))
+	for i, name := range names {
+		patterns[i] = "./" + name
 	}
-	result, err := analyze()
+	result, err := analysis.Analyze(patterns, dir, analysis.Options{})
 	if err != nil {
-		file := filepath.Join(dir, name, "p.go")
-		source, readErr := os.ReadFile(file)
-		if readErr != nil {
-			return nil, nil, readErr
+		for _, match := range regexp.MustCompile(`(?m)^\s.*: the (?:options|types) of "((\w+)\.\w+)" (?:may hold|depend).*`).FindAllStringSubmatch(err.Error(), -1) {
+			reasons = append(reasons, match[0])
+			file := filepath.Join(dir, match[2], "p.go")
+			source, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source = bytes.Replace(source, []byte("/*"+match[1]+"*/"), []byte("//trpcgo:skip"), 1)
+			if err := os.WriteFile(file, source, 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
-		paths := regexp.MustCompile(`(?m)^\s.*: the (?:options|types) of "([^"]+)" (?:may hold|depend)`).FindAllStringSubmatch(err.Error(), -1)
-		for _, path := range paths {
-			reasons = append(reasons, path[0])
-			source = bytes.Replace(source, []byte("/*"+path[1]+"*/"), []byte("//trpcgo:skip"), 1)
+		if len(reasons) > 0 {
+			result, err = analysis.Analyze(patterns, dir, analysis.Options{})
 		}
-		if writeErr := os.WriteFile(file, source, 0o644); len(paths) == 0 || writeErr != nil {
-			return nil, nil, errors.Join(err, writeErr)
-		}
-		if result, err = analyze(); err != nil {
-			return nil, nil, err
+		if err != nil {
+			t.Fatalf("the analysis fails, seed %d: %v", *seed, err)
 		}
 	}
 	found = make(map[string]string, len(result.Procedures))
 	for _, p := range result.Procedures {
 		found[p.Path] = plain(types.TypeString(types.Unalias(p.OutputType), nil))
 	}
-	return found, reasons, nil
+	return found, reasons
 }
 
 // plain returns the name of a type as go/types or reflect writes it without the

@@ -55,7 +55,7 @@ jobs:
       # its type again.
       - name: Check generated files of random types and programs against Go
         working-directory: internal/conformance
-        run: go test -count=1 -timeout 30m . -seed ${{ github.run_number }} -types 3000 -programs 400
+        run: go test -count=1 -timeout 30m . -seed ${{ github.run_number }} -types 3000 -programs 800
 
   # go.mod requires a Go release with no known vulnerability trpcgo can reach.
   # Advisories appear after a release is tagged, so this job checks that Go
