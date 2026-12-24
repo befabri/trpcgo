@@ -383,6 +383,8 @@ func (s *optionSearch) lose(expr ast.Expr, why string) bool {
 func (s *optionSearch) elements(slice source) bool {
 	from := slice.origin()
 	switch {
+	case !from.known && slice.call != nil:
+		return s.lose(slice.call, "cannot be followed")
 	case !from.known:
 		return s.lose(slice.expr, "cannot be followed")
 	case from.base != nil && from.room && !s.keepsRoom(slice):

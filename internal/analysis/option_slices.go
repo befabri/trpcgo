@@ -99,6 +99,9 @@ type sliceOrigin struct {
 
 func (value source) origin() sliceOrigin {
 	if value.call != nil {
+		if passesResults(value.call, value.info) {
+			return sliceOrigin{}
+		}
 		return sliceOrigin{known: true, elements: value.call.Args[value.first:]}
 	}
 	switch e := ast.Unparen(value.expr).(type) {
@@ -132,13 +135,13 @@ func (value source) originOf(call *ast.CallExpr) sliceOrigin {
 	case isBuiltin(call, "make", value.info): // An option that is nil does nothing.
 		return sliceOrigin{known: true, room: true}
 	case len(call.Args) == 0 && (fn == nil || isSliceFunc(fn, "Clip")): // This does not compile.
-	case isBuiltin(call, "append", value.info) && !isTuple(value.info.TypeOf(call.Args[0])):
+	case isBuiltin(call, "append", value.info) && !passesResults(call, value.info):
 		listed := len(call.Args)
 		if !spread {
 			listed = 1
 		}
 		return sliceOrigin{known: true, call: call, base: call.Args[0], room: true, slices: call.Args[:listed], elements: call.Args[listed:]}
-	case isSliceCopy(fn) && !spread:
+	case isSliceCopy(fn) && !spread && !passesResults(call, value.info):
 		return sliceOrigin{known: true, room: true, slices: call.Args}
 	case isSliceFunc(fn, "Clip"):
 		return sliceOrigin{known: true, base: call.Args[0], slices: call.Args}
@@ -146,11 +149,6 @@ func (value source) originOf(call *ast.CallExpr) sliceOrigin {
 		return sliceOrigin{known: true, variable: fn.Signature().Results().At(value.result), name: funcIdent(call.Fun), call: call}
 	}
 	return sliceOrigin{}
-}
-
-func isTuple(t types.Type) bool {
-	_, ok := t.(*types.Tuple)
-	return ok
 }
 
 // isClip reports whether e is s[:len(s):len(s)], which has all elements of s and

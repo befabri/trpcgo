@@ -72,9 +72,20 @@ func (value source) typ() types.Type {
 	return t
 }
 
+// passesResults reports whether call has the form f(g()), where g returns several
+// arguments.
+func passesResults(call *ast.CallExpr, info *types.Info) bool {
+	if len(call.Args) != 1 {
+		return false
+	}
+	_, several := info.TypeOf(call.Args[0]).(*types.Tuple)
+	return several
+}
+
 // rest returns the arguments of call from first on as the slice of a parameter.
 func rest(call *ast.CallExpr, first int, info *types.Info) source {
 	switch {
+	case first > len(call.Args): // This does not compile either.
 	case !call.Ellipsis.IsValid():
 		return source{call: call, first: first, info: info}
 	case first < len(call.Args):
@@ -608,10 +619,11 @@ func arguments(call *ast.CallExpr, fn *types.Func, info *types.Info) map[*types.
 	for i := range params.Len() {
 		var value source
 		switch {
-		case len(call.Args) < fixed: // f(g()), where g returns every argument
 		case i == fixed:
 			value = rest(call, i, info)
-		default:
+		case passesResults(call, info):
+			value = source{expr: call.Args[0], result: i, info: info}
+		case i < len(call.Args): // or it does not compile
 			value = source{expr: call.Args[i], info: info}
 		}
 		value.to = params.At(i)

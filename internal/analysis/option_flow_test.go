@@ -313,6 +313,7 @@ func broken(r *trpcgo.Router) {
 	trpcgo.MustVoidQuery(r, "broken.argument", get, lib.Argument)
 	trpcgo.MustVoidQuery(r, "broken.slices", get, trpcgo.Procedure(lib.Slices...)) // want: parser
 	trpcgo.MustVoidQuery(r, "broken.spread", get, lib.Spread) // want: parser
+	trpcgo.MustVoidQuery(r, "broken.short", get, lib.Short) // want: parser
 }
 `), "vendor/example.test/lib/lib.go": `package lib
 
@@ -341,6 +342,12 @@ var More = 1, Options{nil}
 var Slices []trpcgo.ProcedureOption = append(append(), append()...)
 
 var Spread trpcgo.ProcedureOption = variadic(Slices...)
+
+var Short trpcgo.ProcedureOption = short("first")
+
+func short(first string, second bool, more ...trpcgo.ProcedureOption) trpcgo.ProcedureOption {
+	return trpcgo.Procedure(more...)
+}
 
 func variadic(first trpcgo.ProcedureOption, more ...trpcgo.ProcedureOption) trpcgo.ProcedureOption {
 	return append(more[:len():len()], first)[0]
@@ -760,6 +767,51 @@ func lost(r *trpcgo.Router, a auth, all map[string]Option, more []Option) {
 		first = Public
 	}
 	trpcgo.MustVoidQuery(r, "seen", get, first) // want: parser
+}
+`)})
+}
+
+// Several results of a function become several options.
+func TestAnalyzeReportsOptionsThatACallPassesOn(t *testing.T) {
+	t.Parallel()
+	reportsWanted(t, map[string]string{"api.go": parserHeader, "pass.go": mayHold(`package api
+
+import (
+	"slices"
+
+	"github.com/befabri/trpcgo"
+)
+
+func viewer() (Option, Option) { return trpcgo.UseGuard(), Public }
+
+func cleared() (Option, Option) { return Public, trpcgo.WithOutputParser(nil) }
+
+func authed(options ...Option) Builder { return trpcgo.Procedure(options...) }
+
+func routed(r *trpcgo.Router) (*trpcgo.Router, Option) { return r, Public }
+
+func groups() ([]Option, []Option) { return []Option{nil}, []Option{Public} }
+
+func register(r *trpcgo.Router, options ...Option) {
+	trpcgo.MustVoidQuery(r, "pass.register", get, options...) // want: parser; register(routed(r)) at pass.go:35:2 cannot be followed
+}
+
+func first(option Option, _ error) Option { return option }
+
+func failing() (Option, error) { return Public, nil }
+
+func second(_ int, option Option) Option { return option }
+
+func numbered() (int, Option) { return 1, trpcgo.Use(same) }
+
+func pass(r *trpcgo.Router) {
+	trpcgo.MustVoidQuery(r, "pass.with", get, trpcgo.Procedure().With(viewer())) // want: parser; trpcgo.Procedure().With(viewer()) at pass.go:32:44 cannot be followed
+	trpcgo.MustVoidQuery(r, "pass.cleared", get, trpcgo.Procedure(cleared())) // want: parser; trpcgo.Procedure(cleared()) at pass.go:33:47 cannot be followed
+	trpcgo.MustVoidQuery(r, "pass.authed", get, authed(viewer())) // want: parser; authed(viewer()) at pass.go:34:46 cannot be followed
+	register(routed(r))
+	trpcgo.MustVoidQuery(r, "pass.joined", get, trpcgo.Procedure(slices.Concat(groups())...)) // want: parser; slices.Concat(groups()) at pass.go:36:63 cannot be followed
+	trpcgo.MustVoidQuery(r, "pass.first", get, trpcgo.Use(same), first(failing()))
+	trpcgo.MustVoidQuery(r, "pass.second", get, second(numbered()))
 }
 `)})
 }
