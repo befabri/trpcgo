@@ -24,6 +24,12 @@ func testdataDir(name string) string {
 	return filepath.Join(filepath.Dir(thisFile), "..", "analysis", "testdata", name)
 }
 
+// generate writes the AppRouter of result to w.
+func generate(w io.Writer, result *analysis.Result) (*codegen.GenerateResult, error) {
+	gen := codegen.Prepare(result, nil)
+	return gen, codegen.WriteAppRouter(w, gen.Procs, gen.Defs)
+}
+
 func generateFromFixture(t *testing.T, name string) string {
 	t.Helper()
 	dir := testdataDir(name)
@@ -32,7 +38,7 @@ func generateFromFixture(t *testing.T, name string) string {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	if _, err := codegen.Generate(&buf, result, result.TypeMetas, nil); err != nil {
+	if _, err := generate(&buf, result); err != nil {
 		t.Fatal(err)
 	}
 	return buf.String()
@@ -306,7 +312,7 @@ func TestZodSchemaFromEnhanced(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	genResult, err := codegen.Generate(&buf, result, result.TypeMetas, nil)
+	genResult, err := generate(&buf, result)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +345,7 @@ func TestZodMiniOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	genResult, err := codegen.Generate(&buf, result, result.TypeMetas, nil)
+	genResult, err := generate(&buf, result)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -900,7 +906,7 @@ func TestTypesThatFunctionsDeclare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	gen := codegen.Prepare(result, nil)
 	var router, schemas bytes.Buffer
 	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
 		t.Fatal(err)
@@ -930,7 +936,7 @@ func TestDeclarationsAreSortedByName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, def := range codegen.Prepare(result, result.TypeMetas, nil).Defs {
+	for _, def := range codegen.Prepare(result, nil).Defs {
 		packages = append(packages, def.PkgPath)
 	}
 	for _, declaration := range regexp.MustCompile(`(?m)^export (?:interface|type) (\w+)`).FindAllStringSubmatch(generateFromFixture(t, "crosspkg"), -1) {
@@ -983,7 +989,7 @@ func TestAliasesThatHandlersNameAreDeclared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	gen := codegen.Prepare(result, nil)
 	if len(gen.Procs) != 13 {
 		t.Errorf("got %d procedures, want 13", len(gen.Procs))
 	}
@@ -1300,7 +1306,7 @@ func TestZodOmitE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	var buf bytes.Buffer
-	genResult, err := codegen.Generate(&buf, result, result.TypeMetas, nil)
+	genResult, err := generate(&buf, result)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1389,7 +1395,7 @@ func prepareWithExportedTypes(t *testing.T, dir string, patterns ...string) *cod
 	if err != nil {
 		t.Fatal(err)
 	}
-	return codegen.Prepare(result, result.TypeMetas, nil)
+	return codegen.Prepare(result, nil)
 }
 
 func TestPrepareExportedTypeRoots(t *testing.T) {
@@ -1506,7 +1512,7 @@ func TestExportedTypesComposeWithProcedures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return codegen.Prepare(result, result.TypeMetas, nil)
+		return codegen.Prepare(result, nil)
 	}()
 	rooted := prepareWithExportedTypes(t, testdataDir("basic"), ".")
 	if len(plain.Procs) == 0 || len(rooted.Roots) == 0 {
@@ -1550,7 +1556,7 @@ func TestGeneratedDeclarationsAreReserved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	gen := codegen.Prepare(result, nil)
 	procs := append(slices.Clone(gen.Procs), codegen.ProcEntry{Path: "events", ProcType: "subscription", Input: typemap.Prim{Name: "void"}, Output: typemap.Prim{Name: "string"}})
 	var router, schemas bytes.Buffer
 	if err := codegen.WriteAppRouter(&router, procs, gen.Defs); err != nil {
@@ -1608,7 +1614,7 @@ func TestReservedTypeNamesGenerateValidTypeScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	gen := codegen.Prepare(result, nil)
 	var names []string
 	for _, def := range gen.Defs {
 		names = append(names, def.Name)
@@ -1741,7 +1747,7 @@ func TestGeneratedNamesAreTypeScriptIdentifiers(t *testing.T) {
 
 	gen := codegen.Prepare(&analysis.Result{Procedures: []analysis.Procedure{
 		{Path: "create", Type: "mutation", InputType: input, OutputType: input},
-	}}, nil, nil)
+	}}, nil)
 	var router, enums bytes.Buffer
 	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
 		t.Fatal(err)
@@ -1806,7 +1812,7 @@ func TestZodModuleDeclaresNonASCIITypeNames(t *testing.T) {
 
 	gen := codegen.Prepare(&analysis.Result{Procedures: []analysis.Procedure{
 		{Path: "save", Type: "mutation", InputType: menu, OutputType: menu},
-	}}, nil, nil)
+	}}, nil)
 	var router bytes.Buffer
 	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
 		t.Fatal(err)
@@ -1856,9 +1862,10 @@ func TestAliasOfGenericInstanceKeepsItsPublicType(t *testing.T) {
 		field("Matrix", types.NewArray(types.Typ[types.Int], 2)),
 	}, []string{`json:"page"`, `json:"matrix"`}), nil)
 
-	gen := codegen.Prepare(&analysis.Result{Procedures: []analysis.Procedure{
-		{Path: "save", Type: "mutation", InputType: input, OutputType: userPage},
-	}}, map[string]typemap.TypeMeta{typemap.TypeID(userPage.Obj()): {IsAlias: true}}, nil)
+	gen := codegen.Prepare(&analysis.Result{
+		Procedures: []analysis.Procedure{{Path: "save", Type: "mutation", InputType: input, OutputType: userPage}},
+		TypeMetas:  map[string]typemap.TypeMeta{typemap.TypeID(userPage.Obj()): {IsAlias: true}},
+	}, nil)
 	var router bytes.Buffer
 	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
 		t.Fatal(err)
@@ -1895,7 +1902,7 @@ func TestZodModuleKeepsImportsUsedAfterTemplateText(t *testing.T) {
 	}, []string{`json:"url" validate:"ownurl"`, `json:"name" validate:"quoted"`}), nil)
 	gen := codegen.Prepare(&analysis.Result{Procedures: []analysis.Procedure{
 		{Path: "save", Type: "mutation", InputType: link, OutputType: link},
-	}}, nil, program)
+	}}, program)
 	for _, style := range []typemap.ZodStyle{typemap.ZodStandard, typemap.ZodMini} {
 		var schemas bytes.Buffer
 		if err := codegen.WriteZodSchemas(&schemas, gen.Procs, gen.Defs, style, codegen.ZodOptions{Validation: program}); err != nil {
@@ -1966,7 +1973,7 @@ func TestGenericBasicTypesGenerateValidTypeScript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	gen := codegen.Prepare(result, nil)
 	var router, enums bytes.Buffer
 	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
 		t.Fatal(err)

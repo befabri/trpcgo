@@ -179,7 +179,7 @@ func generate(opts generateOptions) error {
 		fmt.Fprintf(opts.stderr, "Warning: %s\n", warning)
 	}
 
-	gen := codegen.Prepare(result, result.TypeMetas, program)
+	gen := codegen.Prepare(result, program)
 	if opts.exportTypes {
 		// The count shows when a pattern such as ./... matched more packages
 		// than intended.

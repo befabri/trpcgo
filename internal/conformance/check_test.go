@@ -177,7 +177,7 @@ func writeFiles(dir string, result *analysis.Result) (err error) {
 		}
 		return os.WriteFile(filepath.Join(dir, name), []byte(b.String()), 0o644)
 	}
-	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	gen := codegen.Prepare(result, nil)
 	if err := write(typesFile, func(b *strings.Builder) error { return codegen.WriteAppRouter(b, gen.Procs, gen.Defs) }); err != nil {
 		return err
 	}

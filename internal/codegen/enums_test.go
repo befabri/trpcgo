@@ -36,7 +36,7 @@ func TestWriteEnumsEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	var trpcBuf bytes.Buffer
-	gen, err := codegen.Generate(&trpcBuf, result, result.TypeMetas, nil)
+	gen, err := generate(&trpcBuf, result)
 	if err != nil {
 		t.Fatal(err)
 	}

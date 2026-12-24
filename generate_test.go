@@ -411,7 +411,7 @@ func TestGeneratedClientContracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	gen := codegen.Prepare(result, nil)
 	var router, standard, mini bytes.Buffer
 	if err := codegen.WriteAppRouter(&router, gen.Procs, gen.Defs); err != nil {
 		t.Fatal(err)

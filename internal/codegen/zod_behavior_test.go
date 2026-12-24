@@ -80,7 +80,7 @@ func fixtureZodInputs(t *testing.T, name string) ([]codegen.ProcEntry, []typemap
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	gen := codegen.Prepare(result, nil)
 	return gen.Procs, gen.Defs
 }
 
@@ -92,7 +92,7 @@ func TestZodSchemaForExportedTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen := codegen.Prepare(result, result.TypeMetas, nil)
+	gen := codegen.Prepare(result, nil)
 	envelope := `{"id":"job-1","state":"running","payload":"","attempts":2,"route":{"hop":1}}`
 	checkZodModule(t, gen.Procs, gen.Defs, codegen.ZodOptions{Roots: gen.Roots}, []zodModuleBehavior{{
 		schema: "EnvelopeSchema",

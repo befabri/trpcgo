@@ -156,7 +156,7 @@ func (w *devWatcher) regenerate() {
 		}
 	}
 	w.warned = result.Warnings
-	genResult := codegen.Prepare(result, result.TypeMetas, program)
+	genResult := codegen.Prepare(result, program)
 	if len(genResult.Procs) > 0 || len(genResult.Defs) > 0 {
 		w.generated = true
 	} else if !w.generated {

@@ -28,7 +28,7 @@ func TestTypeTreesHoldTheTypesOfEveryFixture(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", dir, err)
 		}
-		gen := codegen.Prepare(result, result.TypeMetas, nil)
+		gen := codegen.Prepare(result, nil)
 		corpus.check(t, dir, gen.Procs, gen.Defs)
 	}
 	corpus.finish(t)

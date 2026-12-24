@@ -25,7 +25,8 @@ func TestSSETrackedClientTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := codegen.Generate(&generated, result, result.TypeMetas, nil); err != nil {
+	gen := codegen.Prepare(result, nil)
+	if err := codegen.WriteAppRouter(&generated, gen.Procs, gen.Defs); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()

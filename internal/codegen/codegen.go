@@ -47,8 +47,8 @@ type SkippedType struct {
 // types reference. It performs no I/O; pass the result to [WriteAppRouter],
 // [WriteTypes], [WriteZodSchemas], or [WriteEnums]. validation is the compiled
 // Zod configuration, or nil.
-func Prepare(result *analysis.Result, metas map[string]typemap.TypeMeta, validation *typemap.ValidationProgram) *GenerateResult {
-	mapper := typemap.NewMapper(metas)
+func Prepare(result *analysis.Result, validation *typemap.ValidationProgram) *GenerateResult {
+	mapper := typemap.NewMapper(result.TypeMetas)
 	mapper.SetValidation(validation)
 
 	entry := func(p analysis.Procedure) ProcEntry {
@@ -107,15 +107,6 @@ func Prepare(result *analysis.Result, metas map[string]typemap.TypeMeta, validat
 		}
 	}
 	return gen
-}
-
-// Generate writes the TypeScript AppRouter definition to w using static analysis results.
-func Generate(w io.Writer, result *analysis.Result, metas map[string]typemap.TypeMeta, validation *typemap.ValidationProgram) (*GenerateResult, error) {
-	gen := Prepare(result, metas, validation)
-	if err := WriteAppRouter(w, gen.Procs, gen.Defs); err != nil {
-		return nil, err
-	}
-	return gen, nil
 }
 
 // WriteAppRouter writes the complete TypeScript AppRouter file given
