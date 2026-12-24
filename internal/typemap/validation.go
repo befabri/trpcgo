@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"go/types"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -57,12 +58,12 @@ func CompileValidation(c zodconfig.Config) (*ValidationProgram, error) {
 		p.aliases[name] = cloneValidationRules(rules)
 		return rules, nil
 	}
-	for name := range c.Rules {
+	for _, name := range slices.Sorted(maps.Keys(c.Rules)) {
 		if supportedZodTags[name] != 0 || validationStructuralTag(name) {
 			return nil, fmt.Errorf("custom validation %q shadows a built-in rule; use a distinct name", name)
 		}
 	}
-	for name := range c.Aliases {
+	for _, name := range slices.Sorted(maps.Keys(c.Aliases)) {
 		if supportedZodTags[name] != 0 || validationStructuralTag(name) {
 			return nil, fmt.Errorf("validation alias %q shadows a built-in rule; use a distinct name", name)
 		}

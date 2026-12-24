@@ -70,15 +70,16 @@ func (c Config) Validate() error {
 	if strings.ContainsAny(c.TagName, " \t\r\n:\"") {
 		return fmt.Errorf("invalid validation tag name %q", c.TagName)
 	}
-	for name, body := range c.Aliases {
-		if !identifier.MatchString(name) || strings.TrimSpace(body) == "" {
+	for _, name := range slices.Sorted(maps.Keys(c.Aliases)) {
+		if !identifier.MatchString(name) || strings.TrimSpace(c.Aliases[name]) == "" {
 			return fmt.Errorf("invalid validation alias %q", name)
 		}
 		if _, exists := c.Rules[name]; exists {
 			return fmt.Errorf("validation name %q is both an alias and a custom rule", name)
 		}
 	}
-	for name, rule := range c.Rules {
+	for _, name := range slices.Sorted(maps.Keys(c.Rules)) {
+		rule := c.Rules[name]
 		hasPredicate := strings.TrimSpace(rule.Predicate) != ""
 		if !identifier.MatchString(name) || hasPredicate == rule.ServerOnly {
 			return fmt.Errorf("custom rule %q must have exactly one of predicate or serverOnly", name)
@@ -89,16 +90,17 @@ func (c Config) Validate() error {
 			}
 		}
 	}
-	for name, module := range c.Imports {
+	for _, name := range slices.Sorted(maps.Keys(c.Imports)) {
+		module := c.Imports[name]
 		if !identifier.MatchString(name) || slices.Contains(reservedBindings, name) || strings.HasPrefix(name, "$") || strings.TrimSpace(module) == "" || strings.ContainsAny(module, "\r\n") {
 			return fmt.Errorf("invalid Zod validation import %q", name)
 		}
 	}
-	for name, rules := range c.StructRules {
+	for _, name := range slices.Sorted(maps.Keys(c.StructRules)) {
 		if strings.TrimSpace(name) == "" {
 			return fmt.Errorf("struct validation requires a type name")
 		}
-		for _, rule := range rules {
+		for _, rule := range c.StructRules[name] {
 			if strings.TrimSpace(rule.Predicate) == "" {
 				return fmt.Errorf("struct validation %q requires a predicate", name)
 			}

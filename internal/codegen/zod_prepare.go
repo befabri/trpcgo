@@ -114,7 +114,7 @@ func expandZodInheritance(defs map[string]typemap.TypeDef, reachable map[string]
 		expanded[name] = def
 		return def, nil
 	}
-	for name := range reachable {
+	for _, name := range slices.Sorted(maps.Keys(reachable)) {
 		if _, ok := defs[name]; !ok {
 			continue
 		}
@@ -520,7 +520,7 @@ func resolveZodStructRules(config zodconfig.Config, defs map[string]typemap.Type
 		}
 		result[name] = append(result[name], config.StructRules[key]...)
 	}
-	for alias := range config.Imports {
+	for _, alias := range slices.Sorted(maps.Keys(config.Imports)) {
 		if strings.HasSuffix(alias, "Schema") && reachable[strings.TrimSuffix(alias, "Schema")] {
 			return nil, fmt.Errorf("validation import %q conflicts with a generated schema", alias)
 		}

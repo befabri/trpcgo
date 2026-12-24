@@ -30,6 +30,25 @@ func TestConfiguredAliasGrammar(t *testing.T) {
 	}
 }
 
+// Every run on a configuration with several mistakes reports the same one.
+func TestConfigurationReportsTheFirstMistake(t *testing.T) {
+	for want, config := range map[string]zodconfig.Config{
+		`invalid validation alias "a b"`:             {Aliases: map[string]string{"a b": "len=1", "c d": "len=1"}},
+		`custom rule "a" must have`:                  {Rules: map[string]zodconfig.Rule{"a": {}, "b": {}}},
+		`invalid Zod validation import "a b"`:        {Imports: map[string]string{"a b": "./a", "c d": "./c"}},
+		`struct validation "A" requires a predicate`: {StructRules: map[string][]zodconfig.StructRule{"A": {{}}, "B": {{}}}},
+		`custom validation "len" shadows`:            {Rules: map[string]zodconfig.Rule{"max": {ServerOnly: true}, "len": {ServerOnly: true}}},
+		`validation alias cycle at "a"`:              {Aliases: map[string]string{"a": "a", "b": "b"}},
+	} {
+		for range 20 {
+			if _, err := CompileValidation(config); err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("the error is %v, want %s", err, want)
+				break
+			}
+		}
+	}
+}
+
 func TestConfiguredRulesKeepScopeAndOwnedMetadata(t *testing.T) {
 	c := zodconfig.Config{TagName: "check", Aliases: map[string]string{"entry": "required,dive,keys,alpha,endkeys,dive,custom=0x2C0x7C"}, Rules: map[string]zodconfig.Rule{"custom": {Predicate: "(v,p) => true", GoKinds: []string{"string"}}}}
 	p, err := CompileValidation(c)

@@ -224,6 +224,24 @@ func TestZodConfigurationErrorsBeforeOutput(t *testing.T) {
 	}
 }
 
+// Every run on types with several mistakes reports the same one.
+func TestZodPreparationReportsTheFirstMistake(t *testing.T) {
+	defs, reachable := make(map[string]typemap.TypeDef), make(map[string]bool)
+	for _, name := range []string{"A", "B", "C"} {
+		defs[name] = typemap.TypeDef{Name: name, Kind: typemap.TypeDefInterface, Bases: []typemap.Extend{{Base: typemap.Ref{ID: name}}}}
+		reachable[name] = true
+	}
+	for range 20 {
+		if _, err := expandZodInheritance(defs, reachable); err == nil || err.Error() != `cyclic Zod inheritance at "A"` {
+			t.Fatalf("the error is %v, want the one for A", err)
+		}
+		config := zodconfig.Config{Imports: map[string]string{"BSchema": "./b", "ASchema": "./a"}}
+		if _, err := resolveZodStructRules(config, defs, reachable); err == nil || !strings.Contains(err.Error(), `"ASchema"`) {
+			t.Fatalf("the error is %v, want the one for ASchema", err)
+		}
+	}
+}
+
 func TestZodExplicitServerOnlyRule(t *testing.T) {
 	c := zodconfig.Config{Strict: true, Rules: map[string]zodconfig.Rule{"database": {ServerOnly: true}}}
 	p, err := typemap.CompileValidation(c)
