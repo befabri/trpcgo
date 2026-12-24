@@ -528,6 +528,27 @@ func resolveZodStructRules(config zodconfig.Config, defs map[string]typemap.Type
 	return result, nil
 }
 
+// ruledStructs returns the IDs of the types in defs that the struct rules of
+// program name.
+func ruledStructs(program *typemap.ValidationProgram, defs []typemap.TypeDef) map[string]bool {
+	if program == nil || len(program.Config.StructRules) == 0 {
+		return nil
+	}
+	byName := make(map[string]typemap.TypeDef, len(defs))
+	for _, def := range schemaDefinitions(defs) {
+		byName[def.Name] = def
+	}
+	ruled := make(map[string]bool)
+	for key, rules := range program.Config.StructRules {
+		for _, name := range typesNamed(key, byName) {
+			if len(rules) > 0 {
+				ruled[byName[name].ID] = true
+			}
+		}
+	}
+	return ruled
+}
+
 // typesNamed returns the names of the types that key can mean: the generated
 // name of one, or the Go name with the path of the package. As in Go, a type of
 // the package hides those that its functions declare. Several of those can have

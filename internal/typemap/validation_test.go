@@ -260,34 +260,26 @@ func TestZodFieldOptionalRequiredOverride(t *testing.T) {
 	}
 }
 
-// The rule of a struct makes omitempty matter for its fields. That must not depend
-// on which of its names the configuration has.
-func TestStructRulesByEveryName(t *testing.T) {
-	pkg := graphTypes(t, "type User struct{}; type Page[T any] struct{}; type Holder struct { User User; Page Page[User] }")
+// A struct has rules if it, or a struct that it holds, is one with a rule as a whole.
+func TestStructsWithConfiguredRules(t *testing.T) {
+	pkg := graphTypes(t, "type User struct{}; type SuperUser struct{}; type Page[T any] struct{}; type Order struct { By User }; type Holder struct { User User; Super SuperUser; Page Page[User]; Order Order }")
 	holder := pkg.Scope().Lookup("Holder").Type().Underlying().(*types.Struct)
-	for _, tc := range []struct {
-		key        string
-		user, page bool
-	}{
-		{"User", true, false},
-		{"example.com/graph.User", true, false},
-		{"User2", true, false},
-		{"example.com/graph.User2", true, false},
-		{"ExampleComGraphUser", true, false},
-		{"Page_0123456789abcdef", false, true},
-		{"GraphPage_0123456789abcdef2", false, true},
-		{"example.com/graph.Page[example.com/graph.User]", false, true},
-		{"UserInput", false, false},
-		{"Page_of", false, false},
+	for ruled, want := range map[string]string{
+		"example.com/graph.User":                              "User Order",
+		"example.com/graph.SuperUser":                         "Super",
+		"example.com/graph.Page[example.com/graph.User]":      "Page",
+		"example.com/graph.Page[example.com/graph.SuperUser]": "",
 	} {
-		program, err := CompileValidation(zodconfig.Config{StructRules: map[string][]zodconfig.StructRule{tc.key: {{Predicate: "v => true"}}}})
-		if err != nil {
-			t.Fatal(err)
-		}
 		m := NewMapper(nil)
-		m.SetValidation(program)
-		if user, page := Info(m.Tree(holder.Field(0).Type())).HasRules, Info(m.Tree(holder.Field(1).Type())).HasRules; user != tc.user || page != tc.page {
-			t.Errorf("%s: User has rules %t and Page[User] %t, want %t and %t", tc.key, user, page, tc.user, tc.page)
+		m.SetValidation(nil, map[string]bool{ruled: true})
+		var with []string
+		for field := range holder.Fields() {
+			if Info(m.Tree(field.Type())).HasRules {
+				with = append(with, field.Name())
+			}
+		}
+		if got := strings.Join(with, " "); got != want {
+			t.Errorf("with a rule for %s, the fields with rules are %q, want %q", ruled, got, want)
 		}
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"go/types"
 	"maps"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -154,7 +153,11 @@ func applyValidation(f *Field, tag string, p *ValidationProgram) {
 	applyValidateRules(f, rules)
 }
 
-func (m *Mapper) SetValidation(p *ValidationProgram) { m.validation = p }
+// SetValidation sets the configuration of the rules. ruled holds the IDs of the
+// structs that a rule of it is for as a whole.
+func (m *Mapper) SetValidation(p *ValidationProgram, ruled map[string]bool) {
+	m.validation, m.ruled = p, ruled
+}
 
 // A whole-tag empty string or '-' has special meaning, but a comma token does
 // not. Preserve those tokens for grammar diagnostics after alias expansion.
@@ -374,46 +377,29 @@ func (p *ValidationProgram) tagName() string {
 	return cmp.Or(p.Config.TagName, "validate")
 }
 
-// hasStructRule reports whether the configuration can have a rule for t. The
-// name that the generated files give t depends on types still to come. It can
-// have packages before the Go name, and a digest or a number behind it.
-func (p *ValidationProgram) hasStructRule(t types.Type) bool {
-	named, ok := types.Unalias(t).(*types.Named)
-	if !ok || p == nil || len(p.Config.StructRules) == 0 {
-		return false
-	}
-	generated := regexp.MustCompile(regexp.QuoteMeta(typeScriptIdentifier(named.Obj().Name())) + `(_[0-9a-f]{16})?[0-9]*$`)
-	for key, rules := range p.Config.StructRules {
-		if len(rules) > 0 && (key == InstanceID(named) || generated.MatchString(key)) {
-			return true
-		}
-	}
-	return false
-}
-
 // hasRules reports whether validator finds rules in the struct t, on a field
-// of its own, on t as a whole or in a struct it holds. known holds earlier
-// answers.
-func hasRules(t types.Type, p *ValidationProgram, known map[types.Type]bool) bool {
-	if has, ok := known[t]; ok {
+// of its own, on t as a whole or in a struct it holds.
+func (m *Mapper) hasRules(t types.Type) bool {
+	if has, ok := m.withRules[t]; ok {
 		return has
 	}
-	has := p.hasStructRule(t)
+	named, ok := types.Unalias(t).(*types.Named)
+	has := ok && len(m.ruled) > 0 && m.ruled[m.instanceID(named)]
 	fields := t.Underlying().(*types.Struct)
 	for i := 0; i < fields.NumFields() && !has; i++ {
 		f := fields.Field(i)
 		if !f.Exported() && !f.Embedded() {
 			continue
 		}
-		switch reflect.StructTag(fields.Tag(i)).Get(p.tagName()) {
+		switch reflect.StructTag(fields.Tag(i)).Get(m.validation.tagName()) {
 		case "-":
 		case "":
 			held, isStruct, pointer := embeddedStruct(f.Type())
-			has = isStruct && !pointer && hasRules(held, p, known)
+			has = isStruct && !pointer && m.hasRules(held)
 		default:
 			has = true
 		}
 	}
-	known[t] = has
+	m.withRules[t] = has
 	return has
 }

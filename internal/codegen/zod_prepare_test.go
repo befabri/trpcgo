@@ -344,7 +344,7 @@ func taggedInput(t types.Type, tag string, program *typemap.ValidationProgram) [
 // inputWith is taggedInput for all the tags of the field.
 func inputWith(t types.Type, tags string, program *typemap.ValidationProgram) []typemap.TypeDef {
 	mapper := typemap.NewMapper(nil)
-	mapper.SetValidation(program)
+	mapper.SetValidation(program, nil)
 	value := types.NewField(token.NoPos, nil, "Value", t, false)
 	name := types.NewTypeName(token.NoPos, types.NewPackage("fixture", "fixture"), "Input", nil)
 	mapper.Tree(types.NewNamed(name, types.NewStruct([]*types.Var{value}, []string{tags}), nil))

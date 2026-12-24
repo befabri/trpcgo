@@ -127,6 +127,7 @@ type Field struct {
 // Mapper maps Go types to TypeScript types and collects interface definitions.
 type Mapper struct {
 	validation      *ValidationProgram
+	ruled           map[string]bool           // by instanceID, the structs with a configured rule
 	ids             map[types.Object]string   // what typeID returns
 	defs            map[string]TypeDef        // by typeID
 	seen            map[string]bool           // by typeID

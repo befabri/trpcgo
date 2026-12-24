@@ -359,6 +359,56 @@ for (const [value, accepted] of [
 	})
 }
 
+// ShippingCode has a zero that only its methods know.
+type ShippingCode [2]byte
+
+func (c ShippingCode) MarshalText() ([]byte, error)     { return c[:], nil }
+func (c *ShippingCode) UnmarshalText(text []byte) error { copy(c[:], text); return nil }
+
+type Shipping struct {
+	Code   ShippingCode `json:"code"`
+	Street string       `json:"street"`
+}
+
+// FreeShipping has a name that ends as the other one does.
+type FreeShipping struct {
+	Street string `json:"street"`
+}
+
+type Boxed[T any] struct {
+	Value T `json:"value"`
+}
+
+type NamedStructRulesInput struct {
+	Paid  Shipping            `json:"paid" validate:"omitempty"`
+	Free  FreeShipping        `json:"free"`
+	Boxed Boxed[FreeShipping] `json:"boxed" validate:"omitempty"`
+}
+
+// A rule is for the type that its key names, and for no other: with a rule on
+// Shipping, omitempty would have to know the zero of its code.
+func TestZodStructRulesNameTheirType(t *testing.T) {
+	t.Parallel()
+	forEachStyle(t, func(t *testing.T, mini bool) {
+		r := trpcgo.NewRouter(trpcgo.WithZodMini(mini), trpcgo.WithZodValidation(zodconfig.Config{Strict: true, StructRules: map[string][]zodconfig.StructRule{
+			"FreeShipping": {{Predicate: "(value: { street: string }) => value.street !== 'nowhere'"}},
+			"github.com/befabri/trpcgo_test.Boxed[github.com/befabri/trpcgo_test.FreeShipping]": {{Predicate: "(value: { value: { street: string } }) => value.value.street !== ''"}},
+		}}))
+		trpcgo.MustQuery(r, "rules", func(context.Context, NamedStructRulesInput) (string, error) { return "", nil })
+		checkGeneratedZod(t, r, `
+import { NamedStructRulesInputSchema as schema } from './schemas.ts';
+const paid = { code: 'ab', street: 'a' }, free = { street: 'b' }, boxed = (street: string) => ({ value: { street } });
+for (const [value, accepted] of [
+  [{ paid, free, boxed: boxed('c') }, true], [{ paid, free, boxed: boxed('') }, true],
+  [{ paid, free, boxed: boxed('nowhere') }, false], [{ paid, free: { street: 'nowhere' }, boxed: boxed('c') }, false],
+  [{ paid: { code: 'ab', street: 'nowhere' }, free, boxed: boxed('c') }, true],
+] as const) {
+  if (schema.safeParse(value).success !== accepted) throw new Error(JSON.stringify(value) + ' should be ' + (accepted ? 'accepted' : 'rejected'));
+}
+`)
+	})
+}
+
 type ZodCaseInput struct {
 	Name  string `json:"name" validate:"lowercase,min=1,max=12"`
 	Code  string `json:"code" validate:"uppercase,len=3"`

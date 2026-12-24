@@ -163,7 +163,7 @@ func (m *Mapper) goInfo(t types.Type, tree Type) GoInfo {
 		info.UnknownZero = unknownZero(a.Elem())
 	}
 	if info.GoKind == "struct" {
-		info.HasRules = hasRules(t, m.validation, m.withRules)
+		info.HasRules = m.hasRules(t)
 	}
 	if n, ok := t.(*types.Named); ok {
 		id := m.typeID(n.Obj())

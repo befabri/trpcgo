@@ -48,8 +48,19 @@ type SkippedType struct {
 // [WriteTypes], [WriteZodSchemas], or [WriteEnums]. validation is the compiled
 // Zod configuration, or nil.
 func Prepare(result *analysis.Result, validation *typemap.ValidationProgram) *GenerateResult {
+	gen := prepare(result, validation, nil)
+	// A struct rule has the name that its type has in the files, which is known
+	// only now, and what a field may leave out depends on the rules of its type.
+	if ruled := ruledStructs(validation, gen.Defs); len(ruled) > 0 {
+		gen = prepare(result, validation, ruled)
+	}
+	return gen
+}
+
+// prepare is [Prepare] with the IDs of the structs that validation has a rule for.
+func prepare(result *analysis.Result, validation *typemap.ValidationProgram, ruled map[string]bool) *GenerateResult {
 	mapper := typemap.NewMapper(result.TypeMetas)
-	mapper.SetValidation(validation)
+	mapper.SetValidation(validation, ruled)
 
 	entry := func(p analysis.Procedure) ProcEntry {
 		e := ProcEntry{Path: p.Path, ProcType: p.Type, Input: typemap.Prim{Name: "void"}}
