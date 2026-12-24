@@ -10,8 +10,9 @@ import "context"
 //
 // IDs must be nonempty and must not contain CR, LF, or NUL. Invalid IDs fail
 // the stream; valid IDs are sent unchanged. With httpSubscriptionLink, onData
-// receives { id, data }. A TrackedEvent nested inside another value encodes
-// as an ordinary struct with ID, Retry, and Data fields.
+// receives { id, data }. A struct that embeds a TrackedEvent is sent as that
+// event, without its other fields. A TrackedEvent nested inside another value
+// encodes as an ordinary struct with ID, Retry, and Data fields.
 type TrackedEvent[T any] struct {
 	ID    string
 	Retry int // milliseconds; 0 means not set

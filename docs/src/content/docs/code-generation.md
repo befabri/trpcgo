@@ -151,7 +151,7 @@ Common Go-to-TypeScript mappings:
 | `json.Number` | `number` |
 | `TrackedEvent[T]` subscription item | `{ id: string; data: T }` |
 
-For subscriptions, `TrackedEvent[T]` and `*TrackedEvent[T]` generate the `{ id, data }` value that `httpSubscriptionLink` passes to `onData`. In query results, inputs, or nested fields, `TrackedEvent[T]` keeps its Go JSON fields: `ID`, `Retry`, and `Data`.
+For subscriptions, `TrackedEvent[T]` and `*TrackedEvent[T]` generate the `{ id, data }` value that `httpSubscriptionLink` passes to `onData`. So does a struct that embeds one, whose other fields do not reach the client. In query results, inputs, or nested fields, `TrackedEvent[T]` keeps its Go JSON fields: `ID`, `Retry`, and `Data`.
 
 Pointer fields and fields tagged `omitempty` or `omitzero` become optional. On named structs, `validate:"required"` or `tstype:",required"` makes them required. See [Struct Tags](/struct-tags/) for optionality and JSON null handling.
 
