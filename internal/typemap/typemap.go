@@ -26,7 +26,6 @@ const (
 type TypeDef struct {
 	ID           string // fully-qualified: "github.com/foo/models.User"
 	PkgPath      string
-	PkgName      string
 	Name         string
 	Kind         TypeDefKind
 	Comment      string // Go doc comment → JSDoc
@@ -63,7 +62,7 @@ func (d TypeDef) standingFor(t Type) TypeDef {
 	if t == nil {
 		return d
 	}
-	return TypeDef{ID: d.ID, PkgPath: d.PkgPath, PkgName: d.PkgName, Name: d.Name, Comment: d.Comment, Kind: TypeDefAlias, Alias: t, Instance: d.Instance, Specializations: d.Specializations}
+	return TypeDef{ID: d.ID, PkgPath: d.PkgPath, Name: d.Name, Comment: d.Comment, Kind: TypeDefAlias, Alias: t, Instance: d.Instance, Specializations: d.Specializations}
 }
 
 // IsStringUnion reports whether this is a non-empty string-literal union.
@@ -669,7 +668,6 @@ func (m *Mapper) bindTypeArguments(t, origin Type, params *types.TypeParamList, 
 
 func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 	obj := t.Obj()
-	name := obj.Name()
 	id := m.typeID(obj)
 	if ts := wellKnownTSTypes[id]; ts != "" {
 		return Prim{Name: ts}
@@ -686,22 +684,22 @@ func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 		return m.instanceTree(t)
 	}
 	if _, ok := underlying.(*types.Struct); ok {
-		m.resolveStructDef(id, name, t)
+		m.resolveStructDef(t)
 		return m.ref(obj)
 	}
 	if meta, ok := m.metas[id]; ok {
 		if len(meta.ConstValues) > 0 {
-			m.registerUnion(id, name, meta, obj)
+			m.registerUnion(obj)
 			return m.ref(obj)
 		}
 		if meta.IsAlias {
-			m.registerAlias(id, name, underlying, meta, obj)
+			m.registerAlias(obj, underlying)
 			return m.ref(obj)
 		}
 	}
 	switch underlying.(type) {
 	case *types.Map, *types.Slice, *types.Array, *types.Pointer:
-		m.registerAlias(id, name, underlying, m.metas[id], obj)
+		m.registerAlias(obj, underlying)
 		return m.ref(obj)
 	}
 	return m.shape(underlying, written)
@@ -785,7 +783,6 @@ func leadsTo(t types.Type, target *types.Named, seen *typeutil.Map) bool {
 // side. A type that is only written names a declared alias and no more.
 func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 	obj := t.Obj()
-	name := obj.Name()
 	id := m.typeID(obj)
 	if ts := wellKnownTSTypes[id]; ts != "" {
 		return Prim{Name: ts}
@@ -814,7 +811,7 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 	if !meta.IsAlias {
 		return expandedFrom(m.shape(t.Rhs(), written), nil)
 	}
-	m.registerAlias(id, name, t.Rhs(), meta, obj)
+	m.registerAlias(obj, t.Rhs())
 	ref := m.ref(obj)
 	if written {
 		return ref
@@ -846,8 +843,15 @@ func basicToTS(t *types.Basic) string {
 	}
 }
 
+// definition returns what the definition of obj has whatever obj declares.
+func (m *Mapper) definition(obj types.Object, kind TypeDefKind) TypeDef {
+	id := m.typeID(obj)
+	return TypeDef{ID: id, PkgPath: pkgPath(obj), Name: obj.Name(), Kind: kind, Comment: m.metas[id].Comment}
+}
+
 // resolveStructDef registers a named struct type as a TypeScript interface.
-func (m *Mapper) resolveStructDef(id, name string, named *types.Named) {
+func (m *Mapper) resolveStructDef(named *types.Named) {
+	id := m.typeID(named.Obj())
 	if m.seen[id] {
 		return
 	}
@@ -855,45 +859,29 @@ func (m *Mapper) resolveStructDef(id, name string, named *types.Named) {
 	defer m.definitionScope()()
 
 	st := named.Underlying().(*types.Struct)
-	params, bounds := declarationTypeParams(named.Obj(), st)
-	meta := m.metas[id]
-	def := TypeDef{
-		ID:         id,
-		PkgPath:    pkgPath(named.Obj()),
-		PkgName:    pkgName(named.Obj()),
-		Name:       name,
-		Kind:       TypeDefInterface,
-		Comment:    meta.Comment,
-		TypeParams: params,
-		Bounds:     bounds,
-	}
-	def.Refinements = m.collectSchemaFields(st, &def.Fields, &def.Bases, &def.ExtendsAt, meta.FieldComments)
+	def := m.definition(named.Obj(), TypeDefInterface)
+	def.TypeParams, def.Bounds = declarationTypeParams(named.Obj(), st)
+	def.Refinements = m.collectSchemaFields(st, &def.Fields, &def.Bases, &def.ExtendsAt, m.metas[id].FieldComments)
 	m.defs[id] = def
 }
 
-func (m *Mapper) registerUnion(id, name string, meta TypeMeta, obj types.Object) {
+func (m *Mapper) registerUnion(obj types.Object) {
+	id := m.typeID(obj)
 	if m.seen[id] {
 		return
 	}
 	m.seen[id] = true
 	defer m.definitionScope()()
 	underlying := obj.Type().Underlying()
-	params, bounds := declarationTypeParams(obj, underlying)
-	m.defs[id] = TypeDef{
-		ID:           id,
-		PkgPath:      pkgPath(obj),
-		PkgName:      pkgName(obj),
-		Name:         name,
-		Kind:         TypeDefUnion,
-		Comment:      meta.Comment,
-		UnionMembers: meta.ConstValues,
-		Underlying:   m.Tree(underlying),
-		TypeParams:   params,
-		Bounds:       bounds,
-	}
+	def := m.definition(obj, TypeDefUnion)
+	def.TypeParams, def.Bounds = declarationTypeParams(obj, underlying)
+	def.UnionMembers = m.metas[id].ConstValues
+	def.Underlying = m.Tree(underlying)
+	m.defs[id] = def
 }
 
-func (m *Mapper) registerAlias(id, name string, underlying types.Type, meta TypeMeta, obj types.Object) {
+func (m *Mapper) registerAlias(obj types.Object, underlying types.Type) {
+	id := m.typeID(obj)
 	if m.seen[id] {
 		return
 	}
@@ -902,13 +890,10 @@ func (m *Mapper) registerAlias(id, name string, underlying types.Type, meta Type
 	// The underlying type is described on behalf of the named type, so a
 	// recursive occurrence stops at its name.
 	m.describing.Set(obj.Type(), true)
-	params, bounds := declarationTypeParams(obj, underlying)
-	alias := m.body(underlying)
-	m.defs[id] = TypeDef{ID: id, PkgPath: pkgPath(obj), PkgName: pkgName(obj), Name: name, Kind: TypeDefAlias, Alias: alias,
-		Comment:    meta.Comment,
-		TypeParams: params,
-		Bounds:     bounds,
-	}
+	def := m.definition(obj, TypeDefAlias)
+	def.TypeParams, def.Bounds = declarationTypeParams(obj, underlying)
+	def.Alias = m.body(underlying)
+	m.defs[id] = def
 }
 
 // definedPointer returns what the defined pointer t points to, written out.
@@ -995,13 +980,6 @@ func declarationTypeParams(obj types.Object, underlying types.Type) (names []str
 func pkgPath(obj types.Object) string {
 	if pkg := obj.Pkg(); pkg != nil {
 		return pkg.Path()
-	}
-	return ""
-}
-
-func pkgName(obj types.Object) string {
-	if pkg := obj.Pkg(); pkg != nil {
-		return pkg.Name()
 	}
 	return ""
 }

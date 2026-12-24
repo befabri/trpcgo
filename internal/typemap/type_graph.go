@@ -553,11 +553,10 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref) {
 	m.specializations[id] = specialization{} // Register before walking a recursive body.
 	defer m.definitionScope()()
 	m.resolved = nil
-	d := TypeDef{ID: id, PkgPath: pkgPath(t.Obj()), PkgName: pkgName(t.Obj()), Kind: TypeDefInterface, Instance: instance}
-	meta := m.metas[instance.ID]
-	d.Comment = meta.Comment
+	d := m.definition(t.Obj(), TypeDefInterface)
+	d.ID, d.Instance = id, instance
 	if st, ok := t.Underlying().(*types.Struct); ok {
-		d.Refinements = m.collectSchemaFields(st, &d.Fields, &d.Bases, &d.ExtendsAt, meta.FieldComments)
+		d.Refinements = m.collectSchemaFields(st, &d.Fields, &d.Bases, &d.ExtendsAt, m.metas[instance.ID].FieldComments)
 	} else {
 		d.Kind = TypeDefAlias
 		m.describing.Set(t, true) // As in registerAlias.

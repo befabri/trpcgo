@@ -322,7 +322,7 @@ func (m *Mapper) ownShape(t types.Type, form JSONForm, written bool) Type {
 	if !ok || named.TypeArgs().Len()+named.TypeParams().Len() > 0 && !form.WrittenByKind {
 		return form.Tree(func() Type { return m.kindShape(target, written) })
 	}
-	id, name := m.typeID(named.Obj()), named.Obj().Name()
+	id := m.typeID(named.Obj())
 	meta, known := m.metas[id]
 	_, basic := named.Underlying().(*types.Basic)
 	if basic && !known {
@@ -333,7 +333,7 @@ func (m *Mapper) ownShape(t types.Type, form JSONForm, written bool) Type {
 		// Nothing shows what the type holds, so nothing below it is mapped.
 		if !m.seen[id] {
 			m.seen[id] = true
-			def := TypeDef{ID: id, PkgPath: pkgPath(named.Obj()), PkgName: pkgName(named.Obj()), Name: name, Kind: TypeDefAlias, Comment: meta.Comment}
+			def := m.definition(named.Obj(), TypeDefAlias)
 			form.Declare(&def, facts)
 			def.Alias = def.Read
 			m.defs[id] = def
