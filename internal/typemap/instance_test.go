@@ -95,11 +95,11 @@ func TestTypesOfFunctionsAreNumberedInSourceOrder(t *testing.T) {
 	}
 	want := names(graphTypes(t, generic+source(1, 5), source(6, 12)), 12)
 	for i, name := range want {
-		row, id := "Row", "example.com/graph.Row"
+		row, id := "Row", "example.com/graph.Page[example.com/graph.Row]"
 		if i > 0 {
 			row, id = fmt.Sprintf("Row%d", i+1), fmt.Sprintf("%s\u00b7%d", id, i+1)
 		}
-		if schema := specializationName("Page", "example.com/graph.Page["+id+"]"); name != row+" "+schema {
+		if schema := specializationName("Page", id); name != row+" "+schema {
 			t.Errorf("the names of type %d are %s, want %s %s", i+1, name, row, schema)
 		}
 	}
@@ -133,15 +133,18 @@ type Pair[K, V any] struct{ Key K; Value V }
 var rows struct{ Page Page[Row] }
 var pairs struct{ Page Pair[int8, map[string]*Row] }
 func first() { type Draft struct{ A int }; type Drafts struct{ Page Page[Draft] } }
-func second() { type Draft struct{ B int }; type Drafts struct{ Page Page[Draft] } }`)
+func second() { type Draft struct{ B int }; type Drafts struct{ Page Page[Draft] } }
+func third() { type Level int; type Levels struct{ Level Level } }
+func fourth() { type Level int; type Levels struct{ Page Page[Level] } }`)
 	m := NewMapper(nil)
+	m.Tree(declaredIn(pkg, "third", "Levels")) // No page holds this Level, so it does not count.
 	var pages []Type
 	for _, holder := range []types.Type{
-		pkg.Scope().Lookup("rows").Type(), pkg.Scope().Lookup("pairs").Type(), declaredIn(pkg, "first", "Drafts"), declaredIn(pkg, "second", "Drafts"),
+		pkg.Scope().Lookup("rows").Type(), pkg.Scope().Lookup("pairs").Type(), declaredIn(pkg, "first", "Drafts"), declaredIn(pkg, "second", "Drafts"), declaredIn(pkg, "fourth", "Levels"),
 	} {
 		pages = append(pages, m.Tree(holder.Underlying().(*types.Struct).Field(0).Type()))
 	}
-	for i, want := range []string{"Page_12a9681af31f95c6", "Pair_a9b7cd8ea99a2aee", "Page_5b217261c219b229", "Page_429875bc0bcb699e"} {
+	for i, want := range []string{"Page_12a9681af31f95c6", "Pair_a9b7cd8ea99a2aee", "Page_5b217261c219b229", "Page_30d616670f91b196", "Page_53e777747306cb25"} {
 		if got := m.Resolve(pages[i]).(Ref).Zod.(Ref).Name; got != want {
 			t.Errorf("the schema of %s is %s, want %s", Print(m.Resolve(pages[i])), got, want)
 		}

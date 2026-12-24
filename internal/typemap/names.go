@@ -27,8 +27,9 @@ type declaredType struct {
 // named after a reserved name is prefixed the same way, so wire.Error becomes
 // WireError. A prefixed name that still matches another type's name, or a
 // reserved one, takes a numeric suffix in the order of declared. So do types of
-// one name in a package, which its functions declare. Every name is an
-// identifier TypeScript accepts, as [typeScriptIdentifier] makes it.
+// one name in a package, which its functions declare, once all others have a
+// name. Every name is an identifier TypeScript accepts, as
+// [typeScriptIdentifier] makes it.
 func uniqueTypeNames(declared []declaredType) map[string]string {
 	result := make(map[string]string, len(declared))
 	groups := make(map[string][]declaredType)
@@ -36,12 +37,21 @@ func uniqueTypeNames(declared []declaredType) map[string]string {
 		name := typeScriptIdentifier(t.name)
 		groups[name] = append(groups[name], t)
 	}
-	renamed := make(map[string]bool)
+	// A type that keeps its own short name wins over a prefixed one, and both win
+	// over the second type of a Go name.
+	const prefixed, second = 1, 2
+	rank, seen := make(map[string]int), make(map[goName]bool)
+	for _, t := range declared {
+		if seen[t.goName] {
+			rank[t.id] = second
+		}
+		seen[t.goName] = true
+	}
 	for name, group := range groups {
 		oneName := !slices.ContainsFunc(group, func(t declaredType) bool { return t.goName != group[0].goName })
 		if oneName && !reservedTypeNames[name] {
-			for i, t := range group {
-				result[t.id], renamed[t.id] = name, i > 0
+			for _, t := range group {
+				result[t.id] = name
 			}
 			continue
 		}
@@ -63,18 +73,14 @@ func uniqueTypeNames(declared []declaredType) map[string]string {
 			}
 			if distinct || !deeper {
 				for id, candidate := range candidates {
-					result[id] = candidate
-					renamed[id] = true
+					result[id], rank[id] = candidate, max(rank[id], prefixed)
 				}
 				break
 			}
 		}
 	}
-	// A type that keeps its own short name wins over a renamed one.
 	ordered := slices.Clone(declared)
-	slices.SortStableFunc(ordered, func(a, b declaredType) int {
-		return cmp.Compare(boolRank(renamed[a.id]), boolRank(renamed[b.id]))
-	})
+	slices.SortStableFunc(ordered, func(a, b declaredType) int { return cmp.Compare(rank[a.id], rank[b.id]) })
 	used := maps.Clone(reservedTypeNames)
 	for _, t := range ordered {
 		// A package prefix can begin with a digit.
@@ -93,13 +99,6 @@ func uniqueTypeNames(declared []declaredType) map[string]string {
 		}
 	}
 	return result
-}
-
-func boolRank(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 // typeScriptIdentifier returns name as an identifier TypeScript accepts. A

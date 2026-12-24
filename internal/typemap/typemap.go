@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/types/typeutil"
@@ -254,8 +255,8 @@ func subscriptionEvent(data Type) Type {
 // its display name, as uniqueTypeNames assigns them.
 //
 // Other files import these names. Types of one name that functions declare are
-// numbered in the order of the source, which is that of their IDs, so none is
-// renamed when a function is added below the others.
+// numbered in the order of the source, which is that of their IDs, and so are the
+// instances over them. None is renamed when a function is added below the others.
 func (m *Mapper) displayNames() map[string]string {
 	if m.resolved != nil {
 		return m.resolved
@@ -275,10 +276,16 @@ func (m *Mapper) displayNames() map[string]string {
 	for id, obj := range m.names {
 		declared = append(declared, declaredType{id, goName{pkgPath(obj), obj.Name()}})
 	}
-	ids := m.numberedIDs()
-	for id, instance := range m.specializations {
-		obj := instance.typ.Obj()
-		declared = append(declared, declaredType{id, goName{pkgPath(obj), specializationName(obj.Name(), ids.of(instance.typ))}})
+	count := make(map[string]int)
+	for _, id := range slices.Sorted(maps.Keys(m.specializations)) {
+		instance := m.specializations[id].typ
+		// The place of a type changes with every edit above it, so the instances
+		// that Go calls the same have a number here, too.
+		inGo := InstanceID(instance)
+		if count[inGo]++; count[inGo] > 1 {
+			inGo += "\u00b7" + strconv.Itoa(count[inGo])
+		}
+		declared = append(declared, declaredType{id, goName{pkgPath(instance.Obj()), specializationName(instance.Obj().Name(), inGo)}})
 	}
 	slices.SortFunc(declared, func(a, b declaredType) int { return cmp.Compare(a.id, b.id) })
 	m.resolved = uniqueTypeNames(declared)

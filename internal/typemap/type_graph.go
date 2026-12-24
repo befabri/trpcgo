@@ -370,7 +370,7 @@ func (m *Mapper) sharedArgument(t types.Type) (types.Type, bool) {
 }
 
 // specializationName returns the name of the schema for an instantiation of the
-// generic type name. id is the one that numberedIDs gives it.
+// generic type name. id tells it from the others, wherever its types are declared.
 func specializationName(name, id string) string {
 	digest := sha256.Sum256([]byte(id))
 	return fmt.Sprintf("%s_%x", name, digest[:8])

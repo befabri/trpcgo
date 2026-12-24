@@ -49,12 +49,13 @@ func TestUniqueTypeNamesFallsBackToSuffix(t *testing.T) {
 }
 
 // Functions of a package may declare types of one name. Only the first keeps it,
-// unless a package elsewhere has one as well.
+// unless a package elsewhere has one as well, and the others are named last.
 func TestUniqueTypeNamesInOnePackage(t *testing.T) {
 	for _, tc := range []struct{ ids, want []string }{
 		{[]string{"x/api.User", "x/api.User\u00b72", "x/api.User\u00b73"}, []string{"User", "User2", "User3"}},
 		{[]string{"x/api.User", "x/api.User\u00b72", "z/api.User2"}, []string{"User", "User3", "User2"}},
 		{[]string{"x/api.User", "x/api.User\u00b72", "x/db.User"}, []string{"ApiUser", "ApiUser2", "DbUser"}},
+		{[]string{"x/api.WireError", "x/api.WireError\u00b72", "x/wire.Error"}, []string{"WireError", "WireError3", "WireError2"}},
 	} {
 		got := uniqueNames(tc.ids...)
 		for i, id := range tc.ids {

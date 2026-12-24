@@ -1,10 +1,8 @@
 package typemap
 
 import (
-	"cmp"
 	"fmt"
 	"go/types"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,24 +74,6 @@ func placeInFunction(obj types.Object) string {
 		file = file.Parent()
 	}
 	return fmt.Sprintf("\u00b7%05d.%09d", slices.Index(slices.Collect(pkg.Scope().Children()), file), obj.Pos()-file.Pos())
-}
-
-// numberedIDs returns the IDs that the names of schemas are made from. The place
-// of a type changes with every edit above it, so types of one name have a number
-// here, as in displayNames.
-func (m *Mapper) numberedIDs() typeIDs {
-	numbered, count := make(map[types.Object]string, len(m.ids)), make(map[string]int)
-	for _, obj := range slices.SortedFunc(maps.Keys(m.ids), func(a, b types.Object) int { return cmp.Compare(m.ids[a], m.ids[b]) }) {
-		if obj.(*types.TypeName).IsAlias() {
-			continue // An instance has what the alias stands for.
-		}
-		id := TypeID(obj)
-		numbered[obj] = id
-		if count[id]++; count[id] > 1 {
-			numbered[obj] += "\u00b7" + strconv.Itoa(count[id]) // as Go writes such a name
-		}
-	}
-	return typeIDs{declared: func(obj types.Object) string { return numbered[obj] }}
 }
 
 func (m *Mapper) instanceID(t *types.Named) string { return typeIDs{declared: m.typeID}.of(t) }
