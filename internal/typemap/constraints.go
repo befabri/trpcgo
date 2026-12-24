@@ -73,7 +73,7 @@ func typeParamBounds(params *types.TypeParamList, body types.Type) []Type {
 		param := params.At(i)
 		if set := constraintTypeSet(param.Constraint()); set.exact() {
 			bounds[i] = set.typeScript()
-		} else if usesAsMapKey(body, param, make(map[keyUse]bool)) {
+		} else if usesAsMapKey(body, param, tagsNeed(body, param), make(map[keyUse]bool)) {
 			bounds[i] = Union{Members: []Type{Prim{Name: "string"}, Prim{Name: "number"}}}
 		}
 	}
@@ -194,46 +194,67 @@ func basicTypeScript(t types.Type) string {
 	return ""
 }
 
-// keyUse records a visited type together with the parameter searched for, so
-// a recursive declaration terminates without hiding a second parameter.
+// keyUse is a question that usesAsMapKey has asked already.
 type keyUse struct {
-	t     types.Type
-	param *types.TypeParam
+	t      types.Type
+	param  *types.TypeParam
+	hidden bool
 }
 
-// usesAsMapKey reports whether t uses param as a map key where a client sees it,
-// directly or as the argument of an instantiation whose own parameter is one.
-func usesAsMapKey(t types.Type, param *types.TypeParam, seen map[keyUse]bool) bool {
+// usesAsMapKey reports whether t uses param as a map key, directly or as the
+// argument of an instantiation whose own parameter is one. A field that the
+// client does not see counts only if hidden is set.
+func usesAsMapKey(t types.Type, param *types.TypeParam, hidden bool, seen map[keyUse]bool) bool {
 	t = types.Unalias(t)
-	use := keyUse{t, param}
+	use := keyUse{t, param, hidden}
 	if seen[use] {
 		return false
 	}
 	seen[use] = true
+	parts := partsOf(t)
 	switch t := t.(type) {
+	case *types.Chan, *types.Signature: // JSON has neither.
+		return false
 	case *types.Map:
-		return types.Identical(t.Key(), param) || usesAsMapKey(t.Key(), param, seen) || usesAsMapKey(t.Elem(), param, seen)
-	case *types.Pointer:
-		return usesAsMapKey(t.Elem(), param, seen)
-	case *types.Slice:
-		return usesAsMapKey(t.Elem(), param, seen)
-	case *types.Array:
-		return usesAsMapKey(t.Elem(), param, seen)
+		if types.Identical(t.Key(), param) {
+			return true
+		}
 	case *types.Struct:
-		return slices.ContainsFunc(fieldTypes(t), func(field types.Type) bool { return usesAsMapKey(field, param, seen) })
+		if !hidden {
+			parts = shownTypes(t)
+		}
 	case *types.Named:
-		args, origin := t.TypeArgs(), t.Origin()
-		for i := range args.Len() {
-			if !types.Identical(args.At(i), param) {
-				if usesAsMapKey(args.At(i), param, seen) {
-					return true
-				}
-				continue
-			}
-			if usesAsMapKey(origin.Underlying(), origin.TypeParams().At(i), seen) {
+		origin := t.Origin()
+		for i, arg := range slices.Collect(t.TypeArgs().Types()) {
+			if own := origin.TypeParams().At(i); types.Identical(arg, param) && usesAsMapKey(origin.Underlying(), own, hidden || tagsNeed(origin.Underlying(), own), seen) {
 				return true
 			}
 		}
 	}
-	return false
+	return slices.ContainsFunc(parts, func(part types.Type) bool { return usesAsMapKey(part, param, hidden, seen) })
+}
+
+// tagsNeed reports whether a tstype tag names param, one of the struct t or of a
+// struct that it embeds. The text may use it as a key, as in Record<K, V>. Then
+// the maps of the struct say whether it can be one, also those that only Go sees.
+func tagsNeed(t types.Type, param *types.TypeParam) bool {
+	st, ok := t.(*types.Struct)
+	if ok && tagsName(st, map[string]bool{typeScriptIdentifier(param.Obj().Name()): true}) {
+		return true
+	}
+	if ok {
+		for field := range st.Fields() {
+			base, _, _ := embeddedStruct(field.Type())
+			named, generic := types.Unalias(base).(*types.Named)
+			if !field.Embedded() || !generic {
+				continue
+			}
+			for i, arg := range slices.Collect(named.TypeArgs().Types()) {
+				if types.Identical(arg, param) && tagsNeed(named.Origin().Underlying(), named.Origin().TypeParams().At(i)) {
+					return true
+				}
+			}
+		}
+	}
+	return slices.ContainsFunc(partsOf(t), func(part types.Type) bool { return tagsNeed(part, param) })
 }

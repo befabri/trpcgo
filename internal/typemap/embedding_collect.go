@@ -188,13 +188,33 @@ func compareFieldPath(a, b string) int {
 }
 
 // fieldTypes returns the types of the fields that [collectJSONFields] maps for
-// t when it is written out, those of embedded structs included.
+// t when it is written out, those of embedded structs included. A client does not
+// see one that another field hides.
 func fieldTypes(t types.Type) []types.Type {
 	var list []types.Type
 	collectJSONFields(t, fieldCollector{mapField: func(owner types.Type, index int, _ string, _ bool, _ tsTypeTag, _ bool) Field {
 		list = append(list, owner.Underlying().(*types.Struct).Field(index).Type())
 		return Field{}
 	}}, false)
+	return list
+}
+
+// shownTypes returns the types that the declaration of the struct t is written
+// with: those of the fields that a client sees, and those that it extends.
+func shownTypes(t *types.Struct) []types.Type {
+	var list []types.Type
+	fields, _, _, _ := collectJSONFields(t, fieldCollector{
+		mapField: func(owner types.Type, index int, name string, _ bool, _ tsTypeTag, _ bool) Field {
+			return Field{Name: name, Tree: Prim{Go: &GoInfo{Type: owner.Underlying().(*types.Struct).Field(index).Type()}}}
+		},
+		base: func(t types.Type) Type {
+			list = append(list, t)
+			return Ref{}
+		},
+	}, true)
+	for _, field := range fields {
+		list = append(list, field.Go().Type)
+	}
 	return list
 }
 
