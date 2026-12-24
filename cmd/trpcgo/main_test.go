@@ -74,6 +74,32 @@ func TestRunGenerateWritesTypesAndZodMini(t *testing.T) {
 	}
 }
 
+// A make rule for the outputs runs again until they are newer than the source.
+func TestRunGenerateWritesFilesThatDoNotChange(t *testing.T) {
+	dir := t.TempDir()
+	outputs := []string{filepath.Join(dir, "types.ts"), filepath.Join(dir, "zod.ts"), filepath.Join(dir, "enums.ts")}
+	args := []string{"generate", "--dir", analysisFixtureDir(t, "crosspkg"), "-o", outputs[0], "--zod", outputs[1], "--enums", outputs[2]}
+	old := time.Now().Add(-time.Hour)
+	for pass := range 2 {
+		var stdout, stderr bytes.Buffer
+		if err := run(args, &stdout, &stderr); err != nil || stdout.Len()+stderr.Len() > 0 {
+			t.Fatalf("error = %v, output:\n%s%s", err, &stdout, &stderr)
+		}
+		for _, output := range outputs {
+			info, err := os.Stat(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !info.ModTime().After(old) {
+				t.Errorf("run %d left %s as old as it was", pass, output)
+			}
+			if err := os.Chtimes(output, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestRunGenerateWritesEnums(t *testing.T) {
 	typesOut := filepath.Join(t.TempDir(), "router.ts")
 	enumsOut := filepath.Join(t.TempDir(), "enums.ts")
@@ -393,8 +419,23 @@ func Setup(r *trpcgo.Router) {
 	}
 	waitFor(opts.output, "first: $Query")
 	waitFor(opts.zod, "11")
-	write(api, source("second"))
-	waitFor(opts.output, "second: $Query")
+	stat := func(path string) os.FileInfo {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	schemas := stat(opts.zod)
+	// The pass of the second edit is over once the third is generated.
+	for _, path := range []string{"second", "third"} {
+		write(api, source(path))
+		waitFor(opts.output, path+": $Query")
+	}
+	if !os.SameFile(schemas, stat(opts.zod)) {
+		t.Error("the schemas were replaced by the same ones, which a bundler reloads")
+	}
 	write(config+".new", `{"aliases":{"name":"max=22"}}`)
 	if err := os.Rename(config+".new", config); err != nil {
 		t.Fatal(err)

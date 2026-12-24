@@ -9,18 +9,14 @@ import (
 	"github.com/befabri/trpcgo/internal/modtest"
 )
 
-// A path relative to a working directory that a link leads to is that of a file
-// named in full.
-func TestPathsInALinkedWorkingDirectory(t *testing.T) {
+// A link leads to the working directory, and others to directories in it.
+func TestAbsPathThroughLinks(t *testing.T) {
 	dir, link := t.TempDir(), filepath.Join(t.TempDir(), "link")
-	modtest.WriteFiles(t, dir, map[string]string{"real/deep/x": "", "client.ts": "old"})
+	modtest.WriteFiles(t, dir, map[string]string{"real/deep/x": ""})
 	if err := errors.Join(os.Symlink(dir, link), os.Symlink(filepath.Join("real", "deep"), filepath.Join(dir, "middle"))); err != nil {
 		t.Skip(err)
 	}
 	t.Chdir(link)
-	if err := CheckPaths([]File{{"client.ts", nil}, {filepath.Join(link, "client.ts"), nil}}); err == nil {
-		t.Error("no error for one file named in two ways")
-	}
 	for path, want := range map[string]string{
 		"client.ts":                filepath.Join(link, "client.ts"),
 		"./real/../client.ts":      filepath.Join(link, "client.ts"),

@@ -178,54 +178,45 @@ func (w *devWatcher) regenerate() {
 		log.Printf("trpcgo: codegen failed, keeping previous generated files: %v", err)
 		return
 	}
-	w.write(rendered)
+	if err := w.write(rendered); err != nil {
+		log.Printf("trpcgo: failed to write the generated files: %v", err)
+	}
 }
 
 // write replaces the files that differ from the ones on disk, as writing the
 // others would trigger Vite HMR.
-func (w *devWatcher) write(rendered map[codegen.Output][]byte) {
-	labels := make(map[string]codegen.Output)
-	var all, changed []fsutil.File
-	for _, output := range []struct {
-		path  string
-		label codegen.Output
+func (w *devWatcher) write(rendered map[codegen.Output][]byte) error {
+	var files []fsutil.File
+	outputs := make(map[string]codegen.Output)
+	for _, file := range []struct {
+		path   string
+		output codegen.Output
 	}{
 		{w.output, codegen.Types}, {w.zodOutput, codegen.ZodSchemas}, {w.enumsOutput, codegen.EnumValues},
 	} {
-		if output.path == "" {
+		if file.path == "" {
 			continue
 		}
-		path, err := fsutil.AbsPath(output.path)
+		path, err := fsutil.AbsPath(file.path)
 		if err != nil {
-			log.Printf("trpcgo: failed to write the generated files: %v", err)
-			return
+			return err
 		}
-		file := fsutil.File{Path: path, Data: rendered[output.label]}
-		all = append(all, file)
-		if file.IsCurrent() {
-			continue
+		data := rendered[file.output]
+		if len(data) > 0 {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return err
+			}
 		}
-		labels[file.Path] = output.label
-		changed = append(changed, file)
+		files = append(files, fsutil.File{Path: path, Data: data})
+		outputs[path] = file.output
 	}
-	err := fsutil.CheckPaths(all)
-	for _, file := range changed {
-		if err == nil {
-			err = os.MkdirAll(filepath.Dir(file.Path), 0o755)
-		}
-	}
-	if err == nil {
-		err = fsutil.ReplaceFiles(changed)
-	}
-	if err != nil {
-		log.Printf("trpcgo: failed to write the generated files: %v", err)
-		return
-	}
+	changed, err := fsutil.ReplaceFiles(files, true)
 	for _, file := range changed {
 		if len(file.Data) == 0 {
 			log.Printf("trpcgo: removed %s (no typed inputs)", file.Path)
 		} else {
-			log.Printf("trpcgo: %s regenerated → %s", labels[file.Path], file.Path)
+			log.Printf("trpcgo: %s regenerated → %s", outputs[file.Path], file.Path)
 		}
 	}
+	return err
 }

@@ -51,8 +51,8 @@ type File struct {
 	Data []byte
 }
 
-// IsCurrent reports whether the file on disk is as f says already.
-func (f File) IsCurrent() bool {
+// isCurrent reports whether the file on disk is as f says already.
+func (f File) isCurrent() bool {
 	if len(f.Data) == 0 {
 		_, err := os.Lstat(f.Path)
 		return errors.Is(err, fs.ErrNotExist)
@@ -65,9 +65,9 @@ func (f File) IsCurrent() bool {
 	return err == nil && bytes.Equal(data, f.Data)
 }
 
-// CheckPaths returns an error if two files have one path, whatever links lead
+// checkPaths returns an error if two files have one path, whatever links lead
 // there.
-func CheckPaths(files []File) error {
+func checkPaths(files []File) error {
 	paths := make(map[string]string)
 	for _, f := range files {
 		path, err := AbsPath(f.Path)
@@ -88,11 +88,14 @@ func CheckPaths(files []File) error {
 	return nil
 }
 
-// ReplaceFiles writes files so that all of them change or none: what each needs
-// is on disk before the first is replaced, and a failure after that puts back
-// those replaced before it. The error says where a file is that cannot be put
-// back. Another process that writes the same files at the same time can still
-// mix its own with these.
+// ReplaceFiles writes files so that all of them change or none, and returns those
+// it has written or removed. With keepCurrent set, it leaves alone those that are
+// as they should be, which what follows a file would take for a change.
+//
+// What each file needs is on disk before the first is replaced, and a failure
+// after that puts back those replaced before it. The error says where a file is
+// that cannot be put back. Another process that writes the same files at the same
+// time can still mix its own with these.
 //
 // A reader never observes a part of a file, as a single rename replaces it. On
 // Windows Go documents os.Rename as non-atomic, and a concurrent reader may
@@ -109,13 +112,13 @@ func CheckPaths(files []File) error {
 // bits (not ownership, ACLs, or extended attributes) carry over. A crash can
 // leave stray ".<name>.tmp-<random>" entries in the destination directory, where
 // <name> is the destination basename truncated to 64 bytes.
-func ReplaceFiles(files []File) error {
-	return replaceFiles(files, systemOps)
+func ReplaceFiles(files []File, keepCurrent bool) (changed []File, err error) {
+	return replaceFiles(files, keepCurrent, systemOps)
 }
 
-func replaceFiles(files []File, ops atomicWriteOps) (err error) {
-	if err := CheckPaths(files); err != nil {
-		return err
+func replaceFiles(files []File, keepCurrent bool, ops atomicWriteOps) (changed []File, err error) {
+	if err := checkPaths(files); err != nil {
+		return nil, err
 	}
 	var prepared []*preparedFile
 	defer func() {
@@ -124,18 +127,21 @@ func replaceFiles(files []File, ops atomicWriteOps) (err error) {
 		}
 	}()
 	for _, f := range files {
+		if keepCurrent && f.isCurrent() {
+			continue
+		}
 		file, err := f.prepare(ops)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if file != nil {
-			prepared = append(prepared, file)
+			prepared, changed = append(prepared, file), append(changed, f)
 		}
 	}
 	// Nothing can fail once the last file is replaced, so it needs no copy.
 	for _, file := range prepared[:max(0, len(prepared)-1)] {
 		if err := file.backUp(ops); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for i, file := range prepared {
@@ -143,13 +149,13 @@ func replaceFiles(files []File, ops atomicWriteOps) (err error) {
 			for _, replaced := range slices.Backward(prepared[:i]) {
 				err = errors.Join(err, replaced.putBack(ops))
 			}
-			return err
+			return nil, err
 		}
 	}
 	for _, file := range prepared {
 		err = errors.Join(err, file.discard(), file.syncDirectory(ops))
 	}
-	return err
+	return changed, err
 }
 
 // preparedFile is a change of a destination that needs only renames.

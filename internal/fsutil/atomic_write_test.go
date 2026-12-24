@@ -36,11 +36,11 @@ func TestReplaceFiles(t *testing.T) {
 	}
 	files := []File{{kept, []byte("new")}, {link, []byte("new")}, {created, []byte("new")}, {stale, nil}, {filepath.Join(dir, "none.ts"), nil}}
 	for _, file := range files[:4] {
-		if file.IsCurrent() {
+		if file.isCurrent() {
 			t.Errorf("%s is current before it is written", file.Path)
 		}
 	}
-	if err := ReplaceFiles(files); err != nil {
+	if _, err := ReplaceFiles(files, false); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := readFiles(t, kept, target, created, stale), []string{"new", "new", "new", "missing"}; !slices.Equal(got, want) {
@@ -52,16 +52,64 @@ func TestReplaceFiles(t *testing.T) {
 	requireSymlink(t, link)
 	requireNoAtomicTemps(t, kept)
 	for _, file := range files {
-		if !file.IsCurrent() {
+		if !file.isCurrent() {
 			t.Errorf("%s is not current after it was written", file.Path)
 		}
+	}
+}
+
+// What follows a file takes a new one for a change, whatever it holds.
+func TestReplaceFilesKeepsWhatIsCurrent(t *testing.T) {
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	files := []File{{at("same.ts"), []byte("same")}, {at("old.ts"), []byte("new")}, {at("created.ts"), []byte("new")}, {at("stale.ts"), nil}, {at("none.ts"), nil}}
+	for _, tc := range []struct {
+		keepCurrent bool
+		changed     []string
+	}{
+		{true, []string{"old.ts", "created.ts", "stale.ts"}},
+		{false, []string{"same.ts", "old.ts", "created.ts", "stale.ts"}},
+	} {
+		modtest.WriteFiles(t, dir, map[string]string{"same.ts": "same", "old.ts": "old", "stale.ts": "old"})
+		if err := os.RemoveAll(at("created.ts")); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.Stat(at("same.ts"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed, err := ReplaceFiles(files, tc.keepCurrent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, file := range changed {
+			names = append(names, filepath.Base(file.Path))
+		}
+		if !slices.Equal(names, tc.changed) {
+			t.Errorf("keeping current files = %t: changed %q, want %q", tc.keepCurrent, names, tc.changed)
+		}
+		if got, want := readFiles(t, at("same.ts"), at("old.ts"), at("created.ts"), at("stale.ts")), []string{"same", "new", "new", "missing"}; !slices.Equal(got, want) {
+			t.Errorf("files = %q, want %q", got, want)
+		}
+		after, err := os.Stat(at("same.ts"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if os.SameFile(before, after) != tc.keepCurrent {
+			t.Errorf("keeping current files = %t: same.ts is the file it was = %t", tc.keepCurrent, !tc.keepCurrent)
+		}
+	}
+	// Nothing is left to do then, and nothing is reported.
+	if changed, err := ReplaceFiles(files, true); err != nil || len(changed) > 0 {
+		t.Errorf("changed %v, %v, want no file", changed, err)
 	}
 }
 
 func TestReplaceFilesCreatesAFileAsWriteFileDoes(t *testing.T) {
 	dir := t.TempDir()
 	path, reference := filepath.Join(dir, "generated.ts"), filepath.Join(dir, "reference.ts")
-	if err := ReplaceFiles([]File{{path, []byte("generated")}}); err != nil {
+	if _, err := ReplaceFiles([]File{{path, []byte("generated")}}, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFiles(t, path); got[0] != "generated" {
@@ -148,7 +196,7 @@ func TestReplaceFilesChangesAllOrNone(t *testing.T) {
 			if tc.fail != nil {
 				tc.fail(&ops)
 			}
-			err := replaceFiles([]File{{first, []byte("new")}, {created, []byte("new")}, {stale, nil}, last}, ops)
+			_, err := replaceFiles([]File{{first, []byte("new")}, {created, []byte("new")}, {stale, nil}, last}, false, ops)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("error = %v, want one with %q", err, tc.want)
 			}
@@ -183,7 +231,7 @@ func TestReplaceFilesKeepsWhatItCannotPutBack(t *testing.T) {
 		}
 		return os.Rename(from, to)
 	}
-	err := replaceFiles([]File{{at("first.ts"), []byte("new")}, {at("created.ts"), []byte("new")}, {at("stale.ts"), nil}, {at("last.ts"), []byte("new")}}, ops)
+	_, err := replaceFiles([]File{{at("first.ts"), []byte("new")}, {at("created.ts"), []byte("new")}, {at("stale.ts"), nil}, {at("last.ts"), []byte("new")}}, false, ops)
 	if !errors.Is(err, failure) {
 		t.Fatalf("error = %v, want one about the disk", err)
 	}
@@ -222,10 +270,10 @@ func TestReplaceFilesKeepsWhatItCannotRead(t *testing.T) {
 	if _, err := os.ReadFile(first); err == nil {
 		t.Skip("this user reads every file")
 	}
-	if err := ReplaceFiles([]File{{first, []byte("new")}, {last, []byte("new")}}); err == nil {
+	if _, err := ReplaceFiles([]File{{first, []byte("new")}, {last, []byte("new")}}, false); err == nil {
 		t.Error("no error")
 	}
-	if err := ReplaceFiles([]File{{last, []byte("new")}}); err != nil {
+	if _, err := ReplaceFiles([]File{{last, []byte("new")}}, false); err != nil {
 		t.Errorf("a file alone: %v", err)
 	}
 	for _, path := range []string{first, last} {
@@ -285,7 +333,7 @@ func TestReplaceFilesReportsAFailedWrite(t *testing.T) {
 			}
 			for _, path := range []string{existing, created} {
 				*closed = false
-				err := replaceFiles([]File{{path, []byte("new")}}, ops)
+				_, err := replaceFiles([]File{{path, []byte("new")}}, false, ops)
 				for _, want := range tc.want {
 					if !errors.Is(err, want) {
 						t.Errorf("error = %v, want one that has %q", err, want)
@@ -315,7 +363,7 @@ func TestReplaceFilesReportsADirectoryItCannotSync(t *testing.T) {
 	ops.syncDirectory = func(string) error { return syncErr }
 	for _, name := range []string{"existing.ts", "created.ts"} {
 		path := filepath.Join(dir, name)
-		err := replaceFiles([]File{{path, []byte("new")}}, ops)
+		_, err := replaceFiles([]File{{path, []byte("new")}}, false, ops)
 		if !errors.Is(err, syncErr) || !strings.Contains(err.Error(), "replaced") {
 			t.Errorf("error = %v, want %v for a replaced file", err, syncErr)
 		}
@@ -363,7 +411,7 @@ func TestReplaceFilesReadersNeverSeePartialContent(t *testing.T) {
 		if i%2 == 0 {
 			payload = b
 		}
-		if err := ReplaceFiles([]File{{path, payload}}); err != nil {
+		if _, err := ReplaceFiles([]File{{path, payload}}, false); err != nil {
 			t.Fatalf("round %d: %v", i, err)
 		}
 	}
@@ -381,7 +429,7 @@ func TestReplaceFilesConcurrentWritersSamePath(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 16 {
 		wg.Go(func() {
-			if err := ReplaceFiles([]File{{path, fmt.Appendf(nil, "writer-%02d", i)}}); err != nil {
+			if _, err := ReplaceFiles([]File{{path, fmt.Appendf(nil, "writer-%02d", i)}}, false); err != nil {
 				t.Errorf("writer %d: %v", i, err)
 			}
 		})
@@ -406,12 +454,19 @@ func TestReplaceFilesTakesAPathOnce(t *testing.T) {
 		{{out, []byte("types")}, {out, nil}},
 		{{out, []byte("types")}, {link, []byte("schemas")}},
 	} {
-		if err := ReplaceFiles(files); err == nil || !strings.Contains(err.Error(), "two files") {
+		if _, err := ReplaceFiles(files, false); err == nil || !strings.Contains(err.Error(), "two files") {
 			t.Errorf("error = %v, want one about two files", err)
 		}
 		if got := readFiles(t, out); got[0] != "old" {
 			t.Errorf("content = %q, want the old one", got[0])
 		}
+	}
+	t.Chdir(view)
+	if _, err := ReplaceFiles([]File{{"out.ts", []byte("types")}, {filepath.Join(view, "out.ts"), nil}}, false); err == nil || !strings.Contains(err.Error(), "two files") {
+		t.Errorf("error = %v, want one about a relative path", err)
+	}
+	if got := readFiles(t, out); got[0] != "old" {
+		t.Errorf("content = %q, want the old one", got[0])
 	}
 }
 
@@ -427,7 +482,7 @@ func TestReplaceFilesFollowsLinks(t *testing.T) {
 			t.Skip(err)
 		}
 	}
-	if err := ReplaceFiles([]File{{at("generated.ts"), []byte("new")}, {at("dangling.ts"), []byte("created")}}); err != nil {
+	if _, err := ReplaceFiles([]File{{at("generated.ts"), []byte("new")}, {at("dangling.ts"), []byte("created")}}, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, link := range []string{"middle.ts", "generated.ts", "dangling.ts"} {
@@ -462,7 +517,7 @@ func TestReplaceFilesFollowsAsManyLinksAsLinux(t *testing.T) {
 				}
 				next = link
 			}
-			err := ReplaceFiles([]File{{next, []byte("new")}})
+			_, err := ReplaceFiles([]File{{next, []byte("new")}}, false)
 			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
 				t.Errorf("error = %v, want %q", err, tc.err)
 			}
@@ -479,7 +534,7 @@ func TestReplaceFilesRefusesALoopOfLinks(t *testing.T) {
 	if err := errors.Join(os.Symlink(b, a), os.Symlink(a, b)); err != nil {
 		t.Skip(err)
 	}
-	if err := ReplaceFiles([]File{{a, []byte("new")}}); err == nil || !strings.Contains(err.Error(), "too many levels of symbolic links") {
+	if _, err := ReplaceFiles([]File{{a, []byte("new")}}, false); err == nil || !strings.Contains(err.Error(), "too many levels of symbolic links") {
 		t.Errorf("error = %v, want one about the links", err)
 	}
 }
@@ -496,14 +551,14 @@ func TestReplaceFilesThroughALinkedDirectory(t *testing.T) {
 			t.Skip(err)
 		}
 	}
-	if err := ReplaceFiles([]File{{filepath.Join(dir, "link.ts"), []byte("new")}}); err != nil {
+	if _, err := ReplaceFiles([]File{{filepath.Join(dir, "link.ts"), []byte("new")}}, false); err != nil {
 		t.Fatal(err)
 	}
 	middle := filepath.Join(dir, "middle") + string(filepath.Separator)
-	if err := ReplaceFiles([]File{{middle + "../link.ts", []byte("new")}}); err != nil {
+	if _, err := ReplaceFiles([]File{{middle + "../link.ts", []byte("new")}}, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := ReplaceFiles([]File{{filepath.Join(dir, "lost.ts"), []byte("new")}}); err == nil {
+	if _, err := ReplaceFiles([]File{{filepath.Join(dir, "lost.ts"), []byte("new")}}, false); err == nil {
 		t.Error("no error for a link through a directory that is not there")
 	}
 	got := readFiles(t, filepath.Join(dir, "real", "out.ts"), filepath.Join(dir, "real", "linked.ts"), filepath.Join(dir, "out.ts"), filepath.Join(dir, "linked.ts"))
@@ -519,11 +574,11 @@ func TestReplaceFilesRefusesADirectory(t *testing.T) {
 	if err := os.Symlink("real", link); err != nil {
 		t.Skip(err)
 	}
-	if err := ReplaceFiles([]File{{filepath.Join(dir, "keep") + string(filepath.Separator), []byte("new")}}); err == nil {
+	if _, err := ReplaceFiles([]File{{filepath.Join(dir, "keep") + string(filepath.Separator), []byte("new")}}, false); err == nil {
 		t.Error("no error for a file with a separator at its end")
 	}
 	for _, file := range []File{{link, []byte("new")}, {link, nil}} {
-		if err := ReplaceFiles([]File{file}); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		if _, err := ReplaceFiles([]File{file}, false); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 			t.Errorf("error = %v for a link to a directory", err)
 		}
 	}
@@ -547,7 +602,7 @@ func TestReplaceFilesUnresolvableDestinations(t *testing.T) {
 					t.Skip(err)
 				}
 			}
-			if err := ReplaceFiles([]File{{path, []byte("new")}}); err == nil {
+			if _, err := ReplaceFiles([]File{{path, []byte("new")}}, false); err == nil {
 				t.Error("no error")
 			}
 			if left, err := filepath.Glob(filepath.Join(dir, ".*")); err != nil || len(left) > 0 {
@@ -560,7 +615,7 @@ func TestReplaceFilesUnresolvableDestinations(t *testing.T) {
 // Common filesystems allow 255 bytes, which the temporary name must not exceed.
 func TestReplaceFilesWithALongName(t *testing.T) {
 	path := filepath.Join(t.TempDir(), strings.Repeat("n", 250))
-	if err := ReplaceFiles([]File{{path, []byte("long")}}); err != nil {
+	if _, err := ReplaceFiles([]File{{path, []byte("long")}}, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := readFiles(t, path); got[0] != "long" {
@@ -570,13 +625,13 @@ func TestReplaceFilesWithALongName(t *testing.T) {
 }
 
 // Reading a pipe waits for a writer, and none may come.
-func TestFileIsCurrentReadsNoPipe(t *testing.T) {
+func TestIsCurrentReadsNoPipe(t *testing.T) {
 	pipe := filepath.Join(t.TempDir(), "pipe.ts")
 	if err := exec.Command("mkfifo", pipe).Run(); err != nil {
 		t.Skip(err)
 	}
 	current := make(chan bool, 1)
-	go func() { current <- File{pipe, []byte("new")}.IsCurrent() }()
+	go func() { current <- File{pipe, []byte("new")}.isCurrent() }()
 	select {
 	case got := <-current:
 		if got {

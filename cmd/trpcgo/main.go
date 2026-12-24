@@ -32,6 +32,7 @@ type generateOptions struct {
 	zodAllowUnknownFields bool
 	enums                 string
 	exportTypes           bool
+	keepCurrent           bool // whether to leave a file alone that would not change
 	stdout                io.Writer
 	stderr                io.Writer
 }
@@ -141,6 +142,7 @@ func watchGenerate(ctx context.Context, opts generateOptions) error {
 	defer func() { _ = source.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = source.Close() })()
 
+	opts.keepCurrent = true // A bundler would reload what is written again.
 	source.Next()
 	if err := generate(opts); err != nil {
 		return err
@@ -214,19 +216,24 @@ func generate(opts generateOptions) error {
 	} else if err != nil {
 		return err
 	}
-	zod := fsutil.File{Path: opts.zod, Data: rendered[codegen.ZodSchemas]}
-	outputs := []fsutil.File{{Path: opts.output, Data: rendered[codegen.Types]}, zod, {Path: opts.enums, Data: rendered[codegen.EnumValues]}}
-	stale := len(zod.Data) == 0 && !zod.IsCurrent()
 	if opts.output == "" {
 		if _, err := opts.stdout.Write(rendered[codegen.Types]); err != nil {
 			return fmt.Errorf("writing TypeScript output: %w", err)
 		}
 	}
-	if err := fsutil.ReplaceFiles(slices.DeleteFunc(outputs, func(file fsutil.File) bool { return file.Path == "" })); err != nil {
+	files := slices.DeleteFunc([]fsutil.File{
+		{Path: opts.output, Data: rendered[codegen.Types]},
+		{Path: opts.zod, Data: rendered[codegen.ZodSchemas]},
+		{Path: opts.enums, Data: rendered[codegen.EnumValues]},
+	}, func(file fsutil.File) bool { return file.Path == "" })
+	changed, err := fsutil.ReplaceFiles(files, opts.keepCurrent)
+	if err != nil {
 		return fmt.Errorf("writing output files: %w", err)
 	}
-	if stale {
-		fmt.Fprintf(opts.stderr, "Removed %s (no typed inputs)\n", zod.Path)
+	for _, file := range changed {
+		if len(file.Data) == 0 {
+			fmt.Fprintf(opts.stderr, "Removed %s (no typed inputs)\n", file.Path)
+		}
 	}
 	return nil
 }
