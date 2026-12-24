@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/befabri/trpcgo"
 	"github.com/befabri/trpcgo/internal/analysis"
@@ -522,7 +521,8 @@ func sizes(r *trpcgo.Router, options []Option) {
 // A function may call itself with a type that is always another one.
 func TestAnalyzeReadsEndlessTypeArguments(t *testing.T) {
 	t.Parallel()
-	dir := writeModule(t, map[string]string{"api.go": parserHeader, "endless.go": `package api
+	_, without := analyzeTimed(t, map[string]string{"api.go": parserHeader})
+	_, with := analyzeTimed(t, map[string]string{"api.go": parserHeader, "endless.go": `package api
 
 import (
 	"context"
@@ -564,12 +564,8 @@ func endless(r *trpcgo.Router) {
 	trpcgo.MustVoidQuery(r, "number", func(context.Context) (int, error) { return 0, nil }, fill(&n, 1, 1), trpcgo.WithOutputParser(nil))
 }
 `})
-	start := time.Now()
-	if _, err := analysis.Analyze([]string{"."}, dir, analysis.Options{}); err != nil {
-		t.Fatal(err)
-	}
-	if took := time.Since(start); took > 20*time.Second {
-		t.Errorf("the analysis took %s", took)
+	if with > 10*without {
+		t.Errorf("the analysis took %s, and %s without the calls", with, without)
 	}
 }
 

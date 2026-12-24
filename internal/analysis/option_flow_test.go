@@ -612,19 +612,33 @@ func Apply(t Transformer) { _, _ = t.Transform(nil, nil) }
 	}
 }
 
+// analyzeTimed returns the analysis of a module with files, and the time it took.
+// Only another time of the same test says whether that is long, as machines differ.
+func analyzeTimed(t *testing.T, files map[string]string) (*analysis.Result, time.Duration) {
+	t.Helper()
+	dir := writeModule(t, files)
+	start := time.Now()
+	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result, time.Since(start)
+}
+
 // A table has the options of many routes in one field, so each route may have
 // any of them.
 func TestAnalyzeReadsATableOfOptions(t *testing.T) {
 	t.Parallel()
 	const routes = 500
 	header, _, _ := strings.Cut(parserHeader, "var Public")
-	var table, handlers, registrations strings.Builder
-	for i := range routes {
-		fmt.Fprintf(&table, "\t{authed(logged(traced(keep[T%d]())))},\n", i)
-		fmt.Fprintf(&handlers, "\ntype T%[1]d struct{ F%[1]d int }\n\nfunc get%[1]d(context.Context) (T%[1]d, error) { panic(\"\") }\n", i)
-		fmt.Fprintf(&registrations, "\ttrpcgo.MustVoidQuery(r, \"r%[1]d\", get%[1]d, table[%[1]d].option)\n", i)
-	}
-	dir := writeModule(t, map[string]string{"api.go": header, "table.go": `package api
+	analyze := func(option string) (*analysis.Result, time.Duration) {
+		var table, handlers, registrations strings.Builder
+		for i := range routes {
+			fmt.Fprintf(&table, "\t{authed(logged(traced(keep[T%d]())))},\n", i)
+			fmt.Fprintf(&handlers, "\ntype T%[1]d struct{ F%[1]d int }\n\nfunc get%[1]d(context.Context) (T%[1]d, error) { panic(\"\") }\n", i)
+			fmt.Fprintf(&registrations, "\ttrpcgo.MustVoidQuery(r, \"r%[1]d\", get%[1]d, %[2]s)\n", i, fmt.Sprintf(option, i))
+		}
+		return analyzeTimed(t, map[string]string{"api.go": header, "table.go": `package api
 
 import (
 	"context"
@@ -645,13 +659,11 @@ var table = []struct{ option Option }{
 
 func setup(r *trpcgo.Router) {
 ` + registrations.String() + "}\n" + handlers.String()})
-	start := time.Now()
-	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
-	if err != nil {
-		t.Fatal(err)
 	}
-	if took := time.Since(start); took > 20*time.Second {
-		t.Errorf("the analysis took %s", took)
+	_, without := analyze("trpcgo.Use(same), trpcgo.WithMeta(%d)")
+	result, with := analyze("table[%d].option")
+	if with > 10*without {
+		t.Errorf("the analysis took %s, and %s without the table", with, without)
 	}
 	for i, p := range result.Procedures {
 		if got, want := types.TypeString(p.OutputType, func(*types.Package) string { return "" }), fmt.Sprintf("T%d", i); got != want {
@@ -689,12 +701,8 @@ func routes(r *trpcgo.Router) {
 		for i := range routes {
 			fmt.Fprintf(&source, "\ntype ID%d = string\n", i)
 		}
-		dir := writeModule(t, map[string]string{"api.go": header, "routes.go": source.String()})
-		start := time.Now()
-		if _, err := analysis.Analyze([]string{"."}, dir, analysis.Options{}); err != nil {
-			t.Fatal(err)
-		}
-		return time.Since(start)
+		_, took := analyzeTimed(t, map[string]string{"api.go": header, "routes.go": source.String()})
+		return took
 	}
 	without, with := analyze("trpcgo.Use(same)"), analyze(`options["r1"]`)
 	if with > 10*without {
