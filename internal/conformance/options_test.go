@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -51,19 +52,28 @@ func TestRandomOptions(t *testing.T) {
 	check := func(t *testing.T, kind random.OptionKind, names []string) {
 		t.Parallel()
 		found, reasons := outputTypes(t, dir, names)
-		refused.Add(int64(len(reasons)))
-		if kind == random.Known && len(reasons) > 0 {
-			t.Errorf("nothing hides an option of these procedures:\n%s", strings.Join(reasons, "\n"))
+		for path, want := range sent {
+			name, _, _ := strings.Cut(path, ".")
+			if !slices.Contains(names, name) {
+				continue
+			}
+			got, known := found[path]
+			switch {
+			case reasons[path] != "":
+				if refused.Add(1); kind == random.Known {
+					t.Errorf("nothing hides an option of this procedure:\n%s in\n%s", reasons[path], files[name+"/p.go"])
+				}
+			case !known:
+				t.Errorf("%s is not among what the analysis finds in\n%s", path, files[name+"/p.go"])
+			default:
+				if checked.Add(1); got != want {
+					t.Errorf("%s sends %s, and the analysis finds %s in\n%s", path, want, got, files[name+"/p.go"])
+				}
+			}
 		}
-		for path, got := range found {
-			want, ok := sent[path]
-			if !ok {
-				continue // Every call of it fails.
-			}
-			if checked.Add(1); got != want {
-				name, _, _ := strings.Cut(path, ".")
-				t.Errorf("%s sends %s, and the analysis finds %s in\n%s", path, want, got, files[name+"/p.go"])
-			}
+		// One that refuses everything is never wrong.
+		if len(reasons) > 100 && len(found) < len(reasons)/4 {
+			t.Errorf("the analysis refuses %d procedures and knows %d", len(reasons), len(found))
 		}
 	}
 	t.Run("programs", func(t *testing.T) {
@@ -145,16 +155,17 @@ func routerTypes(t *testing.T, dir string) map[string]string {
 
 // outputTypes returns the output types that the analysis finds in the packages of
 // dir with the given names, by path, and why it refuses the other procedures.
-func outputTypes(t *testing.T, dir string, names []string) (found map[string]string, reasons []string) {
+func outputTypes(t *testing.T, dir string, names []string) (found, reasons map[string]string) {
 	t.Helper()
 	patterns := make([]string, len(names))
 	for i, name := range names {
 		patterns[i] = "./" + name
 	}
+	reasons = make(map[string]string)
 	result, err := analysis.Analyze(patterns, dir, analysis.Options{})
 	if err != nil {
 		for _, match := range regexp.MustCompile(`(?m)^\s.*: the (?:options|types) of "((\w+)\.\w+)" (?:may hold|depend).*`).FindAllStringSubmatch(err.Error(), -1) {
-			reasons = append(reasons, match[0])
+			reasons[match[1]] = match[0]
 			file := filepath.Join(dir, match[2], "p.go")
 			source, err := os.ReadFile(file)
 			if err != nil {
@@ -179,12 +190,12 @@ func outputTypes(t *testing.T, dir string, names []string) (found map[string]str
 	return found, reasons
 }
 
-// plain returns the name of a type as go/types or reflect writes it without the
-// packages and the alias in it. Until Go 1.27, go/types wrote the empty interface
-// as any.
+// plain returns the name of a type as go/types or reflect writes it with the last
+// element of each package and without the alias in it. Until Go 1.27, go/types
+// wrote the empty interface as any.
 func plain(typ string) string {
-	typ = regexp.MustCompile(`[\w./-]*\.(\w+)`).ReplaceAllString(typ, "$1")
-	typ = regexp.MustCompile(`\bID\b`).ReplaceAllString(typ, "string")
+	typ = regexp.MustCompile(`[\w.-]+/`).ReplaceAllString(typ, "")
+	typ = regexp.MustCompile(`\w+\.ID\b`).ReplaceAllString(typ, "string")
 	return strings.NewReplacer("interface {}", "any", "interface{}", "any").Replace(typ)
 }
 
@@ -192,9 +203,9 @@ func plain(typ string) string {
 func TestPlainTypeNames(t *testing.T) {
 	t.Parallel()
 	for typ, want := range map[string]string{
-		"example.test/api/p3.Box[[]example.test/api/p3.User]": "Box[[]User]",
-		"p3.Box[[]example.test/api/p3.User]":                  "Box[[]User]",
-		"example.test/api/p3.Box[example.test/api/p3.ID]":     "Box[string]",
+		"example.test/api/p3.Box[[]example.test/api/p3.User]": "p3.Box[[]p3.User]",
+		"p3.Box[[]example.test/api/p3.User]":                  "p3.Box[[]p3.User]",
+		"example.test/api/p3.Box[example.test/api/p3.ID]":     "p3.Box[string]",
 		"interface {}": "any",
 		"interface{}":  "any",
 		"[]string":     "[]string",
