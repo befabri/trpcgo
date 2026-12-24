@@ -10,19 +10,25 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-func graphTypes(t testing.TB, source string) *types.Package {
+// graphTypes returns the package with a file for each of sources.
+func graphTypes(t testing.TB, sources ...string) *types.Package {
 	t.Helper()
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, "graph.go", "package graph\n"+source, 0)
-	if err != nil {
-		t.Fatal(err)
+	files := make([]*ast.File, len(sources))
+	// go/packages reads the files of a package in any order as well.
+	for i, source := range slices.Backward(sources) {
+		var err error
+		if files[i], err = parser.ParseFile(fset, "graph"+strconv.Itoa(i)+".go", "package graph\n"+source, 0); err != nil {
+			t.Fatal(err)
+		}
 	}
-	p, err := new(types.Config).Check("example.com/graph", fset, []*ast.File{f}, nil)
+	p, err := new(types.Config).Check("example.com/graph", fset, files, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1219,13 +1225,19 @@ func TestInstanceIDsMatchReflection(t *testing.T) {
 	}
 	m := NewMapper(nil)
 	m.Tree(pkg.Scope().Lookup("Input").Type())
-	if len(m.specializations) != len(want) {
-		t.Errorf("got %d distinct specializations, want %d", len(m.specializations), len(want))
+	names := make(map[string]string)
+	for _, d := range m.Defs() {
+		for _, instance := range d.Specializations {
+			names[instance.ID] = instance.Name
+		}
+	}
+	if len(names) != len(want) {
+		t.Errorf("got %d distinct specializations, want %d", len(names), len(want))
 	}
 	own := reflect.TypeFor[graphBase]().PkgPath() + "."
 	for _, typ := range want {
 		id := pkg.Path() + "." + strings.ReplaceAll(typ.Name(), own, pkg.Path()+".")
-		if d, ok := m.specializations[id]; !ok || d.Name != SpecializationName("graphBox", id) {
+		if names[id] != specializationName("graphBox", id) {
 			t.Errorf("missing specialization for %s", id)
 		}
 	}

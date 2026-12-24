@@ -14,27 +14,28 @@ import (
 	"github.com/befabri/trpcgo/internal/tstest"
 )
 
-func shortTypeName(id string) string { return id[strings.LastIndexByte(id, '.')+1:] }
-
-func typePackagePath(id string) string {
-	if i := strings.LastIndexByte(id, '.'); i >= 0 {
-		return id[:i]
+// uniqueNames returns the names of the types with the ids given, in that order.
+// An id is the path of a package and a name, with a number after a dot where a
+// function declares the type.
+func uniqueNames(ids ...string) map[string]string {
+	var declared []declaredType
+	for _, id := range ids {
+		dot := strings.LastIndexByte(id, '.')
+		name, _, _ := strings.Cut(id[dot+1:], "\u00b7")
+		declared = append(declared, declaredType{id, goName{id[:max(dot, 0)], name}})
 	}
-	return ""
+	return uniqueTypeNames(declared)
 }
 
 func TestUniqueTypeNamesFallsBackToSuffix(t *testing.T) {
-	ids := []string{"x/models.User", "y/models.User", "z/other.ModelsUser"}
-	short := func(id string) string { return id[strings.LastIndexByte(id, '.')+1:] }
-	pkg := func(id string) string { return id[:strings.LastIndexByte(id, '.')] }
-	got := UniqueTypeNames(ids, short, pkg)
+	got := uniqueNames("x/models.User", "y/models.User", "z/other.ModelsUser")
 	want := map[string]string{"x/models.User": "XModelsUser", "y/models.User": "YModelsUser", "z/other.ModelsUser": "ModelsUser"}
 	for id, name := range want {
 		if got[id] != name {
 			t.Errorf("%s = %q, want %q", id, got[id], name)
 		}
 	}
-	clash := UniqueTypeNames([]string{"models.User", "other.ModelsUser", "more/models.User"}, short, pkg)
+	clash := uniqueNames("models.User", "other.ModelsUser", "more/models.User")
 	seen := map[string]bool{}
 	for _, name := range clash {
 		if seen[name] {
@@ -50,18 +51,16 @@ func TestUniqueTypeNamesFallsBackToSuffix(t *testing.T) {
 // Functions of a package may declare types of one name. Only the first keeps it,
 // unless a package elsewhere has one as well.
 func TestUniqueTypeNamesInOnePackage(t *testing.T) {
-	pkg := func(id string) string { return id[:strings.LastIndexByte(id, '.')] }
-	short := func(id string) string {
-		name, _, _ := strings.Cut(id[strings.LastIndexByte(id, '.')+1:], "\u00b7")
-		return name
-	}
-	for _, want := range []map[string]string{
-		{"x/api.User": "User", "x/api.User\u00b72": "User2", "x/api.User\u00b73": "User3"},
-		{"x/api.User": "User", "x/api.User\u00b72": "User3", "z/api.User2": "User2"},
-		{"x/api.User": "ApiUser", "x/api.User\u00b72": "ApiUser2", "x/db.User": "DbUser"},
+	for _, tc := range []struct{ ids, want []string }{
+		{[]string{"x/api.User", "x/api.User\u00b72", "x/api.User\u00b73"}, []string{"User", "User2", "User3"}},
+		{[]string{"x/api.User", "x/api.User\u00b72", "z/api.User2"}, []string{"User", "User3", "User2"}},
+		{[]string{"x/api.User", "x/api.User\u00b72", "x/db.User"}, []string{"ApiUser", "ApiUser2", "DbUser"}},
 	} {
-		if got := UniqueTypeNames(slices.Collect(maps.Keys(want)), short, pkg); !maps.Equal(got, want) {
-			t.Errorf("got %v, want %v", got, want)
+		got := uniqueNames(tc.ids...)
+		for i, id := range tc.ids {
+			if got[id] != tc.want[i] {
+				t.Errorf("%s = %q, want %q", id, got[id], tc.want[i])
+			}
 		}
 	}
 }
@@ -69,7 +68,7 @@ func TestUniqueTypeNamesInOnePackage(t *testing.T) {
 // A Go type named after a TypeScript keyword, built-in or generated name takes
 // its package prefix, as a colliding type does, and the rest keep their names.
 func TestUniqueTypeNamesPrefixesReservedNames(t *testing.T) {
-	ids := []string{
+	got := uniqueNames(
 		"example.com/wire.Error",
 		"example.com/wire.Envelope",
 		"example.com/kinds.Record",
@@ -77,8 +76,7 @@ func TestUniqueTypeNamesPrefixesReservedNames(t *testing.T) {
 		"example.com/api.AppRouter",
 		"example.com/api.GoWire",
 		"Partial",
-	}
-	got := UniqueTypeNames(ids, shortTypeName, typePackagePath)
+	)
 	want := map[string]string{
 		"example.com/wire.Error":    "WireError",
 		"example.com/wire.Envelope": "Envelope",
@@ -99,7 +97,7 @@ func TestUniqueTypeNamesPrefixesReservedNames(t *testing.T) {
 // The type declared as WireError keeps that name, and the renamed wire.Error
 // takes a suffix.
 func TestUniqueTypeNamesReservedPrefixYieldsToDeclaredName(t *testing.T) {
-	got := UniqueTypeNames([]string{"example.com/wire.Error", "example.com/wire.WireError"}, shortTypeName, typePackagePath)
+	got := uniqueNames("example.com/wire.Error", "example.com/wire.WireError")
 	if got["example.com/wire.WireError"] != "WireError" || got["example.com/wire.Error"] != "WireError2" {
 		t.Errorf("names = %v, want WireError kept and Error as WireError2", got)
 	}
@@ -210,14 +208,13 @@ func TestTypeScriptIdentifier(t *testing.T) {
 }
 
 func TestUniqueTypeNamesEscapeWhatTypeScriptRejects(t *testing.T) {
-	ids := []string{
-		"example.com/a.T\u1C89",
+	got := uniqueNames(
 		"example.com/a.T_u1C89",
+		"example.com/a.T\u1C89",
 		"example.com/3d.Error",
 		"example.com/\u1C8Awire.Error",
 		"example.com/\u019Bwire.Record",
-	}
-	got := UniqueTypeNames(ids, shortTypeName, typePackagePath)
+	)
 	want := map[string]string{
 		// Two types of one package that escape to the same name stay apart.
 		"example.com/a.T\u1C89": "ExampleComAT_u1C892",

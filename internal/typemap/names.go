@@ -11,48 +11,55 @@ import (
 	"unicode/utf8"
 )
 
-// UniqueTypeNames assigns TypeScript names to the Go types identified by ids.
-// Types that share a short name are prefixed with title-cased package path
+// A goName is the name of a Go type and the path of its package.
+type goName struct{ pkgPath, name string }
+
+// A declaredType is a Go type that the generated files declare.
+type declaredType struct {
+	id string
+	goName
+}
+
+// uniqueTypeNames assigns a TypeScript name to each of declared, by its id.
+// Types that share a name are prefixed with title-cased package path
 // segments, from the last segment backwards until the group is distinct, so
 // a/models.User and b/models.User become AModelsUser and BModelsUser. A type
 // named after a reserved name is prefixed the same way, so wire.Error becomes
 // WireError. A prefixed name that still matches another type's name, or a
-// reserved one, takes a numeric suffix in sorted id order. So do types of one
-// name in a package, which its functions declare. Every name is an
+// reserved one, takes a numeric suffix in the order of declared. So do types of
+// one name in a package, which its functions declare. Every name is an
 // identifier TypeScript accepts, as [typeScriptIdentifier] makes it.
-func UniqueTypeNames(ids []string, shortName, pkgPath func(id string) string) map[string]string {
-	result := make(map[string]string, len(ids))
-	groups := make(map[string][]string)
-	for _, id := range ids {
-		name := typeScriptIdentifier(shortName(id))
-		groups[name] = append(groups[name], id)
+func uniqueTypeNames(declared []declaredType) map[string]string {
+	result := make(map[string]string, len(declared))
+	groups := make(map[string][]declaredType)
+	for _, t := range declared {
+		name := typeScriptIdentifier(t.name)
+		groups[name] = append(groups[name], t)
 	}
-	goName := func(id string) string { return pkgPath(id) + "." + shortName(id) }
 	renamed := make(map[string]bool)
 	for name, group := range groups {
-		slices.Sort(group)
-		oneName := !slices.ContainsFunc(group, func(id string) bool { return goName(id) != goName(group[0]) })
+		oneName := !slices.ContainsFunc(group, func(t declaredType) bool { return t.goName != group[0].goName })
 		if oneName && !reservedTypeNames[name] {
-			for i, id := range group {
-				result[id], renamed[id] = name, i > 0
+			for i, t := range group {
+				result[t.id], renamed[t.id] = name, i > 0
 			}
 			continue
 		}
 		for depth := 1; ; depth++ {
 			candidates := make(map[string]string, len(group))
-			owners := make(map[string]string, len(group)) // the Go name behind each candidate
+			owners := make(map[string]goName, len(group)) // by candidate
 			distinct, deeper := true, false
-			for _, id := range group {
-				segments := packageNameSegments(pkgPath(id))
+			for _, t := range group {
+				segments := packageNameSegments(t.pkgPath)
 				if depth < len(segments) {
 					deeper = true
 				}
 				candidate := strings.Join(segments[max(0, len(segments)-depth):], "") + name
-				candidates[id] = candidate
-				if owner, taken := owners[candidate]; taken && owner != goName(id) {
+				candidates[t.id] = candidate
+				if owner, taken := owners[candidate]; taken && owner != t.goName {
 					distinct = false
 				}
-				owners[candidate] = goName(id)
+				owners[candidate] = t.goName
 			}
 			if distinct || !deeper {
 				for id, candidate := range candidates {
@@ -64,21 +71,22 @@ func UniqueTypeNames(ids []string, shortName, pkgPath func(id string) string) ma
 		}
 	}
 	// A type that keeps its own short name wins over a renamed one.
-	ordered := slices.SortedFunc(maps.Keys(result), func(a, b string) int {
-		return cmp.Or(cmp.Compare(boolRank(renamed[a]), boolRank(renamed[b])), cmp.Compare(a, b))
+	ordered := slices.Clone(declared)
+	slices.SortStableFunc(ordered, func(a, b declaredType) int {
+		return cmp.Compare(boolRank(renamed[a.id]), boolRank(renamed[b.id]))
 	})
 	used := maps.Clone(reservedTypeNames)
-	for _, id := range ordered {
+	for _, t := range ordered {
 		// A package prefix can begin with a digit.
-		name := typeScriptIdentifier(result[id])
-		result[id] = name
+		name := typeScriptIdentifier(result[t.id])
+		result[t.id] = name
 		if !used[name] {
 			used[name] = true
 			continue
 		}
 		for n := 2; ; n++ {
 			if candidate := name + strconv.Itoa(n); !used[candidate] {
-				result[id] = candidate
+				result[t.id] = candidate
 				used[candidate] = true
 				break
 			}

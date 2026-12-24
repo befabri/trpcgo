@@ -29,6 +29,11 @@ type List[T any] struct {
 	Items []T `tstype:"ReadonlyArray<T>"`
 }
 
+// Pair has a tag that names both of its arguments.
+type Pair[A, B any] = struct {
+	Both any `tstype:"[A, B]"`
+}
+
 func First(r *trpcgo.Router) {
 	type Input struct{ ID int }
 	type Row struct{ Number int }
@@ -43,6 +48,16 @@ func Second(r *trpcgo.Router) {
 	type Status string
 	trpcgo.MustQuery(r, "second", func(context.Context, Input) (Page[Row, Status], error) { return Page[Row, Status]{}, nil })
 	trpcgo.MustVoidQuery(r, "secondRows", func(context.Context) (List[Keyed[*Row]], error) { return List[Keyed[*Row]]{}, nil })
+}
+
+func Nested(r *trpcgo.Router) {
+	type Row struct{ Outer bool }
+	type Outer struct{ Row Row }
+	{
+		type Row struct{ Inner bool }
+		type Inner struct{ Row Row }
+		trpcgo.MustVoidQuery(r, "nested", func(context.Context) (Pair[Outer, Inner], error) { return Pair[Outer, Inner]{}, nil })
+	}
 }
 
 func Outside(r *trpcgo.Router) {

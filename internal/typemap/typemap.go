@@ -124,13 +124,13 @@ type Field struct {
 // Mapper maps Go types to TypeScript types and collects interface definitions.
 type Mapper struct {
 	validation      *ValidationProgram
-	defs            map[string]TypeDef        // key = TypeID (fully-qualified)
-	seen            map[string]bool           // key = TypeID (fully-qualified)
-	names           map[string]string         // TypeID → short name (for display name resolution)
-	declared        map[string]types.Object   // by the identity typeID gives
-	metas           map[string]TypeMeta       // AST metadata keyed by TypeID
-	resolved        map[string]string         // cached: TypeID → display name
-	specializations map[string]specialization // Fully qualified instantiated type → concrete schema definition.
+	ids             map[types.Object]string   // what typeID returns
+	defs            map[string]TypeDef        // by typeID
+	seen            map[string]bool           // by typeID
+	names           map[string]types.Object   // by typeID, of what needs a name in TypeScript
+	metas           map[string]TypeMeta       // AST metadata by TypeID
+	resolved        map[string]string         // cached: what displayNames returns
+	specializations map[string]specialization // by instanceID, the concrete schema definitions
 
 	// expansions holds the generic alias instances a tag names as an
 	// argument, by [Ref.Instance], with what each stands for.
@@ -246,8 +246,12 @@ func SubscriptionEvent(data Type) Type {
 	return Object{Fields: []Field{{Name: "id", Tree: Prim{Name: "string"}}, {Name: "data", Tree: data}}}
 }
 
-// displayNames maps each TypeID to its display name, as UniqueTypeNames
-// assigns them.
+// displayNames maps the ID of each declaration and of each generic instance to
+// its display name, as uniqueTypeNames assigns them.
+//
+// Other files import these names. Types of one name that functions declare are
+// numbered in the order of the source, which is that of their IDs, so none is
+// renamed when a function is added below the others.
 func (m *Mapper) displayNames() map[string]string {
 	if m.resolved != nil {
 		return m.resolved
@@ -258,19 +262,22 @@ func (m *Mapper) displayNames() map[string]string {
 	for mapped := -1; mapped != len(m.specializations); {
 		mapped = len(m.specializations)
 		for _, id := range slices.Sorted(maps.Keys(m.specializations)) {
-			if args := m.specializations[id].args; args != nil {
-				for arg := range args.Types() {
-					m.Tree(arg)
-				}
+			for arg := range m.specializations[id].typ.TypeArgs().Types() {
+				m.Tree(arg)
 			}
 		}
 	}
-	m.resolved = UniqueTypeNames(slices.Sorted(maps.Keys(m.names)), func(id string) string { return m.names[id] }, func(id string) string {
-		if def, ok := m.defs[id]; ok && def.PkgPath != "" {
-			return def.PkgPath
-		}
-		return strings.TrimSuffix(id, "."+m.names[id])
-	})
+	var declared []declaredType
+	for id, obj := range m.names {
+		declared = append(declared, declaredType{id, goName{pkgPath(obj), obj.Name()}})
+	}
+	ids := m.numberedIDs()
+	for id, instance := range m.specializations {
+		obj := instance.typ.Obj()
+		declared = append(declared, declaredType{id, goName{pkgPath(obj), specializationName(obj.Name(), ids.of(instance.typ))}})
+	}
+	slices.SortFunc(declared, func(a, b declaredType) int { return cmp.Compare(a.id, b.id) })
+	m.resolved = uniqueTypeNames(declared)
 	return m.resolved
 }
 
@@ -280,10 +287,10 @@ func NewMapper(metas map[string]TypeMeta) *Mapper {
 		metas = make(map[string]TypeMeta)
 	}
 	return &Mapper{
+		ids:             make(map[types.Object]string),
 		defs:            make(map[string]TypeDef),
 		seen:            make(map[string]bool),
-		names:           make(map[string]string),
-		declared:        make(map[string]types.Object),
+		names:           make(map[string]types.Object),
 		metas:           metas,
 		specializations: make(map[string]specialization),
 		expansions:      make(map[string]Ref),
@@ -358,10 +365,10 @@ hits:
 	return tree
 }
 
-// Only the mapper needs the Go type arguments of an instance.
+// Only the mapper needs the Go type of an instance.
 type specialization struct {
 	TypeDef
-	args *types.TypeList
+	typ *types.Named
 }
 
 // Defs returns all collected TypeScript type definitions, sorted by name.
@@ -428,8 +435,8 @@ func (m *Mapper) shared(origins map[string]TypeDef, display map[string]string) (
 			m.passTag(shared, name, openBound(bound))
 		}
 		b := tagBinder{passed: passed, argument: func(name string) Type {
-			if i := slices.Index(origin.TypeParams, name); i >= 0 && name != "_" && i < instance.args.Len() {
-				return ResolveType(m.tagArgument(m.Tree(instance.args.At(i))), display)
+			if i := slices.Index(origin.TypeParams, name); i >= 0 && name != "_" && i < instance.typ.TypeArgs().Len() {
+				return ResolveType(m.tagArgument(m.Tree(instance.typ.TypeArgs().At(i))), display)
 			}
 			return nil
 		}}
@@ -614,9 +621,10 @@ func (m *Mapper) kindShape(t types.Type, written bool) Type {
 	return Prim{Name: "unknown"}
 }
 
-// ref returns a reference to the declaration id, written name.
-func (m *Mapper) ref(id, name string, args ...Type) Ref {
-	m.names[id] = name
+// ref returns a reference to the declaration of obj.
+func (m *Mapper) ref(obj types.Object, args ...Type) Ref {
+	id := m.typeID(obj)
+	m.names[id] = obj
 	m.resolved = nil
 	return Ref{ID: id, Args: args}
 }
@@ -679,22 +687,22 @@ func (m *Mapper) namedTree(t *types.Named, written bool) Type {
 	}
 	if _, ok := underlying.(*types.Struct); ok {
 		m.resolveStructDef(id, name, t)
-		return m.ref(id, name)
+		return m.ref(obj)
 	}
 	if meta, ok := m.metas[id]; ok {
 		if len(meta.ConstValues) > 0 {
 			m.registerUnion(id, name, meta, obj)
-			return m.ref(id, name)
+			return m.ref(obj)
 		}
 		if meta.IsAlias {
 			m.registerAlias(id, name, underlying, meta, obj)
-			return m.ref(id, name)
+			return m.ref(obj)
 		}
 	}
 	switch underlying.(type) {
 	case *types.Map, *types.Slice, *types.Array, *types.Pointer:
 		m.registerAlias(id, name, underlying, m.metas[id], obj)
-		return m.ref(id, name)
+		return m.ref(obj)
 	}
 	return m.shape(underlying, written)
 }
@@ -789,7 +797,7 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 			m.aliasTree(origin, false)
 		}
 		if written && meta.IsAlias {
-			ref := m.ref(id, name, m.typeArguments(t.TypeArgs())...)
+			ref := m.ref(obj, m.typeArguments(t.TypeArgs())...)
 			ref.Alias, ref.Instance = true, m.aliasInstanceID(t)
 			return ref
 		}
@@ -798,7 +806,7 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 		if !meta.IsAlias {
 			return rhs
 		}
-		ref := m.ref(id, name, m.typeArguments(t.TypeArgs())...)
+		ref := m.ref(obj, m.typeArguments(t.TypeArgs())...)
 		ref.Alias, ref.Instance = true, m.aliasInstanceID(t)
 		ref.Zod = rhs
 		return ref
@@ -807,7 +815,7 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 		return expandedFrom(m.shape(t.Rhs(), written), nil)
 	}
 	m.registerAlias(id, name, t.Rhs(), meta, obj)
-	ref := m.ref(id, name)
+	ref := m.ref(obj)
 	if written {
 		return ref
 	}

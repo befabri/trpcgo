@@ -923,6 +923,7 @@ export const second: [In['second'], Out['second']] = [{ Name: '' }, { Items: [{ 
 export const outside: [In['outside'], Out['outside']] = [{ Flag: true }, { Items: [{ Flag: true }], Status: 'open' }];
 export const firstRows: Out['firstRows'] = { Items: [{ Key: '', Value: { Number: 1 } }] };
 export const secondRows: Out['secondRows'] = { Items: [{ Key: '', Value: { Text: '' } }] };
+export const nested: Out['nested'] = { Both: [{ Row: { Outer: true } }, { Row: { Inner: true } }] };
 `}, nil)
 	for _, schema := range []string{"InputSchema", "Input2Schema", "Input3Schema"} {
 		if !strings.Contains(schemas.String(), "export const "+schema+" = ") {
@@ -1597,11 +1598,11 @@ func TestGeneratedDeclarationsAreReserved(t *testing.T) {
 			t.Fatalf("extraction missed %s, found %v", want, own)
 		}
 	}
-	short := func(id string) string { return id[strings.LastIndexByte(id, '.')+1:] }
-	pkg := func(id string) string { return id[:strings.LastIndexByte(id, '.')] }
+	pkg := types.NewPackage("example.com/models", "models")
 	for _, name := range own {
-		id := "example.com/models." + name
-		if got := typemap.UniqueTypeNames([]string{id}, short, pkg)[id]; got == name {
+		mapper := typemap.NewMapper(nil)
+		named := types.NewNamed(types.NewTypeName(token.NoPos, pkg, name, nil), new(types.Struct), nil)
+		if got := typemap.Print(mapper.Resolve(mapper.Tree(named))); got == name {
 			t.Errorf("generated files declare %s, but a Go type may still take that name", name)
 		}
 	}

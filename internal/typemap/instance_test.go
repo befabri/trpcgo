@@ -1,8 +1,11 @@
 package typemap
 
 import (
+	"fmt"
 	"go/types"
+	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -55,5 +58,58 @@ func TestAliasInstancesAreToldApart(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("the tags have the arguments\n%q, want\n%q", got, want)
+	}
+}
+
+// Other files import the names of types and schemas. Those of types that
+// functions declare follow the source, so that they do not change with the
+// procedure that comes first, or when somebody adds a function at the end.
+func TestTypesOfFunctionsAreNumberedInSourceOrder(t *testing.T) {
+	const generic = "type Page[T any] struct{ Items []T }\n"
+	source := func(first, last int) string {
+		var functions strings.Builder
+		for i := first; i <= last; i++ {
+			fmt.Fprintf(&functions, "func f%d() { type Row struct{ F%d int }; type Rows struct{ Page Page[Row] } }\n", i, i)
+		}
+		return functions.String()
+	}
+	// names returns those of the type Row of each function and of the schema of a
+	// page of them.
+	names := func(pkg *types.Package, functions int) []string {
+		m := NewMapper(nil)
+		pages := make([]Type, functions)
+		for _, i := range rand.Perm(functions) {
+			rows := declaredIn(pkg, fmt.Sprintf("f%d", i+1), "Rows").Underlying().(*types.Struct)
+			pages[i] = m.Tree(rows.Field(0).Type())
+		}
+		if row := pkg.Scope().Lookup("Row"); row != nil {
+			m.Tree(row.Type())
+		}
+		names := make([]string, functions)
+		for i, page := range pages {
+			page := m.Resolve(page).(Ref)
+			names[i] = Print(page.Args[0]) + " " + page.Zod.(Ref).Name
+		}
+		return names
+	}
+	want := names(graphTypes(t, generic+source(1, 5), source(6, 12)), 12)
+	for i, name := range want {
+		row, id := "Row", "example.com/graph.Row"
+		if i > 0 {
+			row, id = fmt.Sprintf("Row%d", i+1), fmt.Sprintf("%s\u00b7%d", id, i+1)
+		}
+		if schema := specializationName("Page", "example.com/graph.Page["+id+"]"); name != row+" "+schema {
+			t.Errorf("the names of type %d are %s, want %s %s", i+1, name, row, schema)
+		}
+	}
+	// What no procedure needs does not count, and only moves the others.
+	more := graphTypes(t, generic+"func unused() { type Row int }\n"+source(1, 5), source(6, 13))
+	for range 5 {
+		if got := names(more, 13); !slices.Equal(got[:12], want) {
+			t.Fatalf("a function at the end changes the names\n%q to\n%q", want, got)
+		}
+	}
+	if got := names(graphTypes(t, "type Row struct{}\n"+generic+source(1, 2)), 2); !strings.HasPrefix(got[0], "Row2 ") || !strings.HasPrefix(got[1], "Row3 ") {
+		t.Errorf("the types of functions take the name of that of the package: %q", got)
 	}
 }

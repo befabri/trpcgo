@@ -543,19 +543,17 @@ func refersTo(t types.Type, match func(types.Type) bool, deep bool, seen map[typ
 	return false
 }
 
-func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string) {
+func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref) {
 	id := m.instanceID(t)
 	if _, exists := m.specializations[id]; exists {
 		return
 	}
 	t = m.sharedInstance(t)
 	instance.Args = m.typeArguments(t.TypeArgs())
-	name = SpecializationName(name, id)
 	m.specializations[id] = specialization{} // Register before walking a recursive body.
 	defer m.definitionScope()()
-	m.names[id] = name
 	m.resolved = nil
-	d := TypeDef{ID: id, Name: name, PkgPath: pkgPath(t.Obj()), PkgName: pkgName(t.Obj()), Kind: TypeDefInterface, Instance: instance}
+	d := TypeDef{ID: id, PkgPath: pkgPath(t.Obj()), PkgName: pkgName(t.Obj()), Kind: TypeDefInterface, Instance: instance}
 	meta := m.metas[instance.ID]
 	d.Comment = meta.Comment
 	if st, ok := t.Underlying().(*types.Struct); ok {
@@ -565,7 +563,7 @@ func (m *Mapper) resolveSpecialization(t *types.Named, instance Ref, name string
 		m.describing.Set(t, true) // As in registerAlias.
 		d.Alias = m.body(t.Underlying())
 	}
-	m.specializations[id] = specialization{d, t.TypeArgs()}
+	m.specializations[id] = specialization{d, t}
 }
 
 // sharedInstance returns t, an instance whose schema and declaration every
@@ -825,32 +823,28 @@ func joinBounds(a, b Type) Type {
 	return openBound(set.typeScript())
 }
 
-// SpecializationName returns the schema name of id, an instantiation of the
-// generic type name. It depends on id alone, whatever the traversal order.
-func SpecializationName(name, id string) string {
-	return name + specializationSuffix(id)
-}
-
-func specializationSuffix(id string) string {
+// specializationName returns the name of the schema for an instantiation of the
+// generic type name. id is the one that numberedIDs gives it.
+func specializationName(name, id string) string {
 	digest := sha256.Sum256([]byte(id))
-	return fmt.Sprintf("_%x", digest[:8])
+	return fmt.Sprintf("%s_%x", name, digest[:8])
 }
 
 // instanceTree is the tree of a generic instance. Its schema type is its
 // specialization, or the bare origin for an instance over a basic type.
 func (m *Mapper) instanceTree(t *types.Named) Type {
 	origin := t.Origin()
-	originID, name := m.typeID(origin.Obj()), origin.Obj().Name()
+	originID := m.typeID(origin.Obj())
 	m.namedTree(origin, false)
 	if !m.seen[originID] {
 		return m.Tree(t.Underlying())
 	}
-	ref := m.ref(originID, name, m.typeArguments(t.TypeArgs())...)
+	ref := m.ref(origin.Obj(), m.typeArguments(t.TypeArgs())...)
 	switch {
 	case basicInstance(t):
 		ref.Zod = Ref{ID: originID}
 	case !ContainsTypeParameter(t):
-		m.resolveSpecialization(t, ref, name)
+		m.resolveSpecialization(t, ref)
 		id := m.instanceID(t)
 		ref.Zod = Ref{ID: id}
 	}

@@ -94,7 +94,7 @@ Generated `trpc.ts` includes:
 - Exported `AppRouter`.
 - `RouterInputs` and `RouterOutputs` helpers when procedures exist.
 
-Each Go type keeps its name unless the name is taken: when two packages declare the same name, or the name is a TypeScript keyword, a built-in type such as `Record` or `Error`, or one trpcgo declares, such as `AppRouter`. A taken name gets a prefix from its package path: `wire.Error` generates `WireError`, and `a/models.User` and `b/models.User` generate `AModelsUser` and `BModelsUser`.
+Each Go type keeps its name unless the name is taken: when two packages declare the same name, or the name is a TypeScript keyword, a built-in type such as `Record` or `Error`, or one trpcgo declares, such as `AppRouter`. A taken name gets a prefix from its package path: `wire.Error` generates `WireError`, and `a/models.User` and `b/models.User` generate `AModelsUser` and `BModelsUser`. Types of one name in functions of a package get numbers in the order of the source: `Input`, `Input2`, `Input3`.
 
 A type that marshals itself is typed by its methods, not by its Go fields. With `MarshalText`, as `uuid.UUID` and `netip.Addr` have, it is a `string`, also as a map key. With `MarshalJSON`, as `decimal.Decimal` has, it is `unknown`, because only the method knows what it writes. Say more with a [`tstype` tag](/struct-tags/#typescript-overrides) on the field:
 

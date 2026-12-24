@@ -2,7 +2,10 @@ package typemap
 
 import (
 	"cmp"
+	"fmt"
 	"go/types"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -34,21 +37,47 @@ func (ids typeIDs) instance(obj *types.TypeName, args *types.TypeList) string {
 	return id + "[" + strings.Join(list, ",") + "]"
 }
 
-// typeID is TypeID, but tells apart two types of one name that functions of a
-// package declare, and such a type from one that the package declares itself.
+// typeID is TypeID with the place of the declaration for a type that a function
+// declares: functions of a package may each declare one of the same name, and the
+// package another. IDs sort in the order of the source.
 func (m *Mapper) typeID(obj types.Object) string {
-	name := TypeID(obj)
-	if pkg := obj.Pkg(); pkg != nil && m.declared[name] == nil {
-		if _, ok := pkg.Scope().Lookup(obj.Name()).(*types.TypeName); ok {
-			m.declared[name] = pkg.Scope().Lookup(obj.Name())
+	id, known := m.ids[obj]
+	if !known {
+		id = TypeID(obj) + placeInFunction(obj)
+		m.ids[obj] = id
+	}
+	return id
+}
+
+// placeInFunction returns the file of obj in its package and the offset there if
+// a function declares it, and "" otherwise.
+func placeInFunction(obj types.Object) string {
+	pkg, file := obj.Pkg(), obj.Parent()
+	if pkg == nil || file == nil || file == pkg.Scope() {
+		return ""
+	}
+	for file.Parent() != pkg.Scope() {
+		file = file.Parent()
+	}
+	return fmt.Sprintf("\u00b7%05d.%09d", slices.Index(slices.Collect(pkg.Scope().Children()), file), obj.Pos()-file.Pos())
+}
+
+// numberedIDs returns the IDs that the names of schemas are made from. The place
+// of a type changes with every edit above it, so types of one name have a number
+// here, as in displayNames.
+func (m *Mapper) numberedIDs() typeIDs {
+	numbered, count := make(map[types.Object]string, len(m.ids)), make(map[string]int)
+	for _, obj := range slices.SortedFunc(maps.Keys(m.ids), func(a, b types.Object) int { return cmp.Compare(m.ids[a], m.ids[b]) }) {
+		if obj.(*types.TypeName).IsAlias() {
+			continue // An instance has what the alias stands for.
+		}
+		id := TypeID(obj)
+		numbered[obj] = id
+		if count[id]++; count[id] > 1 {
+			numbered[obj] += "\u00b7" + strconv.Itoa(count[id]) // as Go writes such a name
 		}
 	}
-	id := name
-	for n := 2; cmp.Or(m.declared[id], obj) != obj; n++ {
-		id = name + "\u00b7" + strconv.Itoa(n) // Go writes such a name with a dot, too.
-	}
-	m.declared[id] = obj
-	return id
+	return typeIDs{declared: func(obj types.Object) string { return numbered[obj] }}
 }
 
 func (m *Mapper) instanceID(t *types.Named) string { return typeIDs{declared: m.typeID}.of(t) }

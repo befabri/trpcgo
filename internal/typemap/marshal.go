@@ -338,7 +338,7 @@ func (m *Mapper) ownShape(t types.Type, form JSONForm, written bool) Type {
 			def.Alias = def.Read
 			m.defs[id] = def
 		}
-		return m.ref(id, name)
+		return m.ref(named.Obj())
 	}
 	tree := m.kindShape(named, written)
 	ref, ok := tree.(Ref)
@@ -350,7 +350,7 @@ func (m *Mapper) ownShape(t types.Type, form JSONForm, written bool) Type {
 		form.Declare(&def, facts)
 		m.defs[id] = def
 	}
-	if instance, ok := m.specializations[m.instanceID(named)]; ok && instance.args != nil && instance.Read == nil {
+	if instance, ok := m.specializations[m.instanceID(named)]; ok && instance.typ != nil && instance.Read == nil {
 		form.Declare(&instance.TypeDef, facts)
 		m.specializations[m.instanceID(named)] = instance
 	}
