@@ -35,7 +35,9 @@ type Watcher struct {
 	cancel  context.CancelFunc
 	mu      sync.Mutex // held to add watches, so that none is added after Close
 	watcher *fsnotify.Watcher
-	started bool
+	// addWatch is watcher.Add, which a test replaces.
+	addWatch func(dir string) error
+	started  bool
 	// unsettled is set if new source kept appearing during the last pass, which
 	// may have missed some. The next one waits for no edit.
 	unsettled bool
@@ -80,6 +82,7 @@ func New(dir string, patterns []string, logf func(format string, args ...any), f
 	if w.watcher, err = fsnotify.NewWatcher(); err != nil {
 		return nil, err
 	}
+	w.addWatch = w.watcher.Add
 	w.ctx, w.cancel = context.WithCancel(context.Background())
 	w.reports.ready, w.reports.ended = make(chan struct{}, 1), make(chan struct{})
 	go w.receive()

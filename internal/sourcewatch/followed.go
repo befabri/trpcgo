@@ -121,7 +121,7 @@ func (w *Watcher) watchFresh() {
 	fresh := w.fresh
 	w.fresh = nil
 	for _, dir := range fresh {
-		err := w.watcher.Add(dir)
+		err := w.addWatch(dir)
 		if err == nil || !w.source[dir] || errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -158,7 +158,9 @@ func (w *Watcher) locate() (needed, trees, files []string) {
 	workspace := ""
 	for i, file := range goOutput(w.ctx, w.dir, "env", "GOMOD", "GOWORK") {
 		if filepath.IsAbs(file) && file != os.DevNull {
-			files = append(files, file)
+			// "go mod vendor" writes the list of modules last, and the source does
+			// not load before.
+			files = append(files, file, filepath.Join(filepath.Dir(file), "vendor", "modules.txt"))
 			if i == 1 {
 				workspace = file
 			}
@@ -228,8 +230,9 @@ func (w *Watcher) addPath(path string) {
 func (w *Watcher) addFile(path string) {
 	w.addPath(path)
 	if file, err := filepath.EvalSymlinks(path); err == nil {
-		w.files[file] = true
+		path = file
 	}
+	w.files[path] = true
 }
 
 // addSource adds the Go files in dir, and those elsewhere that they link to.

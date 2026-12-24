@@ -537,6 +537,70 @@ func TestWatcherFollowsModuleFiles(t *testing.T) {
 	}
 }
 
+// After "go get" nothing loads until "go mod vendor" has run, which writes the
+// list of modules last. "go work vendor" does the same beside go.work.
+func TestWatcherFollowsVendoredModules(t *testing.T) {
+	for _, tc := range []struct {
+		command, vendor, modules string
+		workspace                map[string]string
+	}{
+		{command: "go mod vendor", vendor: "vendor"},
+		{command: "go work vendor", vendor: "../vendor", modules: "## workspace\n", workspace: map[string]string{"../go.work": "go 1.26\n\nuse ./app\n"}},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			t.Parallel()
+			dir := writeSourceModules(t)
+			vendor := filepath.Join(dir, filepath.FromSlash(tc.vendor))
+			vendored := func(version string) {
+				modtest.WriteFiles(t, vendor, map[string]string{"example.com/dep/dep.go": "package dep\n"})
+				modtest.WriteFiles(t, vendor, map[string]string{"modules.txt": tc.modules + "# example.com/dep " + version + "\n## explicit\nexample.com/dep\n"})
+			}
+			requires := func(version string) {
+				modtest.WriteFiles(t, dir, map[string]string{"go.mod": "module example.com/app\n\ngo 1.26\n\nrequire example.com/dep " + version + "\n"})
+			}
+			modtest.WriteFiles(t, dir, map[string]string{"api/api.go": "package api\n\nimport _ \"example.com/dep\"\n"})
+			modtest.WriteFiles(t, dir, tc.workspace)
+			requires("v1.0.0")
+			vendored("v1.0.0")
+			w, _ := watchSource(t, dir, "./api")
+			requires("v1.1.0")
+			next(t, w, "go get")
+			vendored("v1.1.0")
+			next(t, w, tc.command)
+			if err := os.RemoveAll(vendor); err != nil {
+				t.Fatal(err)
+			}
+			next(t, w, "the removal of the vendored modules")
+			vendored("v1.1.0")
+			next(t, w, tc.command+" again")
+		})
+	}
+}
+
+// That list may be written after the watcher has looked for it and before its
+// directory is watched.
+func TestWatcherSeesModulesVendoredWhileItLooks(t *testing.T) {
+	dir := writeSourceModules(t)
+	modtest.WriteFiles(t, dir, map[string]string{"later/later.go": "package later\n"})
+	w, _ := watchSource(t, dir, "./api")
+	vendor := filepath.Join(dir, "vendor")
+	w.addWatch = func(dir string) error {
+		if dir == vendor {
+			modtest.WriteFiles(t, dir, map[string]string{"modules.txt": "# example.com/dep v1.0.0\n## explicit\nexample.com/dep\n"})
+		}
+		return w.watcher.Add(dir)
+	}
+	modtest.WriteFiles(t, dir, map[string]string{
+		"go.mod":                        "module example.com/app\n\ngo 1.26\n\nrequire example.com/dep v1.0.0\n",
+		"vendor/example.com/dep/dep.go": "package dep\n",
+		"api/api.go":                    "package api\n\nimport (\n\t_ \"example.com/app/later\"\n\t_ \"example.com/dep\"\n)\n",
+	})
+	next(t, w, "go get")
+	if later := filepath.Join(dir, "later"); !w.source[later] || !slices.Contains(w.watcher.WatchList(), later) {
+		t.Errorf("%s is not watched: %v", later, w.watcher.WatchList())
+	}
+}
+
 // While go.mod does not parse nothing loads, which must not lose the source.
 func TestWatcherKeepsItsSourceWhileNothingLoads(t *testing.T) {
 	dir := writeSourceModules(t)
