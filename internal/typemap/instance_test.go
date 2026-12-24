@@ -123,6 +123,31 @@ func TestTypesOfFunctionsAreNumberedInSourceOrder(t *testing.T) {
 	}
 }
 
+// Files that import a schema break when its name changes. Only a literal pins the
+// digest in the name of an instance.
+func TestSchemaNamesOfInstancesStay(t *testing.T) {
+	pkg := graphTypes(t, `
+type Row struct{ N int }
+type Page[T any] struct{ Items []T }
+type Pair[K, V any] struct{ Key K; Value V }
+var rows struct{ Page Page[Row] }
+var pairs struct{ Page Pair[int8, map[string]*Row] }
+func first() { type Draft struct{ A int }; type Drafts struct{ Page Page[Draft] } }
+func second() { type Draft struct{ B int }; type Drafts struct{ Page Page[Draft] } }`)
+	m := NewMapper(nil)
+	var pages []Type
+	for _, holder := range []types.Type{
+		pkg.Scope().Lookup("rows").Type(), pkg.Scope().Lookup("pairs").Type(), declaredIn(pkg, "first", "Drafts"), declaredIn(pkg, "second", "Drafts"),
+	} {
+		pages = append(pages, m.Tree(holder.Underlying().(*types.Struct).Field(0).Type()))
+	}
+	for i, want := range []string{"Page_12a9681af31f95c6", "Pair_a9b7cd8ea99a2aee", "Page_5b217261c219b229", "Page_429875bc0bcb699e"} {
+		if got := m.Resolve(pages[i]).(Ref).Zod.(Ref).Name; got != want {
+			t.Errorf("the schema of %s is %s, want %s", Print(m.Resolve(pages[i])), got, want)
+		}
+	}
+}
+
 // validator compares two slices, two maps or two bools with gtfield by the length
 // of what reflection calls their types.
 func TestTypeStringMatchesReflection(t *testing.T) {
