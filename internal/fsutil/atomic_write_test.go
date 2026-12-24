@@ -470,6 +470,22 @@ func TestReplaceFilesTakesAPathOnce(t *testing.T) {
 	}
 }
 
+// TypeScript and the go command refuse such names as well, on every system.
+func TestReplaceFilesRefusesNamesThatDifferOnlyInCase(t *testing.T) {
+	dir := t.TempDir()
+	modtest.WriteFiles(t, dir, map[string]string{"gen/api.ts": "old", "Gen/x": ""})
+	at := func(name string) string { return filepath.Join(dir, filepath.FromSlash(name)) }
+	for _, other := range []string{"gen/API.ts", "Gen/api.ts"} {
+		_, err := ReplaceFiles([]File{{at("gen/api.ts"), []byte("types")}, {at(other), []byte("schemas")}}, false)
+		if want := fmt.Sprintf("%q and %q are the path of two files, as some disks ignore case", at("gen/api.ts"), at(other)); err == nil || err.Error() != want {
+			t.Errorf("error = %v, want %s", err, want)
+		}
+	}
+	if got := readFiles(t, at("gen/api.ts")); got[0] != "old" {
+		t.Errorf("content = %q, want the old one", got[0])
+	}
+}
+
 func TestReplaceFilesFollowsLinks(t *testing.T) {
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.Join(dir, filepath.FromSlash(name)) }

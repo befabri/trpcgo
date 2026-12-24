@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"unicode/utf8"
 )
@@ -66,9 +67,10 @@ func (f File) isCurrent() bool {
 }
 
 // checkPaths returns an error if two files have one path, whatever links lead
-// there.
+// there, also if only some disks take the paths for one.
 func checkPaths(files []File) error {
-	paths := make(map[string]string)
+	type place struct{ name, path string }
+	taken := make(map[string]place) // by the path without its case
 	for _, f := range files {
 		path, err := AbsPath(f.Path)
 		if err != nil {
@@ -80,10 +82,14 @@ func checkPaths(files []File) error {
 		if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
 			path = filepath.Join(dir, filepath.Base(path))
 		}
-		if other, taken := paths[path]; taken {
-			return fmt.Errorf("%q and %q are the path of two files", other, f.Path)
+		other, ok := taken[strings.ToLower(path)]
+		switch {
+		case ok && other.path == path:
+			return fmt.Errorf("%q and %q are the path of two files", other.name, f.Path)
+		case ok:
+			return fmt.Errorf("%q and %q are the path of two files, as some disks ignore case", other.name, f.Path)
 		}
-		paths[path] = f.Path
+		taken[strings.ToLower(path)] = place{f.Path, path}
 	}
 	return nil
 }
