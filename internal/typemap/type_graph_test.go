@@ -554,6 +554,9 @@ type Page[T any] struct{ Items []T }
 type Event[P any] = struct{ Payload any "tstype:\"P\"" }
 type Mixed[P any] = struct{ ID P; Payload any "tstype:\"P\"" }
 type Forward[P any] = Event[P]
+type Events[P any] = []Event[P]
+type ByKey[K comparable, P any] = map[K]Event[P]
+type Given[P any] = List[struct{ Payload any "tstype:\"P\"" }]
 type Text = Event[string]
 type ID = string
 type Pointer[P any] = *struct{ Payload any "tstype:\"P\"" }
@@ -579,6 +582,11 @@ type Loop *Loop
 		{"Text", "Event[ID]", true},
 		{"Text", "Event[int]", false},
 		{"Forward[string]", "*Text", true},
+		{"Events[User]", "[]Event[User]", true},
+		{"Events[User]", "[]Event[Twin]", false},
+		{"ByKey[ID, User]", "map[string]Event[User]", true},
+		{"Given[int]", "Given[int]", true},
+		{"Given[int]", "Given[string]", false},
 		{"map[string]Page[Text]", "map[ID]Page[Event[string]]", true},
 		{"map[string]Page[Text]", "map[ID]Page[Event[int]]", false},
 		{"struct{ A Text }", "struct{ A Event[string] }", true},

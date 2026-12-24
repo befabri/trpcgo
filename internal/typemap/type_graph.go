@@ -416,10 +416,7 @@ func sameArguments(a, b types.Type, seen map[[2]types.Type]bool) bool {
 func withoutAlias(t types.Type) types.Type {
 	for {
 		alias, ok := t.(*types.Alias)
-		if !ok {
-			return t
-		}
-		if _, forwards := alias.Origin().Rhs().(*types.Alias); !forwards && tagNamesParameter(alias.Origin()) {
+		if !ok || tagNamesParameter(alias.Origin()) {
 			return t
 		}
 		t = alias.Rhs()
@@ -435,15 +432,20 @@ func bindsTags(t types.Type) bool {
 	}, true, make(map[types.Type]bool))
 }
 
+// tagNamesParameter reports whether a tag that the declaration of alias writes
+// names one of its type parameters. A tag of another alias that it mentions names
+// those of that one.
 func tagNamesParameter(alias *types.Alias) bool {
 	names := make(map[string]bool)
 	for param := range alias.TypeParams().TypeParams() {
 		names[typeScriptIdentifier(param.Obj().Name())] = true
 	}
-	return len(names) > 0 && refersTo(alias.Rhs(), func(t types.Type) bool {
+	var tagged func(t types.Type) bool
+	tagged = func(t types.Type) bool {
 		st, ok := t.(*types.Struct)
-		return ok && tagsName(st, names)
-	}, false, make(map[types.Type]bool))
+		return ok && tagsName(st, names) || slices.ContainsFunc(partsOf(t), tagged)
+	}
+	return len(names) > 0 && tagged(alias.Rhs())
 }
 
 // tagsName reports whether a tstype tag of a field of st has one of names.
@@ -623,6 +625,16 @@ func (m *Mapper) sharedArgument(t types.Type) (types.Type, bool) {
 		return shared, shared != t
 	}
 	return mapParts(t, m.sharedArgument)
+}
+
+// partsOf returns the types that t is written with, in the order of [mapParts].
+func partsOf(t types.Type) []types.Type {
+	var parts []types.Type
+	mapParts(t, func(part types.Type) (types.Type, bool) {
+		parts = append(parts, part)
+		return part, false
+	})
+	return parts
 }
 
 // mapParts returns t with the types that it consists of changed, and whether
