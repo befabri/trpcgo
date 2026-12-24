@@ -72,13 +72,13 @@ func (w *Watcher) watch(needed, trees, files []string) (open bool) {
 	}
 	for _, dir := range needed {
 		if dir, err := filepath.EvalSymlinks(dir); err == nil {
-			w.addSource(dir)
+			w.addSource(dir, false)
 		}
 	}
 	for _, root := range trees {
 		if root, err := filepath.EvalSymlinks(root); err == nil {
 			w.trees = append(w.trees, root)
-			w.addTree(root)
+			w.addSource(root, true)
 		}
 	}
 	for _, file := range files {
@@ -247,37 +247,30 @@ func (w *Watcher) addFile(path string) {
 	w.files[path] = true
 }
 
-// addSource adds the Go files in dir, and those elsewhere that they link to.
-func (w *Watcher) addSource(dir string) {
-	w.source[dir] = true
-	w.add(dir)
-	entries, _ := os.ReadDir(dir) // watchFresh reports an error
-	for _, entry := range entries {
-		if entry.Type()&fs.ModeSymlink != 0 && isGoFile(entry.Name()) {
-			w.addFile(filepath.Join(dir, entry.Name()))
-		}
-	}
-}
-
-// addTree adds root and the directories below it in which a /... pattern looks
-// for packages. It reports whether they hold a Go file.
-func (w *Watcher) addTree(root string) (hasSource bool) {
+// addSource adds the Go files in root, and those elsewhere that they link to.
+// With below set, it does the same for the directories below root in which a /...
+// pattern looks for packages. It reports whether there is a Go file.
+func (w *Watcher) addSource(root string, below bool) (hasSource bool) {
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil: // watchFresh reports it
-		case !d.IsDir():
-			hasSource = hasSource || isGoFile(path)
-		case path != root && skipsDir(d.Name()):
+		case d.IsDir() && path != root && (!below || skipsDir(d.Name())):
 			return filepath.SkipDir
-		default:
-			w.addSource(path)
+		case d.IsDir():
+			w.source[path] = true
+			w.add(path)
+		case isGoFile(path):
+			hasSource = true
+			if d.Type()&fs.ModeSymlink != 0 {
+				w.addFile(path)
+			}
 		}
 		return nil
 	})
 	return hasSource
 }
 
-// inTree reports whether addTree reaches path from the root of a tree.
+// inTree reports whether addSource reaches path from the root of a tree.
 func (w *Watcher) inTree(path string) bool {
 	return slices.ContainsFunc(w.trees, func(root string) bool {
 		rel, err := filepath.Rel(root, path)

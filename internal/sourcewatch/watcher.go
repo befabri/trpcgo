@@ -217,13 +217,13 @@ func (w *Watcher) concerns(event fsnotify.Event) bool {
 		return false
 	}
 	// What is made before the watches are there is found by another look.
-	hasSource := w.addTree(event.Name)
+	hasSource := w.addSource(event.Name, true)
 	for range 3 {
 		if len(w.fresh) == 0 {
 			return hasSource
 		}
 		w.watchFresh()
-		hasSource = w.addTree(event.Name) || hasSource
+		hasSource = w.addSource(event.Name, true) || hasSource
 	}
 	return true
 }

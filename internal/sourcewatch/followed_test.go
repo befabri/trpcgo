@@ -431,36 +431,41 @@ func TestWatcherFollowsAnImportFromAModuleNotUsedYet(t *testing.T) {
 }
 
 func TestWatcherFollowsLinkedFiles(t *testing.T) {
-	dir := writeSourceModules(t)
-	outside := t.TempDir()
-	modtest.WriteFiles(t, outside, map[string]string{"real/shared.go": "package api\n", "real/zod.json": "{}", "real/sub/x": ""})
-	for name, target := range map[string]string{
-		filepath.Join(dir, "api", "shared.go"): filepath.Join(outside, "real", "shared.go"),
-		filepath.Join(outside, "deep"):         filepath.Join("real", "sub"),
-		// Cleaned, the path would name a file beside the link.
-		filepath.Join(outside, "zod.json"): filepath.Join("deep") + "/../zod.json",
-	} {
-		if err := os.Symlink(target, name); err != nil {
-			t.Skip(err)
-		}
+	for _, pattern := range []string{"./api", "./..."} {
+		t.Run(pattern, func(t *testing.T) {
+			t.Parallel()
+			dir := writeSourceModules(t)
+			outside := t.TempDir()
+			modtest.WriteFiles(t, outside, map[string]string{"real/shared.go": "package api\n", "real/zod.json": "{}", "real/sub/x": ""})
+			for name, target := range map[string]string{
+				filepath.Join(dir, "api", "shared.go"): filepath.Join(outside, "real", "shared.go"),
+				filepath.Join(outside, "deep"):         filepath.Join("real", "sub"),
+				// Cleaned, the path would name a file beside the link.
+				filepath.Join(outside, "zod.json"): filepath.Join("deep") + "/../zod.json",
+			} {
+				if err := os.Symlink(target, name); err != nil {
+					t.Skip(err)
+				}
+			}
+			w, err := New(dir, []string{pattern}, t.Logf, filepath.Join(outside, "zod.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			w.Next()
+			modtest.WriteFiles(t, outside, map[string]string{"real/shared.go": "package api\n\ntype Shared int\n"})
+			next(t, w, "an edit of the file that a source file links to")
+			modtest.WriteFiles(t, outside, map[string]string{"real/zod.json": "{ }"})
+			next(t, w, "an edit of the file that the configuration links to")
+			shared := filepath.Join(outside, "real", "shared.go")
+			if err := os.Remove(shared); err != nil {
+				t.Fatal(err)
+			}
+			next(t, w, "the removal of the file that a source file links to")
+			modtest.WriteFiles(t, outside, map[string]string{"real/shared.go": "package api\n"})
+			next(t, w, "the same file again")
+		})
 	}
-	w, err := New(dir, []string{"./api"}, t.Logf, filepath.Join(outside, "zod.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer w.Close()
-	w.Next()
-	modtest.WriteFiles(t, outside, map[string]string{"real/shared.go": "package api\n\ntype Shared int\n"})
-	next(t, w, "an edit of the file that a source file links to")
-	modtest.WriteFiles(t, outside, map[string]string{"real/zod.json": "{ }"})
-	next(t, w, "an edit of the file that the configuration links to")
-	shared := filepath.Join(outside, "real", "shared.go")
-	if err := os.Remove(shared); err != nil {
-		t.Fatal(err)
-	}
-	next(t, w, "the removal of the file that a source file links to")
-	modtest.WriteFiles(t, outside, map[string]string{"real/shared.go": "package api\n"})
-	next(t, w, "the same file again")
 }
 
 // What leads to the file that a source file links to can change as well.
