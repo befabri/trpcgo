@@ -5,13 +5,24 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
 // AbsPath is [filepath.Abs], but keeps the meaning of a path such as
-// link/../file. If the link is not there, it returns the path with its ".." and
-// an error.
+// link/../file, and the separator after a directory, which no file is. If the link
+// is not there, it returns the path with its ".." and an error.
 func AbsPath(path string) (string, error) {
+	abs, err := filepath.Abs(path) // On Windows, only this knows the drive of /file.
+	if err != nil {
+		return path, err
+	}
+	if _, file := filepath.Split(path); file == "" {
+		return abs + string(filepath.Separator), nil
+	}
+	if runtime.GOOS == "windows" || !strings.Contains(path, "..") { // Windows reads ".." as Abs does.
+		return abs, nil
+	}
 	if !filepath.IsAbs(path) {
 		dir, err := os.Getwd()
 		if err != nil {

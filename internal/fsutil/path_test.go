@@ -4,10 +4,30 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/befabri/trpcgo/internal/modtest"
 )
+
+// On Windows a path without a drive is not absolute, also if it starts at the root.
+func TestAbsPathWithoutADrive(t *testing.T) {
+	dir := t.TempDir()
+	modtest.WriteFiles(t, dir, map[string]string{"real/x": ""})
+	t.Chdir(dir)
+	rooted := filepath.ToSlash(strings.TrimPrefix(dir, filepath.VolumeName(dir)))
+	for path, want := range map[string]string{
+		rooted + "/gen/client.ts":     filepath.Join(dir, "gen", "client.ts"),
+		rooted + "/real/../client.ts": filepath.Join(dir, "client.ts"),
+		rooted + "/gen/":              filepath.Join(dir, "gen") + string(filepath.Separator),
+		"gen/client.ts":               filepath.Join(dir, "gen", "client.ts"),
+		"gen/":                        filepath.Join(dir, "gen") + string(filepath.Separator),
+	} {
+		if got, err := AbsPath(path); err != nil || got != want {
+			t.Errorf("AbsPath(%q) = %s, %v, want %s", path, got, err, want)
+		}
+	}
+}
 
 // A link leads to the working directory, and others to directories in it.
 func TestAbsPathThroughLinks(t *testing.T) {
