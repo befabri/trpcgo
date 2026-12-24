@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"cmp"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -12,61 +13,78 @@ import (
 // slice, and what two append to one with room goes to the same place.
 //
 // What a function returns counts as a variable, as does a field, whatever struct
-// it is in. That nobody appends to a slice while a function runs that was given it
-// is taken for granted.
+// it is in. A slice that goes where nothing here can follow it is lost, and then
+// anything may happen to it. Only that no other goroutine appends to a slice at the
+// same time is taken for granted.
 type optionSlices struct {
 	option types.Type // trpcgo.ProcedureOption
 
-	// given holds who else gets the slice of a variable.
-	given map[*types.Var][]gift
-	// changed holds the variables with a slice whose elements something sets, or
-	// that is lost sight of. Then lost gets it.
-	changed map[*types.Var]bool
-	lost    *types.Var
-	// extended holds the variables whose slice another one gets with more elements.
-	extended map[*types.Var]bool
-	// copied holds the fields that two structs may have with one slice, and one of
-	// them then with more elements.
-	copied map[*types.Var]bool
+	// given holds who gets the slice of a variable, and got from whom it has one.
+	given, got map[*types.Var][]gift
+	// lost gets the slices that are lost sight of or whose elements something sets.
+	// kept gets those that something known has at another time, such as a closure.
+	lost, kept *types.Var
+	// appends holds the calls of append that write to the array of a variable if that
+	// has room.
+	appends map[*types.Var][]source
+	arrays  map[*types.Var]*array
 
 	// known holds the answers of the methods with these names.
 	known struct {
-		mayChange, hasRoom, stays, isBrief answers
-		isAlone                            [2]answers
+		mayChange      answers[*types.Var, change]
+		hasRoom, stays answers[*types.Var, bool]
+		isAlone        [2]answers[*types.Var, bool]
+		isOptions      answers[*types.TypeParam, bool]
+		keepsAdded     answers[source, bool]
 	}
 }
 
-// answers are those to one question about every variable.
-type answers map[*types.Var]bool
+// answers are those to one question about everything it is asked of.
+type answers[K comparable, T any] map[K]T
 
-func (a *answers) of(variable *types.Var, ask func() bool) bool {
-	answer, known := (*a)[variable]
+func (a *answers[K, T]) of(key K, ask func() T) T {
+	answer, known := (*a)[key]
 	if !known {
 		if *a == nil {
-			*a = make(answers)
+			*a = make(answers[K, T])
 		}
 		answer = ask()
-		(*a)[variable] = answer
+		(*a)[key] = answer
 	}
 	return answer
 }
 
-// A gift is a slice that to gets from another variable. added is set if append
-// adds elements on the way, which copies a slice without room, and clipped if to
-// gets it without room.
+// A gift is a slice that to gets from the variable from.
 type gift struct {
-	to             *types.Var
-	added, clipped bool
+	from, to *types.Var
+	at       token.Pos
+	added    bool // append adds elements on the way, which copies a slice without room
+	clipped  bool // to gets it without room
+	returned bool // to is a result of the function with the variable from
+	called   bool // from is a result of the function that is called
+	passed   bool // to is a parameter of the function that is called
+}
+
+// array is the memory that the slices of several variables may share.
+type array struct {
+	appends []source // that write to it
+	lost    bool     // whether something that cannot be followed may do so as well
+
+	// These are nil until something asks. own is what the appends may set, which
+	// depends on the arrays in nested, and sets is that with those.
+	own, sets *findings
+	nested    []*array
 }
 
 func newOptionSlices() optionSlices {
-	lost := types.NewVar(token.NoPos, nil, "", types.Typ[types.Invalid])
+	unknown := func() *types.Var { return types.NewVar(token.NoPos, nil, "", types.Typ[types.Invalid]) }
 	return optionSlices{
-		given:    make(map[*types.Var][]gift),
-		changed:  map[*types.Var]bool{lost: true},
-		lost:     lost,
-		extended: make(map[*types.Var]bool),
-		copied:   make(map[*types.Var]bool),
+		given:   make(map[*types.Var][]gift),
+		got:     make(map[*types.Var][]gift),
+		lost:    unknown(),
+		kept:    unknown(),
+		appends: make(map[*types.Var][]source),
+		arrays:  make(map[*types.Var]*array),
 	}
 }
 
@@ -76,12 +94,55 @@ func (f *optionSlices) holdsOptions(t types.Type) bool {
 	if t == nil || f.option == nil {
 		return false
 	}
-	slice, ok := t.Underlying().(*types.Slice)
-	if !ok {
+	switch under := t.Underlying().(type) {
+	case *types.Slice:
+		_, open := types.Unalias(under.Elem()).(*types.TypeParam)
+		return open || types.AssignableTo(under.Elem(), f.option)
+	case *types.Interface: // of a type parameter such as S ~[]E
+		_, open := types.Unalias(t).(*types.TypeParam)
+		return open && f.termHoldsOptions(under)
+	}
+	return false
+}
+
+func (f *optionSlices) termHoldsOptions(constraint *types.Interface) bool {
+	for t := range constraint.EmbeddedTypes() {
+		switch t := t.(type) {
+		case *types.Union:
+			for term := range t.Terms() {
+				if f.holdsOptions(term.Type()) {
+					return true
+				}
+			}
+		default:
+			if inner, ok := t.Underlying().(*types.Interface); ok && f.termHoldsOptions(inner) || !ok && f.holdsOptions(t) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mayHoldOptions is holdsOptions before every use of a type parameter is known.
+func (f *optionSlices) mayHoldOptions(t types.Type) bool {
+	if t == nil {
 		return false
 	}
-	_, open := types.Unalias(slice.Elem()).(*types.TypeParam)
-	return open || types.AssignableTo(slice.Elem(), f.option)
+	_, open := types.Unalias(t).(*types.TypeParam)
+	return open || f.holdsOptions(t)
+}
+
+// isOptions reports whether t is a slice of procedure options, or a type parameter
+// that something uses for one, which is known once everything is read.
+func (f *optionFlow) isOptions(t types.Type) bool {
+	param, open := types.Unalias(t).(*types.TypeParam)
+	if !open {
+		return f.holdsOptions(t)
+	}
+	return f.known.isOptions.of(param, func() bool {
+		instances, all := f.instances(param)
+		return !all || slices.ContainsFunc(instances, f.holdsOptions)
+	})
 }
 
 // sliceOrigin says where the slice that an expression is comes from. Without a
@@ -134,7 +195,7 @@ func (value source) originOf(call *ast.CallExpr) sliceOrigin {
 		return value.origin()
 	case isBuiltin(call, "make", value.info): // An option that is nil does nothing.
 		return sliceOrigin{known: true, room: true}
-	case len(call.Args) == 0 && (fn == nil || isSliceFunc(fn, "Clip")): // This does not compile.
+	case len(call.Args) == 0 && (fn == nil || isSliceFunc(fn, "Clip")): // The value of a variable, or this does not compile.
 	case isBuiltin(call, "append", value.info) && !passesResults(call, value.info):
 		listed := len(call.Args)
 		if !spread {
@@ -184,90 +245,131 @@ func sliceElements(literal *ast.CompositeLit, info *types.Info) ([]ast.Expr, boo
 	return literal.Elts, true
 }
 
+// mayAppend reports whether evaluating one of exprs may append to a slice.
+func mayAppend(exprs []ast.Expr, info *types.Info) bool {
+	found := false
+	for _, expr := range exprs {
+		ast.Inspect(expr, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.UnaryExpr:
+				found = found || n.Op == token.ARROW // Another goroutine may before it sends.
+			case *ast.CallExpr:
+				found = found || !info.Types[n.Fun].IsType() && !makesOption(calledFunc(n, info)) && !isBuiltin(n, "len", info) && !isBuiltin(n, "make", info)
+			}
+			return !found
+		})
+	}
+	return found
+}
+
+// makesOption reports whether fn is a function of trpcgo that only returns a
+// procedure option or a builder.
+func makesOption(fn *types.Func) bool {
+	if !fromTrpcgo(fn) || fn.Signature().Results().Len() != 1 {
+		return false
+	}
+	t := types.Unalias(fn.Signature().Results().At(0).Type())
+	if ptr, ok := t.(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	named, ok := t.(*types.Named)
+	return ok && (named.Obj().Name() == "ProcedureOption" || named.Obj().Name() == "ProcedureBuilder")
+}
+
+// extended returns the slice to whose array value, a call of append, writes if
+// there is room, and the call that does it first. The slice has no variable if
+// nobody else can have that array.
+func (value source) extended() (sliceOrigin, *ast.CallExpr) {
+	var first *ast.CallExpr
+	from := value.origin()
+	for from.base != nil && from.room {
+		first, value.expr = from.call, from.base
+		from = value.origin()
+	}
+	return from, first
+}
+
 // give notes that value.to gets the slice that value is. Without one, something
-// only reads the elements. at is where value.to gets it, if an expression says so.
-func (r *optionReader) give(value source, at ast.Expr) {
-	to, extended, added, clipped := value.to, false, false, false
+// only reads the elements.
+func (r *optionReader) give(value source) {
+	g := gift{to: value.to, returned: value.returned, passed: value.passed}
+	if value.expr != nil {
+		g.at = value.expr.Pos()
+	}
 	for {
 		from := value.origin()
 		switch {
 		case from.variable != nil:
 			r.onlyRead[from.name] = true
-			if from.variable == to {
-				if to.IsField() && (at == nil || types.ExprString(at) != types.ExprString(value.expr)) {
-					r.copied[to] = true
-				}
-				return
+			g.from, g.called = from.variable, from.call != nil
+			if g.called && value.waits {
+				r.note(gift{from: g.from, to: r.kept, called: true})
 			}
-			r.extended[from.variable] = r.extended[from.variable] || extended
-			if to != nil {
-				r.given[from.variable] = append(r.given[from.variable], gift{to, added, clipped})
+			// A function that calls itself has another variable in each call.
+			if g.to != nil && (g.to != g.from || g.passed) {
+				r.note(g)
 			}
 			return
 		case from.base == nil:
 			return
 		case from.room:
 			r.followed[from.call] = true
-			extended, added = true, added || len(from.elements) > 0
+			g.added = g.added || len(from.elements) > 0
+			value.waits = value.waits || mayAppend(from.call.Args[1:], r.info)
 		default:
-			if added { // Something copied the slice that has no room.
-				to = nil
+			if g.added { // Something copied the slice that has no room.
+				g.to = nil
 			}
-			extended, clipped = false, true
+			g.clipped = true
 		}
 		value.expr = from.base
 	}
 }
 
+func (f *optionSlices) note(g gift) {
+	f.given[g.from] = append(f.given[g.from], g)
+	f.got[g.to] = append(f.got[g.to], g)
+}
+
+// loseSlice notes that the slice of variable is lost sight of at pos.
+func (f *optionSlices) loseSlice(variable *types.Var, pos token.Pos) {
+	f.note(gift{from: variable, to: f.lost, at: pos})
+}
+
 // reads notes that something only reads the slice that expr is.
-func (r *optionReader) reads(expr ast.Expr) { r.give(source{expr: expr, info: r.info}, nil) }
+func (r *optionReader) reads(expr ast.Expr) { r.give(source{expr: expr, info: r.info}) }
 
-func isPointer(t types.Type) bool {
-	_, ok := t.Underlying().(*types.Pointer)
-	return ok
+// change is where something may set an element of a slice.
+type change struct {
+	found bool
+	at    token.Pos // if the program says it
 }
 
-// usesInPlace notes that expr, if it is a struct, is used where it is.
-func (r *optionReader) usesInPlace(expr ast.Expr) { r.inPlace[ast.Unparen(expr)] = true }
-
-// readStruct notes a copy if expr is a struct that something has, unless it is
-// known to be used in place.
-func (r *optionReader) readStruct(expr ast.Expr) {
-	if value := r.info.Types[expr]; value.IsValue() && !r.inPlace[expr] {
-		r.noteCopy(value.Type)
-	}
-}
-
-// noteCopy notes that two structs of type t have the same slices from now on.
-func (r *optionReader) noteCopy(t types.Type) {
-	anyOf(t, func(t types.Type) (_ bool, held []types.Type) {
-		if st, ok := t.Underlying().(*types.Struct); ok {
-			for field := range st.Fields() {
-				if r.holdsOptions(field.Type()) {
-					r.copied[field.Origin()] = true
-				}
-				held = append(held, field.Type())
-			}
-		}
-		return false, held
-	})
-}
-
-// mayChange reports whether something may set an element of the slice that
-// variable has, through any of those that have it.
-func (f *optionFlow) mayChange(variable *types.Var) bool {
-	return f.known.mayChange.of(variable, func() bool {
-		return anyOf(variable, func(v *types.Var) (changed bool, next []*types.Var) {
+// mayChange returns what may set an element of the slice that variable has,
+// through any of those that have it.
+func (f *optionFlow) mayChange(variable *types.Var) change {
+	return f.known.mayChange.of(variable, func() (c change) {
+		c.found = anyOf(variable, func(v *types.Var) (lost bool, next []*types.Var) {
 			for _, g := range f.given[v] {
-				isCopy := g.added && !f.hasRoom(v) || isResult(g.to) && isLocal(v) && f.isAlone(v, withElements)
-				if !isCopy {
+				ofItsOwn := (g.called || g.returned) && f.isAlone(v, withElements)
+				if f.shares(g) && !ofItsOwn {
+					if g.to == f.lost {
+						c.at = g.at
+						return true, nil
+					}
 					next = append(next, g.to)
 				}
 			}
-			return f.changed[v], next
+			return false, next
 		})
+		return c
 	})
 }
+
+// shares reports whether both variables have the same memory after g.
+func (f *optionFlow) shares(g gift) bool { return !g.added || f.hasRoom(g.from) }
 
 // hasRoom reports whether the slice of variable may have room for more elements.
 // Otherwise append copies it.
@@ -286,18 +388,71 @@ func (f *optionFlow) hasRoom(variable *types.Var) bool {
 	})
 }
 
-// keepsRoom reports whether the elements that append adds to slice stay there as
-// long as slice.to has it. trpcgo and other functions that copy a slice read it
-// before anyone else can append.
-func (f *optionFlow) keepsRoom(slice source) bool {
-	if slice.to == nil || f.isBrief(slice.to) {
+// arrayOf returns the array that variable may share with others.
+func (f *optionFlow) arrayOf(variable *types.Var) *array {
+	if a := f.arrays[variable]; a != nil {
+		return a
+	}
+	a := new(array)
+	anyOf(variable, func(v *types.Var) (bool, []*types.Var) {
+		f.arrays[v] = a
+		if f.hasRoom(v) {
+			a.appends = append(a.appends, f.appends[v]...)
+		}
+		next, lost := f.sharers(v)
+		a.lost = a.lost || lost
+		return false, next
+	})
+	return a
+}
+
+// sharers returns the variables that have the array of variable from it, or gave
+// it that array, with the room for more. lost is set if something that cannot be
+// followed has that, too.
+func (f *optionFlow) sharers(variable *types.Var) (others []*types.Var, lost bool) {
+	apart := func(g gift) bool {
+		return g.clipped || !f.shares(g) || g.called && f.isAlone(g.from, withRoom) // so each call makes one
+	}
+	for _, g := range f.given[variable] {
+		switch {
+		case g.to == f.kept || apart(g):
+		case g.to == f.lost:
+			lost = true
+		default:
+			others = append(others, g.to)
+		}
+	}
+	for _, g := range f.got[variable] {
+		if !apart(g) {
+			others = append(others, g.from)
+		}
+	}
+	return others, lost
+}
+
+// keepsAdded reports whether the elements that append adds to slice stay there
+// for as long as slice.to has it. Whoever has a shorter slice of the same array
+// may append to that.
+func (f *optionFlow) keepsAdded(slice source) bool {
+	if f.trusting || slice.to == nil && !slice.waits { // trpcgo copies it at once.
 		return true
 	}
+	return f.known.keepsAdded.of(slice, func() bool { return f.keepsForLong(slice) })
+}
+
+// keepsForLong is keepsAdded for a slice that something has while the program goes
+// on.
+func (f *optionFlow) keepsForLong(slice source) bool {
 	variable, known := f.holder(slice, withRoom)
-	if !known || variable == nil {
-		return known
+	from, _ := slice.extended()
+	fresh := from.call != nil // so it has no other name yet
+	switch {
+	case known && variable == nil:
+		return true
+	case known && (fresh || !slice.waits) && f.isAlone(variable, withRoom):
+		return true
 	}
-	return f.isAlone(variable, withRoom) && !(f.copied[variable] && (f.extended[variable] || len(f.given[variable]) > 0))
+	return slice.returned && !slice.waits && len(f.given[slice.to]) == 0 // Only trpcgo has the result.
 }
 
 // sharing is what somebody else may have of a slice: the elements that it has, or
@@ -310,15 +465,25 @@ const (
 )
 
 // isAlone reports whether nobody else has the slice of variable, or with withRoom
-// one with room. For the result of a function, that is whoever calls it.
+// one with room, while the function runs that variable belongs to. The one for the
+// result of a function is what each call returns.
 func (f *optionFlow) isAlone(variable *types.Var, what sharing) bool {
 	return f.known.isAlone[what].of(variable, func() bool {
 		return !anyOf(variable, func(v *types.Var) (shared bool, next []*types.Var) {
+			if !isLocal(v) {
+				return true, nil
+			}
+			var result *types.Var
 			for _, g := range f.given[v] {
-				// A variable is gone when its function returns, and so is a slice that was
-				// only passed.
-				gone := isResult(g.to) && isLocal(v) || isPassed(g.to) && !f.stays(g.to)
-				if !isResult(v) && !gone && !(what == withRoom && g.clipped) {
+				switch {
+				case g.called: // The function is over, and so is what it deferred.
+				case g.returned && !isResult(v) && (result == nil || result == g.to):
+					result = g.to // So it is here, if the slice is not returned twice.
+				case g.returned:
+					return true, nil
+				case what == withRoom && g.clipped && !g.added: // What was added is in the room.
+				case g.passed && !f.stays(g.to):
+				default:
 					return true, nil
 				}
 			}
@@ -346,60 +511,20 @@ func (f *optionFlow) holder(value source, what sharing) (variable *types.Var, kn
 		case !from.known:
 			return nil, false
 		case from.variable != nil:
-			switch {
-			case what == withRoom && !f.hasRoom(from.variable):
+			if what == withRoom && !f.hasRoom(from.variable) {
 				return nil, true
-			case from.call != nil, from.variable == value.to, isResult(value.to):
-				return from.variable, true
 			}
-			return nil, false
+			return from.variable, from.call != nil || value.returned || from.variable == value.to
 		case from.base == nil, what == withRoom && !from.room:
 			return nil, true
 		}
-		value = source{expr: from.base, info: value.info, to: value.to}
+		value.expr = from.base
 	}
-}
-
-// isParameter reports whether variable is a parameter or a receiver.
-func isParameter(variable *types.Var) bool {
-	return variable.Kind() == types.ParamVar || variable.Kind() == types.RecvVar
 }
 
 // isResult reports whether variable stands for what a function returns. One with
 // a name is a variable of the function as well.
-func isResult(variable *types.Var) bool {
-	return variable.Kind() == types.ResultVar && variable.Name() == ""
-}
-
-// isPassed reports whether variable is a parameter or a result, so has a slice only
-// from one function to the other.
-func isPassed(variable *types.Var) bool {
-	return variable.Kind() == types.ParamVar || isResult(variable)
-}
-
-// isBrief reports whether nobody has the slice of variable, a parameter or a
-// result, for longer than the call, or a second time during it.
-func (f *optionFlow) isBrief(variable *types.Var) bool {
-	return isPassed(variable) && f.known.isBrief.of(variable, func() bool {
-		return !f.stays(variable) && !slices.ContainsFunc(f.arguments[variable], func(argument source) bool {
-			from := argument.root()
-			return from != nil && slices.ContainsFunc(f.given[from], func(g gift) bool {
-				return g.to != variable && g.to.Kind() == types.ParamVar && g.to.Parent() == variable.Parent()
-			})
-		})
-	})
-}
-
-// root returns the variable whose memory the slice that value is may have.
-func (value source) root() *types.Var {
-	for {
-		from := value.origin()
-		if from.base == nil {
-			return from.variable
-		}
-		value = source{expr: from.base, info: value.info}
-	}
-}
+func isResult(variable *types.Var) bool { return variable.Kind() == types.ResultVar }
 
 // stays reports whether something has the slice of variable, a parameter or a
 // result, once the call is over.
@@ -407,13 +532,67 @@ func (f *optionFlow) stays(variable *types.Var) bool {
 	return f.known.stays.of(variable, func() bool {
 		return anyOf(variable, func(v *types.Var) (stays bool, next []*types.Var) {
 			for _, g := range f.given[v] {
-				if isPassed(g.to) || g.to.Kind() == types.LocalVar && !isResult(v) {
-					next = append(next, g.to)
-				} else {
-					stays = true
+				ofTheCall := !g.called && (g.to.Kind() == types.LocalVar || g.to.Kind() == types.ParamVar)
+				if !g.passed && !g.returned && !ofTheCall {
+					return true, nil
 				}
+				next = append(next, g.to)
 			}
-			return stays || f.changed[v], next
+			return false, next
 		})
 	})
+}
+
+// readShared adds what the array of slice may hold in place of what append adds
+// to slice.
+func (s *optionSearch) readShared(slice source) {
+	from, call := slice.extended()
+	a := &array{lost: true}
+	if from.variable != nil {
+		a = s.arrayOf(from.variable)
+	}
+	if s.nested != nil {
+		*s.nested = append(*s.nested, a)
+		return
+	}
+	sets := s.setsOf(a)
+	if !sets.matter() {
+		return
+	}
+	s.lost = cmp.Or(s.lost, doubt{
+		what: s.at(types.ExprString(call), call.Pos()) + " may share its array with another slice",
+		cure: "append to slices.Clip(" + types.ExprString(call.Args[0]) + ") there",
+	})
+	s.join(sets)
+}
+
+// setsOf returns what the elements that something appends to a may set.
+func (f *optionFlow) setsOf(a *array) *findings {
+	if a.sets == nil {
+		a.sets = new(findings)
+		anyOf(a, func(part *array) (bool, []*array) {
+			a.sets.join(f.readAppends(part))
+			return false, part.nested
+		})
+	}
+	return a.sets
+}
+
+// readAppends returns what the elements may set as any call may have them.
+func (f *optionFlow) readAppends(a *array) *findings {
+	if a.own == nil {
+		a.own = &findings{unknown: a.lost}
+		s := newOptionSearch(f, a.own)
+		s.scope, s.nested = anyCall, &a.nested
+		s.settle(func() bool {
+			for _, value := range a.appends {
+				from := value.origin()
+				for _, element := range slices.Concat(from.slices[1:], from.elements) {
+					s.option(source{expr: element, info: value.info})
+				}
+			}
+			return true
+		})
+	}
+	return a.own
 }

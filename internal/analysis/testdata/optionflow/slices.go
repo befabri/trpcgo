@@ -1,7 +1,9 @@
 package optionflow
 
 import (
+	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/befabri/trpcgo"
 	"github.com/befabri/trpcgo/internal/analysis/testdata/optionflow/shared"
@@ -79,10 +81,11 @@ func grownLists(r *trpcgo.Router) {
 	options = append(options, trpcgo.Use(same))
 	options = append(options, trpcgo.Use(same), trpcgo.Use(same))
 	users(r, options...)
-	users(trpcgo.NewRouter(), append(options, trpcgo.WithMeta("users"))...)
+	users(trpcgo.NewRouter(), append(slices.Clip(options), trpcgo.WithMeta("users"))...)
 	trpcgo.MustVoidQuery(r, "grown.extended", getUser, extend(options, shared.Public)...)
 	options = append(options, trpcgo.WithMeta(1))
 	trpcgo.MustVoidQuery(r, "grown.options", getUser, options...)
+	trpcgo.MustVoidQuery(r, "grown.nested", getUser, append(append(options, trpcgo.WithMeta(5)), trpcgo.WithMeta(6))...)
 
 	admin := append(options[:len(options):len(options)], trpcgo.WithMeta("admin"))
 	viewer := append(slices.Clip(options), shared.Public)
@@ -106,6 +109,107 @@ func grownLists(r *trpcgo.Router) {
 	trpcgo.MustVoidQuery(r, "grown.all", getUser, a.all()...)
 	s := newSite(trpcgo.Use(same), trpcgo.Use(same), trpcgo.Use(same))
 	s.register(r)
+
+	changed := made()
+	changed[0] = shared.Public
+	trpcgo.MustVoidQuery(r, "grown.unchanged", getUser, made()...)
+	copied := make([]option, len(plain))
+	copy(copied, plain)
+	trpcgo.MustVoidQuery(r, "grown.printed", getUser, trpcgo.WithMeta(fmt.Sprint(copied, plain)))
+	trpcgo.MustVoidQuery(r, "grown.copied", getUser, plain...)
+}
+
+// Nothing that is appended to these has a parser, so it does not matter who has
+// the same array.
+func sharedLists(r *trpcgo.Router) {
+	options := []option{trpcgo.Use(same)}
+	if len(options) == 1 {
+		options = append(options, trpcgo.WithMeta("dev"))
+	}
+	newModule(options...).register(r)
+
+	root := section{router: r}
+	authed := root.with(trpcgo.Use(same))
+	viewer := authed.with(trpcgo.WithMeta("viewer"))
+	registerAll(r, authed.with(trpcgo.WithMeta("admin")).options...)
+	trpcgo.MustVoidQuery(r, "shared.authed", getUser, authed.options...)
+	trpcgo.MustVoidQuery(r, "shared.viewer", getUser, viewer.options...)
+
+	base, err := namedList(true)
+	if err != nil {
+		return
+	}
+	first, second := append(base, trpcgo.WithMeta(1)), append(base, trpcgo.WithMeta(2))
+	trpcgo.MustVoidQuery(r, "shared.first", getUser, first...)
+	trpcgo.MustVoidQuery(r, "shared.second", getUser, second...)
+	mountList(options...)(r)
+
+	// A read of an element changes nothing.
+	if options[0] == nil {
+		return
+	}
+	trpcgo.MustVoidQuery(r, "shared.read", getUser, options...)
+	locked := append(lockedList(), trpcgo.WithMeta(5))
+	trpcgo.MustVoidQuery(r, "shared.locked", getUser, append(lockedList(), shared.Public)...)
+	trpcgo.MustVoidQuery(r, "shared.unlocked", getUser, locked...)
+	trpcgo.MustVoidQuery(r, "shared.must", getUser, must(namedList(true))...)
+
+	// Another call of made has a slice with a parser.
+	base = made()
+	third, fourth := append(base, trpcgo.WithMeta(3)), append(base, trpcgo.WithMeta(4))
+	trpcgo.MustVoidQuery(r, "shared.third", getUser, third...)
+	trpcgo.MustVoidQuery(r, "shared.fourth", getUser, fourth...)
+}
+
+var listLock sync.Mutex
+
+func lockedList() []option {
+	listLock.Lock()
+	defer listLock.Unlock()
+	options := []option{trpcgo.Use(same)}
+	options = append(options, trpcgo.WithMeta(1), trpcgo.WithMeta(2))
+	return options
+}
+
+func must[T any](value T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return value
+}
+
+type module struct{ options []option }
+
+func newModule(options ...option) *module { return &module{options: options} }
+
+func (m *module) register(r *trpcgo.Router) {
+	admin := append(m.options, trpcgo.WithMeta("admin"))
+	trpcgo.MustVoidQuery(r, "shared.module.list", getUser, m.options...)
+	trpcgo.MustVoidQuery(r, "shared.module.admin", getUser, admin...)
+}
+
+type section struct {
+	router  *trpcgo.Router
+	options []option
+}
+
+func (s section) with(more ...option) section { return section{s.router, append(s.options, more...)} }
+
+func registerAll(r *trpcgo.Router, options ...option) {
+	trpcgo.MustVoidQuery(r, "shared.all", getUser, options...)
+}
+
+func namedList(dev bool) (options []option, err error) {
+	options = append(options, trpcgo.Use(same))
+	if dev {
+		options = append(options, trpcgo.WithMeta("dev"), trpcgo.WithMeta("more"))
+	}
+	return options, nil
+}
+
+func mountList(options ...option) func(*trpcgo.Router) {
+	options = append(options, trpcgo.WithMeta("mounted"))
+	return func(r *trpcgo.Router) { trpcgo.MustVoidQuery(r, "shared.mounted", getUser, options...) }
 }
 
 // made returns another slice each time.
@@ -125,7 +229,7 @@ func plainOptions() []option { return plain }
 func users(r *trpcgo.Router, options ...option) {
 	trpcgo.MustVoidQuery(r, "grown.users.list", getUser, options...)
 	trpcgo.MustVoidQuery(r, "grown.users.get", getUser, append(options, shared.Public)...)
-	options = append(options, trpcgo.WithMeta(2))
+	options = append(slices.Clip(options), trpcgo.WithMeta(2))
 	trpcgo.MustVoidQuery(r, "grown.users.last", getUser, options...)
 }
 
@@ -140,9 +244,9 @@ func newSite(options ...option) site {
 
 func (s site) register(r *trpcgo.Router) {
 	trpcgo.MustVoidQuery(r, "grown.site.list", getUser, s.options...)
-	trpcgo.MustVoidQuery(r, "grown.site.get", getUser, append(s.options, shared.Public)...)
+	trpcgo.MustVoidQuery(r, "grown.site.get", getUser, append(slices.Clip(s.options), shared.Public)...)
 	if count(s) > 0 {
-		users(trpcgo.NewRouter(), s.options...)
+		users(trpcgo.NewRouter(), slices.Clip(s.options)...)
 	}
 }
 
@@ -163,8 +267,8 @@ func (a *api) all() []option { return a.options }
 
 func (a *api) register(r *trpcgo.Router) {
 	trpcgo.MustVoidQuery(r, "grown.api.list", getUser, a.options...)
-	trpcgo.MustVoidQuery(r, "grown.api.get", getUser, append(a.options, shared.Public)...)
-	users(trpcgo.NewRouter(), a.options...)
+	trpcgo.MustVoidQuery(r, "grown.api.get", getUser, append(slices.Clip(a.options), shared.Public)...)
+	users(trpcgo.NewRouter(), slices.Clip(a.options)...)
 	trpcgo.MustVoidQuery(r, "grown.api.last", getUser, a.options...)
 }
 

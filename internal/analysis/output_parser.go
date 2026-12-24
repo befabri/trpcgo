@@ -140,10 +140,13 @@ func isNilable(t types.Type) bool {
 // setOutput gives proc, which has the types of its handler, the type that the
 // client gets. It returns an error if the options of call leave more than one.
 func (f *optionFlow) setOutput(proc *Procedure, call *ast.CallExpr, info *types.Info) error {
+	handled := *proc
+	options := rest(call, 3, info)
+	options.waits = f.later[call]
 	s := newOptionSearch(f, new(findings))
-	s.none = s.settle(func() bool { return s.option(rest(call, 3, info)) }) || s.none
+	s.none = s.settle(func() bool { return s.option(options) }) || s.none
 	if !s.none && len(s.list) == 0 { // Only a function that calls itself passes the option.
-		s.none = s.lose(call.Args[len(call.Args)-1], "cannot be followed")
+		s.none = s.loseExpr(call.Args[len(call.Args)-1])
 	}
 	generic := typemap.ContainsTypeParameter(proc.OutputType)
 	var parsers, others parserSet
@@ -174,6 +177,11 @@ func (f *optionFlow) setOutput(proc *Procedure, call *ast.CallExpr, info *types.
 	}
 	for _, p := range parsers.list {
 		if !sameOutput(proc.Type, p.returns, proc.OutputType) {
+			if s.lost.cure != "" { // That helps only if nothing else is unclear.
+				if err := f.trust().setOutput(&handled, call, info); err != nil {
+					return err
+				}
+			}
 			return parsersError(proc.Path, parsers.list, s.lost, call)
 		}
 		other := *proc
@@ -183,9 +191,21 @@ func (f *optionFlow) setOutput(proc *Procedure, call *ast.CallExpr, info *types.
 	return nil
 }
 
-// parsersError says that call, which registers path, may set any of parsers. If an
-// option is lost, those are all that the program has, and one is enough to name.
-func parsersError(path string, parsers []outputParser, lost string, call *ast.CallExpr) error {
+// trust returns f with trusting set. What was found so far depends on it only
+// where a shared array matters, which is in anyUse and anyCall.
+func (f *optionFlow) trust() *optionFlow {
+	if f.trusted == nil {
+		trusting := *f
+		trusting.trusting = true
+		trusting.anyUse, trusting.anyCall = make(map[*types.Var]*findings), make(map[*types.Var]*findings)
+		f.trusted = &trusting
+	}
+	return f.trusted
+}
+
+// parsersError says that call, which registers path, may set any of parsers. If
+// lost says why, those may be all that the program has, and one is enough to name.
+func parsersError(path string, parsers []outputParser, lost doubt, call *ast.CallExpr) error {
 	slices.SortFunc(parsers, func(a, b outputParser) int { return comparePositions(a.pos, b.pos) })
 	var at []string
 	for _, p := range parsers {
@@ -193,11 +213,11 @@ func parsersError(path string, parsers []outputParser, lost string, call *ast.Ca
 	}
 	at = slices.Compact(at) // A generic function makes several at one place.
 	held := "the output parser at " + strings.Join(at, " and at ")
-	if lost != "" {
-		held = "an output parser, such as the one at " + at[0] + ", as " + lost
+	if lost.what != "" {
+		held = "an output parser, such as the one at " + at[0] + ", as " + lost.what
 	}
-	advice := "write the parser on the registration, or trpcgo.WithOutputParser(nil) last if it has none"
-	if call.Ellipsis.IsValid() { // Nothing can follow those.
+	advice := cmp.Or(lost.cure, "write the parser on the registration, or trpcgo.WithOutputParser(nil) last if it has none")
+	if lost.cure == "" && call.Ellipsis.IsValid() { // Nothing can follow those.
 		advice = fmt.Sprintf("pass trpcgo.Procedure(%[1]s...).With and the parser, or trpcgo.Procedure(%[1]s...).WithOutputParser(nil) if it has none", types.ExprString(call.Args[len(call.Args)-1]))
 	}
 	return fmt.Errorf("the options of %q may hold %s: %s", path, held, advice)
@@ -232,14 +252,22 @@ func (s *parserSet) add(p outputParser) {
 // findings is what a search has found.
 type findings struct {
 	parserSet
-	none    bool   // the procedure may have no parser
-	unknown bool   // an option cannot be followed
-	lost    string // the first of those, and why, if that has a place
-	calls   int    // how many calls were read with their own arguments
+	none    bool  // the procedure may have no parser
+	unknown bool  // an option cannot be followed
+	lost    doubt // the first reason for more than one answer, if that has a place
+	calls   int   // how many calls were read with their own arguments
 
 	keeps  bool               // the answer of a search that is kept
 	joined map[*findings]bool // those that are part of these
 }
+
+// doubt is why a registration may have a parser or not, and what to write in the
+// program if that is something special.
+type doubt struct{ what, cure string }
+
+// matter reports whether the options of a search do more than leave the parser that
+// was set before them.
+func (f *findings) matter() bool { return f != nil && (f.none || f.unknown || len(f.list) > 0) }
 
 // join adds other, and returns its answer.
 func (f *findings) join(other *findings) bool {
@@ -277,6 +305,10 @@ type optionSearch struct {
 	visited map[*types.Var]bool // false while its values are read
 	cyclic  bool                // whether one of those was needed for itself
 	changed bool
+
+	// nested, if the search reads what is appended to an array, gets the other
+	// arrays that this depends on.
+	nested *[]*array
 }
 
 // scope says which calls may have led to the code that a search reads.
@@ -337,7 +369,7 @@ func (s *optionSearch) set(p outputParser) {
 		parsers = s.usesOf(parsers[0])
 	}
 	for _, p := range parsers {
-		p.adapted = s.scope != anyCall && s.takesNoResult(p)
+		p.adapted = (s.scope != anyCall || s.nested != nil) && s.takesNoResult(p)
 		s.add(p)
 	}
 }
@@ -345,7 +377,7 @@ func (s *optionSearch) set(p outputParser) {
 // option reports whether value, an option or a slice of them, may leave the parser
 // that was set before it.
 func (s *optionSearch) option(value source) bool {
-	if value.call != nil || value.expr != nil && s.holdsOptions(value.typ()) {
+	if value.call != nil || value.expr != nil && s.isOptions(value.typ()) {
 		return s.elements(value)
 	}
 	switch e := ast.Unparen(value.expr).(type) {
@@ -366,17 +398,30 @@ func (s *optionSearch) option(value source) bool {
 			return s.object(variable)
 		}
 	}
-	return s.lose(value.expr, "cannot be followed")
+	return s.loseExpr(value.expr)
 }
 
-// lose notes that expr may hold any option, and why. Any may leave a parser. What
-// is found first says it best, but the result of a function has no name.
-func (s *optionSearch) lose(expr ast.Expr, why string) bool {
+// lose notes that what the program calls name at pos may hold any option, and why.
+// Any may leave a parser. What is found first says it best, but the result of a
+// function has no name.
+func (s *optionSearch) lose(name string, pos token.Pos, why string) bool {
 	s.unknown = true
-	if name, ok := expr.(*ast.Ident); s.lost == "" && expr != nil && !(ok && name.Name == "") {
-		s.lost = fmt.Sprintf("%s at %s %s", types.ExprString(expr), s.fset.Position(expr.Pos()), why)
+	if s.lost.what == "" && name != "" {
+		s.lost.what = s.at(name, pos) + " " + why
 	}
 	return true
+}
+
+func (s *optionSearch) loseExpr(expr ast.Expr) bool {
+	if expr == nil {
+		return s.lose("", token.NoPos, "")
+	}
+	return s.lose(types.ExprString(expr), expr.Pos(), "cannot be followed")
+}
+
+// at names what the program has at pos.
+func (f *optionFlow) at(name string, pos token.Pos) string {
+	return fmt.Sprintf("%s at %s", name, f.fset.Position(pos))
 }
 
 // elements is option for a slice.
@@ -384,23 +429,35 @@ func (s *optionSearch) elements(slice source) bool {
 	from := slice.origin()
 	switch {
 	case !from.known && slice.call != nil:
-		return s.lose(slice.call, "cannot be followed")
+		return s.loseExpr(slice.call)
 	case !from.known:
-		return s.lose(slice.expr, "cannot be followed")
-	case from.base != nil && from.room && !s.keepsRoom(slice):
-		return s.lose(slice.expr, "may share its array with another slice")
+		return s.loseExpr(slice.expr)
+	case from.base != nil && from.room && !s.keepsAdded(slice):
+		s.readShared(slice)
+		s.option(source{expr: from.base, info: slice.info})
+		return true
 	case from.call != nil && from.variable != nil:
 		return s.result(calledFunc(from.call, slice.info), slice.result, from.call, slice.info)
 	case from.variable != nil:
-		if s.mayChange(from.variable) {
-			return s.lose(slice.expr, "may get other elements")
+		if change := s.mayChange(from.variable); change.found {
+			why := "may get other elements"
+			if change.at.IsValid() {
+				why += fmt.Sprintf(" at %s", s.fset.Position(change.at))
+			}
+			return s.lose(types.ExprString(slice.expr), slice.expr.Pos(), why)
 		}
 		return s.object(from.variable)
 	case from.base != nil && !from.room:
-		return s.option(source{expr: from.base, info: slice.info, to: slice.to})
+		slice.expr = from.base
+		return s.option(slice)
 	}
-	for _, element := range slices.Backward(slices.Concat(from.slices, from.elements)) {
-		if !s.option(source{expr: element, info: slice.info}) {
+	all := slices.Concat(from.slices, from.elements)
+	for i, element := range slices.Backward(all) {
+		value := source{expr: element, info: slice.info, waits: i < len(from.slices) && mayAppend(all[i+1:], slice.info)}
+		if from.base != nil && i == 0 && len(from.elements) == 0 { // Without more, append returns the first slice.
+			value.to, value.returned, value.passed, value.waits = slice.to, slice.returned, slice.passed, value.waits || slice.waits
+		}
+		if !s.option(value) {
 			return false
 		}
 	}
@@ -419,7 +476,7 @@ func (s *optionSearch) builtin(call *ast.CallExpr, fn *types.Func, info *types.I
 		}
 	case "Use", "UseGuard", "WithMeta", "OutputValidator", "WithOutputValidator":
 	default:
-		s.lose(call, "is new to this generator")
+		s.lose(types.ExprString(call), call.Pos(), "is new to this generator")
 	}
 	if fn.Signature().Recv() == nil {
 		return true
@@ -438,7 +495,7 @@ func (s *optionSearch) result(fn *types.Func, i int, call *ast.CallExpr, info *t
 	}
 	defer func() {
 		if s.unknown { // The result has no name to say this of.
-			s.lose(call, "cannot be followed")
+			s.loseExpr(call)
 		}
 	}()
 	switch {
@@ -471,15 +528,15 @@ func (s *optionSearch) object(obj *types.Var) bool {
 	}
 	s.visited[obj] = false
 	defer func() { s.visited[obj] = true }()
-	name := &ast.Ident{NamePos: obj.Pos(), Name: obj.Name()}
 	keeps := s.zero[obj] || obj.IsField()
-	if _, isStruct := obj.Type().Underlying().(*types.Struct); s.overwritten && !isResult(obj) || s.zero[obj] && isStruct {
-		keeps = s.lose(name, "may change in place")
+	isVariable := !isResult(obj) || obj.Name() != ""
+	if _, isStruct := obj.Type().Underlying().(*types.Struct); s.overwritten && isVariable || s.zero[obj] && isStruct {
+		keeps = s.lose(obj.Name(), obj.Pos(), "may change in place")
 	}
 	read := func(values []source) {
 		for _, value := range values {
 			if value.call == nil && value.expr == nil {
-				keeps = s.lose(name, "cannot be followed")
+				keeps = s.lose(obj.Name(), obj.Pos(), "cannot be followed")
 			} else {
 				keeps = s.option(value) || keeps
 			}

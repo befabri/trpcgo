@@ -533,7 +533,7 @@ func Register(r *trpcgo.Router) {
 }
 
 // lostOption matches what a message says if an option cannot be followed.
-var lostOption = regexp.MustCompile(`an (output parser), such as the one( at \S+), as .* at \S+ (cannot be followed|may [a-z ]+)(: )`)
+var lostOption = regexp.MustCompile(`an (output parser), such as the one( at \S+), as .* at \S+ (?:cannot be followed|may [a-z ]+\S*)(: )`)
 
 // reportsWanted analyzes a module of files and returns the error. A line of the
 // sources with a want comment has to be reported, and one below a next comment,
@@ -566,7 +566,7 @@ func reportsWanted(t *testing.T, files map[string]string) error {
 		message := strings.ReplaceAll(match[3], dir+string(filepath.Separator), "")
 		line := fmt.Sprintf("%s:%s: %s", filepath.ToSlash(name), match[2], message)
 		if !slices.Contains(want, line) {
-			line = lostOption.ReplaceAllString(line, "the $1$2$4")
+			line = lostOption.ReplaceAllString(line, "the $1$2$3")
 		}
 		got = append(got, line)
 	}

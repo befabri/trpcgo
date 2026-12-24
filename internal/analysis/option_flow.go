@@ -38,6 +38,7 @@ type optionFlow struct {
 	overwritten bool
 
 	arguments map[*types.Var][]source // of the calls, by parameter
+	later     map[*ast.CallExpr]bool  // the calls of go and defer statements
 	// typeUses holds what each use of a generic function, method or type gives
 	// its type parameters, by every one of them.
 	typeUses map[*types.TypeParam][]*typeArguments
@@ -49,6 +50,11 @@ type optionFlow struct {
 
 	// The answers of searches that are the same for every registration.
 	anyUse, anyCall map[*types.Var]*findings
+
+	// trusting is set in a copy that takes every slice for the only one with its
+	// array. It tells whether something else is unclear as well.
+	trusting bool
+	trusted  *optionFlow
 }
 
 // source is an expression of a package, or the arguments of call from first on,
@@ -60,7 +66,11 @@ type source struct {
 	call   *ast.CallExpr
 	first  int
 	info   *types.Info
-	to     *types.Var // the variable that gets it, or nil if something reads it at once
+
+	to       *types.Var // the variable that gets it, or nil if something reads it
+	returned bool       // whether a return statement gives it to to
+	passed   bool       // whether a call gives it to to
+	waits    bool       // whether something that may append runs before to gets it
 }
 
 // typ returns the type of the expression.
@@ -104,6 +114,7 @@ func followOptions(pkgs []*packages.Package) *optionFlow {
 		zero:         make(map[*types.Var]bool),
 		unnamed:      make(map[string][]types.Type),
 		arguments:    make(map[*types.Var][]source),
+		later:        make(map[*ast.CallExpr]bool),
 		typeUses:     make(map[*types.TypeParam][]*typeArguments),
 		anyUse:       make(map[*types.Var]*findings),
 		anyCall:      make(map[*types.Var]*findings),
@@ -140,8 +151,7 @@ func followOptions(pkgs []*packages.Package) *optionFlow {
 	for _, pkg := range importers {
 		for _, file := range pkg.Syntax {
 			for _, decl := range file.Decls {
-				r := &optionReader{optionFlow: f, info: pkg.TypesInfo, calls: calls, named: make(map[*ast.Ident]bool), own: make(map[*ast.Ident]bool), onlyRead: make(map[*ast.Ident]bool), followed: make(map[*ast.CallExpr]bool), inPlace: make(map[ast.Expr]bool)}
-				ast.Inspect(decl, r.read)
+				ast.Inspect(decl, newOptionReader(f, pkg.TypesInfo, calls).read)
 			}
 		}
 	}
@@ -159,7 +169,9 @@ func followOptions(pkgs []*packages.Package) *optionFlow {
 		}
 		recovers := slices.ContainsFunc(calls.deferred[fn], func(deferred *types.Func) bool { return calls.recovers[deferred] })
 		for result := range fn.Signature().Results().Variables() {
-			f.changed[result] = f.changed[result] || unseen
+			if unseen && f.mayHoldOptions(result.Type()) {
+				f.note(gift{from: result, to: f.lost, called: true})
+			}
 			f.zero[result] = f.zero[result] || recovers
 		}
 	}
@@ -225,23 +237,27 @@ func ofInterface(fn *types.Func) bool {
 // optionReader reads one declaration of a package.
 type optionReader struct {
 	*optionFlow
-	info  *types.Info
-	calls *callers
-	in    *types.Func // the function that is declared, if it is one
+	info    *types.Info
+	callers *callers
+	in      *types.Func // the function that is declared, if it is one
 
 	typeOf   ast.Expr               // of the type that is declared
 	named    map[*ast.Ident]bool    // names the function of a call
 	own      map[*ast.Ident]bool    // names a parser that a registration has for itself
-	onlyRead map[*ast.Ident]bool    // names a slice whose elements stay as they are
+	onlyRead map[*ast.Ident]bool    // names a slice that something known gets or reads
 	followed map[*ast.CallExpr]bool // appends to a slice for something that is known
-	inPlace  map[ast.Expr]bool      // is a struct that nothing copies there
+	set      map[ast.Expr]bool      // is what something assigns to or has a pointer to
+}
+
+func newOptionReader(f *optionFlow, info *types.Info, callers *callers) *optionReader {
+	return &optionReader{
+		optionFlow: f, info: info, callers: callers,
+		named: make(map[*ast.Ident]bool), own: make(map[*ast.Ident]bool), onlyRead: make(map[*ast.Ident]bool),
+		followed: make(map[*ast.CallExpr]bool), set: make(map[ast.Expr]bool),
+	}
 }
 
 func (r *optionReader) read(n ast.Node) bool {
-	switch n := n.(type) {
-	case *ast.Ident, *ast.SelectorExpr, *ast.StarExpr, *ast.IndexExpr, *ast.TypeAssertExpr, *ast.UnaryExpr:
-		r.readStruct(n.(ast.Expr))
-	}
 	switch n := n.(type) {
 	case *ast.TypeSpec:
 		if !n.Assign.IsValid() {
@@ -261,31 +277,30 @@ func (r *optionReader) read(n ast.Node) bool {
 		}
 	case *ast.AssignStmt:
 		for i, target := range n.Lhs {
+			r.set[ast.Unparen(target)] = true
 			r.reads(target)
-			r.usesInPlace(target)
 			r.assign(target, r.valueOf(n.Rhs, i, len(n.Lhs)))
 		}
+	case *ast.IndexExpr:
+		if !r.set[n] {
+			r.reads(n.X)
+		}
 	case *ast.RangeStmt:
+		r.set[ast.Unparen(n.Key)], r.set[ast.Unparen(n.Value)] = true, true
 		r.assign(n.Key, source{})
 		r.assign(n.Value, source{})
-		if t := r.info.TypeOf(n.Value); t != nil {
-			r.noteCopy(t)
-		}
 		r.reads(n.X)
 	case *ast.BinaryExpr:
 		r.reads(n.X)
 		r.reads(n.Y)
 	case *ast.UnaryExpr:
 		if n.Op == token.AND {
+			r.set[ast.Unparen(n.X)] = true
 			r.mayBeSet(n.X)
-			if variable := variableNamed(n.X, r.info); variable == nil || !isParameter(variable) { // which is a copy itself
-				r.usesInPlace(n.X)
-			}
 		}
 	case *ast.StarExpr:
 		r.overwritten = r.overwritten || r.isBuilder(r.info.TypeOf(n))
 	case *ast.SelectorExpr:
-		r.usesInPlace(n.X)
 		if method := r.info.Selections[n]; method != nil && method.Kind() != types.FieldVal {
 			if isPointer(method.Obj().(*types.Func).Signature().Recv().Type()) && !isPointer(method.Recv()) {
 				r.mayBeSet(n.X)
@@ -293,14 +308,18 @@ func (r *optionReader) read(n ast.Node) bool {
 		}
 	case *ast.CaseClause:
 		if variable, ok := r.info.Implicits[n].(*types.Var); ok {
-			r.addSource(variable, source{}, nil)
-			r.noteCopy(variable.Type())
+			r.addSource(variable, source{})
 		}
 	case *ast.CompositeLit:
 		r.readFields(n)
 	case *ast.FuncLit:
 		r.unknown(n.Type.Params)
 		r.unknown(n.Type.Results)
+		r.readCaptured(n)
+	case *ast.GoStmt:
+		r.later[n.Call] = true
+	case *ast.DeferStmt:
+		r.later[n.Call] = true
 	case *ast.FuncDecl:
 		r.unknown(n.Recv)
 		if fn, ok := r.info.Defs[n.Name].(*types.Func); ok {
@@ -334,12 +353,26 @@ func (r *optionReader) mayBeSet(expr ast.Expr) {
 	}
 }
 
+// readCaptured notes the slices of the function around literal that it uses. It
+// may run at any time.
+func (r *optionReader) readCaptured(literal *ast.FuncLit) {
+	ast.Inspect(literal.Body, func(n ast.Node) bool {
+		if name, ok := n.(*ast.Ident); ok {
+			variable, _ := r.info.Uses[name].(*types.Var)
+			if variable != nil && isLocal(variable) && r.mayHoldOptions(variable.Type()) && (variable.Pos() < literal.Pos() || literal.End() <= variable.Pos()) {
+				r.note(gift{from: variable, to: r.kept})
+			}
+		}
+		return true
+	})
+}
+
 // valueOf returns the i-th of the n values that exprs are, one for each or one for
 // all, such as a call.
 func (r *optionReader) valueOf(exprs []ast.Expr, i, n int) source {
 	switch len(exprs) {
 	case n:
-		return source{expr: exprs[i], info: r.info}
+		return source{expr: exprs[i], info: r.info, waits: mayAppend(exprs[i+1:], r.info)}
 	case 1:
 		return source{expr: exprs[0], result: i, info: r.info}
 	}
@@ -349,7 +382,7 @@ func (r *optionReader) valueOf(exprs []ast.Expr, i, n int) source {
 // readFunction adds what fn returns.
 func (r *optionReader) readFunction(fn *types.Func, body *ast.BlockStmt) {
 	r.in = fn
-	r.calls.declared = append(r.calls.declared, fn)
+	r.callers.declared = append(r.callers.declared, fn)
 	if body == nil {
 		return
 	}
@@ -357,9 +390,6 @@ func (r *optionReader) readFunction(fn *types.Func, body *ast.BlockStmt) {
 	for result := range results.Variables() {
 		if result.Name() != "" {
 			r.zero[result] = true
-			if r.holdsOptions(result.Type()) { // The function shares it with each that calls it.
-				r.sources[result] = append(r.sources[result], source{})
-			}
 		}
 	}
 	inspectBody(body, func(n ast.Node) {
@@ -367,15 +397,17 @@ func (r *optionReader) readFunction(fn *types.Func, body *ast.BlockStmt) {
 		case *ast.ReturnStmt:
 			for i := range results.Len() {
 				if len(n.Results) > 0 {
-					r.addSource(results.At(i), r.valueOf(n.Results, i, results.Len()), nil)
-				}
-			}
-			for _, result := range n.Results { // Nobody else has a variable of the function then.
-				if variable := variableNamed(result, r.info); variable != nil && variable.Kind() == types.LocalVar {
-					r.usesInPlace(result)
+					value := r.valueOf(n.Results, i, results.Len())
+					value.returned = true
+					r.addSource(results.At(i), value)
 				}
 			}
 		case *ast.DeferStmt:
+			for result := range results.Variables() {
+				if r.mayHoldOptions(result.Type()) { // The caller has it only after what is deferred.
+					r.note(gift{from: result, to: r.kept, called: true})
+				}
+			}
 			if literal, ok := ast.Unparen(n.Call.Fun).(*ast.FuncLit); ok {
 				inspectBody(literal.Body, func(n ast.Node) {
 					if call, ok := n.(*ast.CallExpr); ok && isBuiltin(call, "recover", r.info) {
@@ -385,11 +417,11 @@ func (r *optionReader) readFunction(fn *types.Func, body *ast.BlockStmt) {
 					}
 				})
 			} else if deferred := calledFunc(n.Call, r.info); deferred != nil {
-				r.calls.deferred[fn] = append(r.calls.deferred[fn], deferred)
+				r.callers.deferred[fn] = append(r.callers.deferred[fn], deferred)
 			}
 		case *ast.CallExpr:
 			if isBuiltin(n, "recover", r.info) {
-				r.calls.recovers[fn] = true
+				r.callers.recovers[fn] = true
 			}
 		}
 	})
@@ -410,15 +442,28 @@ func (r *optionReader) readCall(call *ast.CallExpr) {
 	fn := calledFunc(call, r.info)
 	switch {
 	case isBuiltin(call, "append", r.info) && len(call.Args) > 0:
+		value := source{expr: call, info: r.info}
+		if to, _ := value.extended(); to.variable != nil && r.holdsOptions(r.info.TypeOf(call)) {
+			r.appends[to.variable] = append(r.appends[to.variable], value)
+		}
 		if !r.followed[call] {
-			r.give(source{expr: call, info: r.info, to: r.lost}, nil)
+			value.to = r.lost
+			r.give(value)
 		}
-		for _, arg := range call.Args[1:] {
-			r.reads(arg)
+		if call.Ellipsis.IsValid() { // Otherwise a slice among the elements is kept as it is.
+			r.reads(call.Args[len(call.Args)-1])
 		}
-	case isBuiltin(call, "len", r.info), isSliceCopy(fn):
+	case isSliceCopy(fn) && !passesResults(call, r.info):
+		for i := range call.Args {
+			r.give(r.valueOf(call.Args, i, len(call.Args)))
+		}
+	case isBuiltin(call, "copy", r.info) && len(call.Args) == 2:
+		r.reads(call.Args[1])
+	case isBuiltin(call, "len", r.info), prints(fn):
 		for _, arg := range call.Args {
-			r.reads(arg)
+			if !hasMethods(r.info.TypeOf(arg)) { // Printing may call one, such as String.
+				r.reads(arg)
+			}
 		}
 	}
 	if fn == nil {
@@ -427,21 +472,26 @@ func (r *optionReader) readCall(call *ast.CallExpr) {
 	}
 	name := funcIdent(call.Fun)
 	r.named[name] = true
-	r.calls.by[fn] = append(r.calls.by[fn], r.in)
-	for param, value := range arguments(call, fn, r.info) {
+	r.callers.by[fn] = append(r.callers.by[fn], r.in)
+	args := arguments(call, fn, r.info)
+	for param := range fn.Signature().Params().Variables() {
+		value := args[param]
 		r.arguments[param] = append(r.arguments[param], value)
-		if _, isStruct := param.Type().Underlying().(*types.Struct); isStruct && r.knows[fn.Pkg()] && value.expr != nil {
-			r.usesInPlace(value.expr)
-		}
-		if fromTrpcgo(fn) {
-			r.reads(value.expr) // It copies what it keeps.
-		} else if r.knows[fn.Pkg()] && !ofInterface(fn) && r.holdsOptions(param.Type()) {
-			r.give(value, nil)
+		if fromTrpcgo(fn) { // It copies the options, but handlers get the same meta.
+			if !types.IsInterface(param.Type()) {
+				r.give(source{expr: value.expr, info: r.info, waits: r.later[call]})
+			}
+		} else if r.knows[fn.Pkg()] && !ofInterface(fn) && r.mayHoldOptions(param.Type()) {
+			r.give(value)
+			if r.later[call] {
+				value.to, value.passed = r.kept, false
+				r.give(value)
+			}
 		}
 	}
 	for result := range fn.Signature().Results().Variables() {
-		if !r.onlyRead[name] && r.holdsOptions(result.Type()) {
-			r.changed[result] = true
+		if !r.onlyRead[name] && r.mayHoldOptions(result.Type()) {
+			r.note(gift{from: result, to: r.lost, at: call.Pos(), called: true})
 		}
 	}
 	if registers(fn) {
@@ -463,16 +513,30 @@ func (r *optionReader) readName(name *ast.Ident) {
 		r.overwritten = r.overwritten || r.isBuilder(arg)
 	}
 	r.use(argumentsOfTypes(name, r.info))
-	r.calls.methods = append(r.calls.methods, methodsOf(name, r.info)...)
-	if v, ok := r.info.Uses[name].(*types.Var); ok && !r.onlyRead[name] && r.holdsOptions(v.Type()) {
-		r.changed[v.Origin()] = true
+	r.callers.methods = append(r.callers.methods, methodsOf(name, r.info)...)
+	if v, ok := r.info.Uses[name].(*types.Var); ok && !r.onlyRead[name] && r.mayHoldOptions(v.Type()) {
+		r.loseSlice(v.Origin(), name.Pos())
 	}
 	if fn := funcNamed(name, r.info); fn != nil && !r.named[name] {
-		r.calls.hidden[fn] = true
+		r.callers.hidden[fn] = true
 		if setsParser(fn) {
 			r.written = append(r.written, r.parserFrom(name, nil, r.info))
 		}
 	}
+}
+
+// prints reports whether fn only writes what it is given somewhere.
+func prints(fn *types.Func) bool {
+	return fn != nil && fn.Pkg() != nil && slices.Contains([]string{"fmt", "log", "log/slog"}, fn.Pkg().Path())
+}
+
+// hasMethods reports whether a value of type t may have methods.
+func hasMethods(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	_, open := types.Unalias(t).(*types.TypeParam)
+	return open || types.NewMethodSet(t).Len() > 0
 }
 
 // isBuiltin reports whether call calls the function of Go itself called name.
@@ -522,13 +586,12 @@ func (f *optionFlow) values(obj *types.Var) []source {
 	return values
 }
 
-// addSource adds value to those of variable, which gets it at the expression at if
-// that is not nil.
-func (r *optionReader) addSource(variable *types.Var, value source, at ast.Expr) {
+// addSource adds value to those of variable.
+func (r *optionReader) addSource(variable *types.Var, value source) {
 	value.to = variable
 	r.sources[variable] = append(r.sources[variable], value)
-	if r.holdsOptions(variable.Type()) {
-		r.give(value, at)
+	if r.mayHoldOptions(variable.Type()) {
+		r.give(value)
 	}
 }
 
@@ -544,8 +607,16 @@ func (f *optionFlow) addUnnamed(t types.Type) {
 // assign adds value to the variable or the field that target names, if any.
 func (r *optionReader) assign(target ast.Expr, value source) {
 	if variable := variableNamed(target, r.info); variable != nil {
-		r.addSource(variable, value, target)
+		r.addSource(variable, value)
+	} else if value.expr != nil && r.mayHoldOptions(value.typ()) && !isBlank(target) {
+		value.to = r.lost
+		r.give(value)
 	}
+}
+
+func isBlank(expr ast.Expr) bool {
+	name, ok := expr.(*ast.Ident)
+	return ok && name.Name == "_"
 }
 
 // isBuilder reports whether t is the struct behind a *trpcgo.ProcedureBuilder, by
@@ -561,10 +632,10 @@ func (r *optionReader) readFields(literal *ast.CompositeLit) {
 		if pair, ok := element.(*ast.KeyValueExpr); ok && fields != nil {
 			r.reads(pair.Key)
 			if field := variableNamed(pair.Key, r.info); field != nil {
-				r.addSource(field, source{expr: pair.Value, info: r.info}, nil)
+				r.addSource(field, source{expr: pair.Value, info: r.info})
 			}
 		} else if i < len(fields) {
-			r.addSource(fields[i], source{expr: element, info: r.info}, nil)
+			r.addSource(fields[i], source{expr: element, info: r.info})
 		}
 	}
 }
@@ -579,7 +650,7 @@ func (r *optionReader) readConversion(call *ast.CallExpr) {
 	}
 	fields := structFields(converted.Type)
 	for _, field := range structFields(r.info.TypeOf(call.Args[0])) {
-		r.changed[field] = true
+		r.loseSlice(field, call.Pos())
 		if isPointer(converted.Type) {
 			fields = append(fields, field)
 		}
@@ -587,6 +658,11 @@ func (r *optionReader) readConversion(call *ast.CallExpr) {
 	for _, field := range fields {
 		r.sources[field] = append(r.sources[field], source{})
 	}
+}
+
+func isPointer(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Pointer)
+	return ok
 }
 
 // structFields returns the fields of t, a struct or a pointer to one.
@@ -624,9 +700,9 @@ func arguments(call *ast.CallExpr, fn *types.Func, info *types.Info) map[*types.
 		case passesResults(call, info):
 			value = source{expr: call.Args[0], result: i, info: info}
 		case i < len(call.Args): // or it does not compile
-			value = source{expr: call.Args[i], info: info}
+			value = source{expr: call.Args[i], info: info, waits: mayAppend(call.Args[i+1:], info)}
 		}
-		value.to = params.At(i)
+		value.to, value.passed = params.At(i), true
 		values[params.At(i)] = value
 	}
 	return values

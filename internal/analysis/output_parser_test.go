@@ -82,11 +82,15 @@ func failure(context.Context) (error, error) { return nil, nil }
 
 // mayHold writes out the comments "want: parser" and "want: parser at position",
 // for a registration that may have such a parser, by default the one in Public.
-// What cannot be followed comes after a semicolon, or need not be said.
+// What cannot be followed comes after a semicolon, or need not be said. For "want:
+// clip options" the message offers to append to a slice without room.
 func mayHold(source string) string {
-	spread := regexp.MustCompile(`, ([\w.]+)\.\.\.\) //`)
-	return regexp.MustCompile(`(?m)("[a-z.]+")(.*// want: )parser(.*)?$`).ReplaceAllStringFunc(source, func(line string) string {
+	spread := regexp.MustCompile(`, ([\w.]+)\.\.\.\) +//`)
+	return regexp.MustCompile(`(?m)("[a-z.]+")(.*// want: )(parser|clip)(.*)?$`).ReplaceAllStringFunc(source, func(line string) string {
 		path := line[:strings.Index(line[1:], `"`)+2]
+		if before, clip, ok := strings.Cut(line, "// want: clip "); ok {
+			return before + "// want: the options of " + path + " may hold the output parser at api.go:25:38: append to slices.Clip(" + clip + ") there"
+		}
 		before, after, _ := strings.Cut(line, "// want: parser")
 		at, lost, _ := strings.Cut(after, "; ")
 		held := " the output parser" + cmp.Or(at, " at api.go:25:38")

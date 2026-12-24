@@ -372,9 +372,16 @@ func overwritten(r *trpcgo.Router) {
 	*reset = *trpcgo.Procedure()
 	trpcgo.MustVoidQuery(r, "overwritten.reset", get, reset) // want: parser
 	trpcgo.MustVoidQuery(r, "overwritten.result", get, fresh())
+	trpcgo.MustVoidQuery(r, "overwritten.named", get, named()) // want: parser
 }
 
 func fresh() Builder { return trpcgo.Procedure() }
+
+func named() (base Builder) {
+	base = trpcgo.Procedure()
+	*base = *Public
+	return base
+}
 `)})
 	reportsWanted(t, map[string]string{"api.go": parserHeader, "generic.go": mayHold(`package api
 
@@ -757,11 +764,11 @@ func lost(r *trpcgo.Router, a auth, all map[string]Option, more []Option) {
 	trpcgo.MustVoidQuery(r, "lost.struct", get, h) // want: parser; h at lost.go:26:6 may change in place
 	s := &server{options: []Option{trpcgo.Use(same)}}
 	s.use(Public)
-	trpcgo.MustVoidQuery(r, "lost.elements", get, s.options...) // want: parser; s.options at lost.go:30:48 may get other elements
+	trpcgo.MustVoidQuery(r, "lost.elements", get, s.options...) // want: parser; s.options at lost.go:30:48 may get other elements at lost.go:11:41
 	room := append([]Option{nil}, nil)
 	one, two := append(room, nil), append(room, Public)
-	trpcgo.MustVoidQuery(r, "lost.one", get, one...) // want: parser; append(room, nil) at lost.go:32:14 may share its array with another slice
-	trpcgo.MustVoidQuery(r, "lost.two", get, two...) // want: parser; append(room, Public) at lost.go:32:33 may share its array with another slice
+	trpcgo.MustVoidQuery(r, "lost.one", get, one...) // want: the options of "lost.one" may hold an output parser, such as the one at api.go:25:38, as append(room, nil) at lost.go:32:14 may share its array with another slice: append to slices.Clip(room) there
+	trpcgo.MustVoidQuery(r, "lost.two", get, two...) // want: the options of "lost.two" may hold an output parser, such as the one at api.go:25:38, as append(room, Public) at lost.go:32:33 may share its array with another slice: append to slices.Clip(room) there
 	first := trpcgo.Use(same)
 	if len(one) == 0 {
 		first = Public

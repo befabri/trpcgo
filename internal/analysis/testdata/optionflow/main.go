@@ -144,6 +144,7 @@ func Setup(r *trpcgo.Router) {
 
 	lists(r, shared.Public)
 	grownLists(r)
+	sharedLists(r)
 	pairs(r)
 }
 
