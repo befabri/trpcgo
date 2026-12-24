@@ -197,3 +197,30 @@ func fieldTypes(t types.Type) []types.Type {
 	}}, false)
 	return list
 }
+
+// structPackage returns the package whose unexported fields a lookup on t may
+// see. validator resolves cross-field targets by Go name, so an unexported
+// field of the declaring package is a valid target.
+func structPackage(t types.Type) *types.Package {
+	if named, ok := types.Unalias(t).(*types.Named); ok {
+		return named.Obj().Pkg()
+	}
+	if st, ok := t.Underlying().(*types.Struct); ok && st.NumFields() > 0 {
+		return st.Field(0).Pkg()
+	}
+	return nil
+}
+
+// describeHiddenField records the kind metadata cross-field comparisons need
+// for a field JSON never sets, without mapping its type to TypeScript.
+func describeHiddenField(t types.Type) Field {
+	f := Field{Tree: Prim{Go: &GoInfo{GoKind: goKind(t), IsPointer: isPointer(t), Type: t}}}
+	// Named arrays keep their length, as reflect.Kind reports Array for them.
+	if array, ok := t.Underlying().(*types.Array); ok {
+		n := array.Len()
+		info := f.Go()
+		info.ArrayLen = &n
+		f.Tree = WithGo(f.Tree, info)
+	}
+	return f
+}
