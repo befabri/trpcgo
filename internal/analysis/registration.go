@@ -44,6 +44,8 @@ var registrationFuncs = map[string]string{
 type problem struct {
 	pos     token.Position
 	message string
+	path    string // of the procedure, if it is known
+	hidden  bool   // whether it is a registration whose path is not known
 }
 
 func problemsError(problems []problem) error {
@@ -78,7 +80,7 @@ func onePerPath(procedures []Procedure) ([]Procedure, []problem) {
 			continue
 		}
 		if kept := first[i]; p.Type != kept.Type || !typemap.SameClient(p.InputType, kept.InputType) || !sameOutput(p.Type, p.OutputType, kept.OutputType) {
-			problems = append(problems, problem{p.Pos, fmt.Sprintf("%q has another kind or other types at %s: narrow the patterns or skip one of the two", p.Path, kept.Pos)})
+			problems = append(problems, problem{pos: p.Pos, message: fmt.Sprintf("%q has another kind or other types at %s: narrow the patterns or skip one of the two", p.Path, kept.Pos)})
 		}
 		first[i].Others = append(append(first[i].Others, p), p.Others...)
 	}
@@ -105,12 +107,12 @@ func unreachable(procedures []Procedure) []problem {
 	var problems []problem
 	for _, p := range procedures {
 		if slices.Contains(strings.Split(p.Path, "."), "then") {
-			problems = append(problems, problem{p.Pos, fmt.Sprintf("%q has the name \"then\", which a tRPC client keeps for promises, so it cannot reach the procedure: rename it or skip the procedure", p.Path)})
+			problems = append(problems, problem{pos: p.Pos, message: fmt.Sprintf("%q has the name \"then\", which a tRPC client keeps for promises, so it cannot reach the procedure: rename it or skip the procedure", p.Path)})
 			continue
 		}
 		for i, char := range p.Path {
 			if parent, taken := positions[p.Path[:i]]; char == '.' && taken {
-				problems = append(problems, problem{p.Pos, fmt.Sprintf("%q is below the procedure %q at %s, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two", p.Path, p.Path[:i], parent)})
+				problems = append(problems, problem{pos: p.Pos, message: fmt.Sprintf("%q is below the procedure %q at %s, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two", p.Path, p.Path[:i], parent)})
 				break
 			}
 		}
@@ -125,8 +127,9 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 	const needsBroken = "the types of %q need source that does not compile: %v"
 	var procedures []Procedure
 	var problems []problem
-	report := func(pos token.Pos, format string, args ...any) {
-		problems = append(problems, problem{pkg.Fset.Position(pos), fmt.Sprintf(format, args...)})
+	report := func(pos token.Pos, format string, args ...any) *problem {
+		problems = append(problems, problem{pos: pkg.Fset.Position(pos), message: fmt.Sprintf(format, args...)})
+		return &problems[len(problems)-1]
 	}
 	for _, file := range pkg.Syntax {
 		uses := registrationUses(file, pkg.TypesInfo)
@@ -139,22 +142,22 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 			path, constant := constantPath(use, pkg.TypesInfo)
 			switch {
 			case !called:
-				report(use.Pos(), "trpcgo.%s is used as a value, which hides the paths it registers", use.(*ast.Ident).Name)
+				report(use.Pos(), "trpcgo.%s is used as a value, which hides the paths it registers", use.(*ast.Ident).Name).hidden = true
 				continue
 			case len(call.Args) < 3:
-				report(call.Pos(), "the path is not a constant string: %s", types.ExprString(call))
+				report(call.Pos(), "the path is not a constant string: %s", types.ExprString(call)).hidden = true
 				continue
 			case !constant:
-				report(call.Args[1].Pos(), "the path is not a constant string: %s", types.ExprString(call.Args[1]))
+				report(call.Args[1].Pos(), "the path is not a constant string: %s", types.ExprString(call.Args[1])).hidden = true
 				continue
 			case !utf8.ValidString(path):
 				// TypeScript has no name for such a path, and two would share one.
-				report(call.Args[1].Pos(), "the path %q is not valid UTF-8", path)
+				report(call.Args[1].Pos(), "the path %q is not valid UTF-8", path).path = path
 				continue
 			}
 			proc, known := readProcedure(call, path, pkg.TypesInfo)
 			if !known {
-				report(call.Pos(), needsBroken, path, importError(pkg, ""))
+				report(call.Pos(), needsBroken, path, importError(pkg, "")).path = path
 				continue
 			}
 			proc.Pos = pkg.Fset.Position(call.Pos())
@@ -170,15 +173,15 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 				if call.Ellipsis.IsValid() { // Nothing can follow those.
 					advice = fmt.Sprintf("pass trpcgo.Procedure(%[1]s...).With and the parser, or trpcgo.Procedure(%[1]s...).WithOutputParser(nil) if it has none", types.ExprString(call.Args[3]))
 				}
-				report(call.Pos(), "the options of %q may hold the output parser at %s: %s", path, strings.Join(at, " and at "), advice)
+				report(call.Pos(), "the options of %q may hold the output parser at %s: %s", path, strings.Join(at, " and at "), advice).path = path
 				continue
 			}
 			sent := proc.sent()
 			if open := typemap.WritesTypeParameter(proc.InputType, true, metas); open || typemap.WritesTypeParameter(sent, false, metas) {
 				if open || typemap.WritesTypeParameter(handled, false, metas) {
-					report(call.Pos(), "the types of %q depend on a type parameter", path)
+					report(call.Pos(), "the types of %q depend on a type parameter", path).path = path
 				} else {
-					report(call.Pos(), "the output parser of %q returns a type that names a type parameter of the function that sets it: declare that type outside of the function, with a parameter of its own", path)
+					report(call.Pos(), "the output parser of %q returns a type that names a type parameter of the function that sets it: declare that type outside of the function, with a parameter of its own", path).path = path
 				}
 				continue
 			}
@@ -188,7 +191,7 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 					from, broken = typemap.WritesBrokenType(sent, false, metas)
 				}
 				if broken {
-					report(call.Pos(), needsBroken, path, importError(pkg, from))
+					report(call.Pos(), needsBroken, path, importError(pkg, from)).path = path
 					continue
 				}
 			}
@@ -224,21 +227,15 @@ func unmatchedWarnings(matched []*packages.Package, patterns []string, generated
 		if pkg.Imports[trpcgoPkgPath] == nil || slices.Contains(matched, pkg) || pkg.Module != nil && pkg.Module.Path == trpcgoPkgPath {
 			return
 		}
-		lacking, hidden := false, false
-		for _, file := range pkg.Syntax {
-			uses := registrationUses(file, pkg.TypesInfo)
-			skipped := skippedUses(file, pkg.Fset, uses, func(token.Pos, string, ...any) {})
-			for _, use := range uses {
-				path, constant := constantPath(use, pkg.TypesInfo)
-				lacking = lacking || !skipped[use] && constant && !inClient[path]
-				hidden = hidden || !skipped[use] && !constant
-			}
-		}
+		found, unread := registrations(pkg, TypeMetas([]*packages.Package{pkg}), options)
+		lacking := slices.ContainsFunc(found, func(p Procedure) bool { return !inClient[p.Path] }) ||
+			slices.ContainsFunc(unread, func(p problem) bool { return p.path != "" && !inClient[p.path] })
+		hidden := slices.ContainsFunc(unread, func(p problem) bool { return p.hidden })
 		// Matching the package helps only if it can be read then.
 		obstacle := ""
 		if len(pkg.Errors) > 0 {
 			obstacle = pkg.Errors[0].Error()
-		} else if _, unread := registrations(pkg, TypeMetas([]*packages.Package{pkg}), options); len(unread) > 0 {
+		} else if len(unread) > 0 {
 			obstacle = fmt.Sprintf("%s: %s", unread[0].pos, unread[0].message)
 		}
 		switch warning := pkg.PkgPath + " registers procedures that the generated client lacks"; {
@@ -305,7 +302,7 @@ var skipLike = regexp.MustCompile(`(?i)^(//|/\*)\s*trpcgo\s*(:skip([^\w-]|$)|:\s
 // stands alone is on the use that starts on the next line. Another, and one with
 // no use below it, is on the innermost use around it, though not from inside the
 // body of its handler.
-func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node, report func(token.Pos, string, ...any)) map[ast.Node]bool {
+func skippedUses(file *ast.File, fset *token.FileSet, uses []ast.Node, report func(token.Pos, string, ...any) *problem) map[ast.Node]bool {
 	line := func(pos token.Pos) int { return fset.PositionFor(pos, false).Line }
 	matching := func(on func(use ast.Node, start, end int) bool) []ast.Node {
 		return slices.DeleteFunc(slices.Clone(uses), func(use ast.Node) bool { return !on(use, line(use.Pos()), line(use.End())) })
