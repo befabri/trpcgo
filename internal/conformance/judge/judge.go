@@ -60,6 +60,9 @@ type Report struct {
 	Refused string
 	OneWay  bool // see the function OneWay
 	Cases   []Case
+	// Least and Most declare the types between which the generated type has to
+	// be; see bounds.
+	Least, Most string
 }
 
 // Case is one JSON text and the server's verdict on it.
@@ -87,7 +90,9 @@ func Run(types []Type) []Report {
 			reports = append(reports, Report{Name: typ.Name, Refused: err.Error()})
 			continue
 		}
-		reports = append(reports, Report{Name: typ.Name, OneWay: typ.oneWay, Cases: judge(typ)})
+		report := Report{Name: typ.Name, OneWay: typ.oneWay, Cases: judge(typ)}
+		report.Least, report.Most = bounds(typ.typ)
+		reports = append(reports, report)
 	}
 	return reports
 }

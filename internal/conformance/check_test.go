@@ -44,6 +44,8 @@ const (
 	noCompile      = "the generated files do not compile"
 	noSchema       = "no schema is exported for the type"
 	unlikeOutput   = "Go sends JSON that the generated type does not allow"
+	tooNarrow      = "the generated type leaves out what Go sends"
+	tooWide        = "the generated type allows what Go does not send"
 	unlikeInput    = "a parsed value is not assignable to the procedure input"
 	acceptsTooFew  = "the generated type and the server accept JSON that the schema rejects"
 	acceptsTooMuch = "the schema accepts JSON that the server rejects"
@@ -209,15 +211,18 @@ import type * as std from './zod';
 import type * as mini from './zodmini';
 import type { core } from 'zod';
 `
-	const parsedLine = 5 // and the next, one for each style
-	const firstLine = 7
+	const parsedLine = 7 // and the next, one for each style
+	const leastLine, mostLine = 9, 10
+	const firstLine = 11
 	var files []string
 	for _, report := range reports {
 		var b strings.Builder
 		b.WriteString(header)
+		fmt.Fprintf(&b, "declare namespace Least { %s }\ndeclare namespace Most { %s }\n", report.Least, report.Most)
 		for _, style := range []string{"std", "mini"} {
 			fmt.Fprintf(&b, "export const %sParsed: RouterInputs['echo'] = null! as core.output<typeof %s.%sSchema>;\n", style, style, report.Name)
 		}
+		b.WriteString("export const least: RouterInputs['echo'] = null! as Least.Value;\nexport const most: Most.Value = null! as RouterInputs['echo'];\n")
 		for i, c := range report.Cases {
 			literal := typeScriptLiteral(c.JSON)
 			fmt.Fprintf(&b, "export const i%d: RouterInputs['echo'] = %s;\nexport const o%d: RouterOutputs['echo'] = %s;\n", i, literal, i, literal)
@@ -246,12 +251,17 @@ import type { core } from 'zod';
 	var failures []failure
 	reported := make(map[string]bool)
 	diagnostics := 0
+	explained := false // The lines after the message say where the types differ.
 	for line := range strings.Lines(string(output)) {
 		match := diagnosticLine.FindStringSubmatch(line)
 		if match == nil {
-			continue // the rest of a message
+			if explained {
+				failures[len(failures)-1].detail += "\n\t" + strings.TrimSpace(line)
+			}
+			continue
 		}
 		diagnostics++
+		explained = false
 		name, file := match[1], match[2]
 		number, _ := strconv.Atoi(match[3])
 		message := strings.TrimSpace(match[4])
@@ -261,7 +271,13 @@ import type { core } from 'zod';
 				reported[name] = true
 				failures = append(failures, failure{name, noCompile, "", fmt.Sprintf("%s.ts:%d %s", file, number, message)})
 			}
-		case number < firstLine:
+		case number == leastLine:
+			failures = append(failures, failure{name, tooNarrow, "", message})
+			explained = true
+		case number == mostLine:
+			failures = append(failures, failure{name, tooWide, "", message})
+			explained = true
+		case number < leastLine:
 			kind := unlikeInput
 			if strings.Contains(message, "does not exist on type 'typeof import(") {
 				kind = noSchema
