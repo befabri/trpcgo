@@ -94,16 +94,20 @@ func sameOutput(kind string, a, b types.Type) bool {
 	return typemap.SameClient(a, b)
 }
 
-// belowProcedures returns a problem for each path that another is the parent
-// of, such as get for get.item. The router serves both, and a tRPC client takes
-// a name for a procedure or for a router, never for both.
-func belowProcedures(procedures []Procedure) []problem {
+// unreachable returns a problem for each path that the router serves and a tRPC
+// client cannot call. A client takes a name for a procedure or for a router, never
+// for both, so get hides get.item. The name then would make it look like a promise.
+func unreachable(procedures []Procedure) []problem {
 	positions := make(map[string]token.Position, len(procedures))
 	for _, p := range procedures {
 		positions[p.Path] = p.Pos
 	}
 	var problems []problem
 	for _, p := range procedures {
+		if slices.Contains(strings.Split(p.Path, "."), "then") {
+			problems = append(problems, problem{p.Pos, fmt.Sprintf("%q has the name \"then\", which a tRPC client keeps for promises, so it cannot reach the procedure: rename it or skip the procedure", p.Path)})
+			continue
+		}
 		for i, char := range p.Path {
 			if parent, taken := positions[p.Path[:i]]; char == '.' && taken {
 				problems = append(problems, problem{p.Pos, fmt.Sprintf("%q is below the procedure %q at %s, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two", p.Path, p.Path[:i], parent)})

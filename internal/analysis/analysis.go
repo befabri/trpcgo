@@ -106,7 +106,7 @@ func Analyze(patterns []string, dir string, opts Options) (*Result, error) {
 
 	procedures, conflicts := onePerPath(procedures)
 	problems = append(problems, conflicts...)
-	if problems = append(problems, belowProcedures(procedures)...); len(problems) > 0 {
+	if problems = append(problems, unreachable(procedures)...); len(problems) > 0 {
 		return nil, problemsError(problems)
 	}
 

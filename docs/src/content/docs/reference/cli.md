@@ -80,6 +80,7 @@ Procedure paths must be constant strings: a literal, a named constant of any pac
 - Another registration has the same path and a different kind, input or output. Two that agree, such as those of two routers, are one procedure.
 - The options may or may not hold an output parser, which changes the output type.
 - The path is below another procedure, as `user.get` is below `user`. The router serves both, and a tRPC client cannot reach the lower one.
+- A name in the path is `then`, as in `user.then`. A tRPC client cannot reach it either.
 
 ```go
 const users = "user."

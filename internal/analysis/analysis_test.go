@@ -785,10 +785,13 @@ import "github.com/befabri/trpcgo"
 const parent = "parent"
 
 func parents(r *trpcgo.Router) {
-	trpcgo.MustQuery(r, parent+".far.below", get) // want: "parent.far.below" is below the procedure "parent" at parents.go:10:2, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two
+	trpcgo.MustQuery(r, parent+".far.below", get) // want: "parent.far.below" is below the procedure "parent" at parents.go:13:2, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two
 	trpcgo.MustQuery(r, "parental", get)
+	trpcgo.MustQuery(r, "other.then", get) // want: "other.then" has the name "then", which a tRPC client keeps for promises, so it cannot reach the procedure: rename it or skip the procedure
+	trpcgo.MustQuery(r, "then.get", get) // want: "then.get" has the name "then", which a tRPC client keeps for promises, so it cannot reach the procedure: rename it or skip the procedure
+	trpcgo.MustQuery(r, "other.thenable", get)
 	trpcgo.MustQuery(r, parent, get)
-	trpcgo.MustQuery(r, "parent.child", get) // want: "parent.child" is below the procedure "parent" at parents.go:10:2, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two
+	trpcgo.MustQuery(r, "parent.child", get) // want: "parent.child" is below the procedure "parent" at parents.go:13:2, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two
 }
 `,
 		"comments.go": `package api
