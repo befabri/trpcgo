@@ -7,26 +7,17 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/befabri/trpcgo/internal/modtest"
 	"github.com/befabri/trpcgo/internal/tstest"
 )
 
-func testRepoRoot(t *testing.T) string {
-	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("runtime.Caller failed")
-	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", ".."))
-}
-
 func analysisFixtureDir(t *testing.T, name string) string {
 	t.Helper()
-	return filepath.Join(testRepoRoot(t), "internal", "analysis", "testdata", name)
+	return filepath.Join(modtest.Root(t), "internal", "analysis", "testdata", name)
 }
 
 func TestRunGenerateWritesTypesAndZodMini(t *testing.T) {
@@ -307,7 +298,7 @@ func TestGenerateLoadsValidationConfigurationOnEveryPass(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "validation.json")
 	typesPath, zodPath := filepath.Join(dir, "trpc.ts"), filepath.Join(dir, "schemas.ts")
-	args := []string{"generate", "--dir", filepath.Join(testRepoRoot(t), "testdata", "validationconfig"), "-o", typesPath, "--zod", zodPath, "--zod-config", configPath, "--zod-allow-unknown-fields"}
+	args := []string{"generate", "--dir", filepath.Join(modtest.Root(t), "testdata", "validationconfig"), "-o", typesPath, "--zod", zodPath, "--zod-config", configPath, "--zod-allow-unknown-fields"}
 	for _, minimum := range []string{"2", "5"} {
 		config := `{"tagName":"binding","aliases":{"requiredText":"required,min=` + minimum + `","afterStart":"gtfield=Start","nonemptyList":"min=1,dive,required"}}`
 		if err := os.WriteFile(configPath, []byte(config), 0o644); err != nil {
@@ -320,7 +311,7 @@ func TestGenerateLoadsValidationConfigurationOnEveryPass(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		contract, err := os.ReadFile(filepath.Join(testRepoRoot(t), "testdata", "validationconfig", "contract.ts"))
+		contract, err := os.ReadFile(filepath.Join(modtest.Root(t), "testdata", "validationconfig", "contract.ts"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -358,8 +349,7 @@ func TestWatchGenerate(t *testing.T) {
 		}
 	}
 	// The source is outside -dir, which only says where the patterns start.
-	write(filepath.Join(dir, "go.mod"), "module example.com/watched\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => "+filepath.ToSlash(testRepoRoot(t))+"\n")
-	write(filepath.Join(dir, "cmd", "main.go"), "package main\n")
+	modtest.WriteTo(t, dir, map[string]string{"cmd/main.go": "package main\n"})
 	source := func(path string) string {
 		return `package api
 
@@ -423,9 +413,7 @@ func Setup(r *trpcgo.Router) {
 
 // Unnamed scalar inputs need no schema, so there is no Zod module to write.
 func TestRunGenerateRemovesStaleZodWithoutSchemas(t *testing.T) {
-	dir := t.TempDir()
-	gomod := "module example.com/scalars\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(testRepoRoot(t)) + "\n"
-	source := `package scalars
+	dir := modtest.Write(t, map[string]string{"router.go": `package scalars
 
 import (
 	"context"
@@ -439,12 +427,7 @@ func Setup() *trpcgo.Router {
 	trpcgo.Query(r, "echo", func(_ context.Context, text string) (string, error) { return text, nil })
 	return r
 }
-`
-	for name, data := range map[string]string{"go.mod": gomod, "router.go": source} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+`})
 	typesOut := filepath.Join(dir, "router.ts")
 	zodOut := filepath.Join(dir, "schemas.ts")
 	if err := os.WriteFile(zodOut, []byte("stale zod"), 0o644); err != nil {
@@ -477,7 +460,6 @@ func Setup() *trpcgo.Router {
 
 func TestRunGenerateRefusesPathItCannotRead(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
 	source := `package api
 
 import (
@@ -493,17 +475,8 @@ func Setup(r *trpcgo.Router, path string) {
 	trpcgo.MustVoidQuery(r, path+".get", get)
 }
 `
-	gomod := "module example.test/api\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(testRepoRoot(t)) + "\n"
+	dir := modtest.Write(t, map[string]string{"api.go": source, "trpc.ts": "previous types"})
 	output := filepath.Join(dir, "trpc.ts")
-	for path, content := range map[string]string{
-		filepath.Join(dir, "go.mod"): gomod,
-		filepath.Join(dir, "api.go"): source,
-		output:                       "previous types",
-	} {
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 	err := run([]string{"generate", "--dir", dir, "-o", output}, io.Discard, io.Discard)
 	if err == nil {
 		t.Fatal("generation succeeded without the procedures")
@@ -520,10 +493,9 @@ func Setup(r *trpcgo.Router, path string) {
 
 // The warning names a package of another module, which works as a pattern.
 func TestRunGenerateWarnsAboutPackagesThePatternsLeaveOut(t *testing.T) {
-	dir := t.TempDir()
-	files := map[string]string{
-		"go.mod":     "module example.test/api\n\ngo 1.26.12\n\nrequire (\n\texample.test/lib v0.0.0\n\tgithub.com/befabri/trpcgo v0.0.0\n)\n\nreplace (\n\texample.test/lib => ./lib\n\tgithub.com/befabri/trpcgo => " + filepath.ToSlash(testRepoRoot(t)) + "\n)\n",
-		"lib/go.mod": "module example.test/lib\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n",
+	dir := modtest.Write(t, map[string]string{
+		"go.mod":     modtest.GoMod(t, modtest.Module, "example.test/lib"),
+		"lib/go.mod": modtest.GoMod(t, "example.test/lib"),
 		"api.go":     "package api\n\nimport _ \"example.test/lib/procedures\"\n",
 		"lib/procedures/procedures.go": `package procedures
 
@@ -537,16 +509,7 @@ func Register(r *trpcgo.Router) {
 	trpcgo.MustVoidQuery(r, "lib.get", func(context.Context) (string, error) { return "", nil })
 }
 `,
-	}
-	for name, content := range files {
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	})
 	var stdout, stderr bytes.Buffer
 	if err := run([]string{"generate", "--dir", dir, "."}, &stdout, &stderr); err != nil {
 		t.Fatal(err)

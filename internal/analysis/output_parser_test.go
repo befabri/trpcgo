@@ -19,6 +19,7 @@ import (
 
 // The router knows which parser each procedure has, so it is the judge.
 func TestAnalyzeFindsTheOutputTypeThatTheRouterHas(t *testing.T) {
+	t.Parallel()
 	optionflow.Redact = func(any) (any, error) { return nil, nil }
 	for name, setup := range map[string]func(*trpcgo.Router){"outputparser": outputparser.Setup, "optionflow": optionflow.Setup} {
 		t.Run(name, func(t *testing.T) {
@@ -94,6 +95,7 @@ func mayHold(source string) string {
 
 // A registration that has a parser on some calls only has no one type.
 func TestAnalyzeReportsOptionsThatDiffer(t *testing.T) {
+	t.Parallel()
 	reportsWanted(t, map[string]string{"api.go": parserHeader, "flow.go": mayHold(`package api
 
 import "github.com/befabri/trpcgo"
@@ -202,6 +204,7 @@ func positions(r *trpcgo.Router) {
 // A parser that the generator cannot follow would leave the client with the type
 // of the handler.
 func TestAnalyzeReportsOptionsThatMayHoldAParser(t *testing.T) {
+	t.Parallel()
 	reportsWanted(t, map[string]string{"api.go": parserHeader, "lost.go": mayHold(`package api
 
 import (
@@ -376,6 +379,7 @@ func NewBox[T any](held T) Box[T] { return Box[T]{held} }
 
 // A dependency need not compile, and what it says of its options is unknown.
 func TestAnalyzeReportsOptionsOfBrokenDependency(t *testing.T) {
+	t.Parallel()
 	reportsWanted(t, map[string]string{"api.go": parserHeader, "broken.go": mayHold(`package api
 
 import (
@@ -384,14 +388,14 @@ import (
 )
 
 func broken(r *trpcgo.Router) {
-	trpcgo.MustVoidQuery(r, "broken.conversion", get, lib.Conversion) // want: parser at api.go:25:38 and at lib/lib.go:19:19 and at lib/lib.go:21:23
-	trpcgo.MustVoidQuery(r, "broken.result", get, lib.Result()) // want: parser at api.go:25:38 and at lib/lib.go:19:19 and at lib/lib.go:21:23
-	trpcgo.MustVoidQuery(r, "broken.results", get, lib.Results()) // want: parser at api.go:25:38 and at lib/lib.go:19:19 and at lib/lib.go:21:23
-	trpcgo.MustVoidQuery(r, "broken.fields", get, lib.Fields.Option) // want: parser at api.go:25:38 and at lib/lib.go:19:19 and at lib/lib.go:21:23
-	trpcgo.MustVoidQuery(r, "broken.missing", get, lib.Missing) // want: parser at api.go:25:38 and at lib/lib.go:19:19 and at lib/lib.go:21:23
+	trpcgo.MustVoidQuery(r, "broken.conversion", get, lib.Conversion) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
+	trpcgo.MustVoidQuery(r, "broken.result", get, lib.Result()) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
+	trpcgo.MustVoidQuery(r, "broken.results", get, lib.Results()) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
+	trpcgo.MustVoidQuery(r, "broken.fields", get, lib.Fields.Option) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
+	trpcgo.MustVoidQuery(r, "broken.missing", get, lib.Missing) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
 	trpcgo.MustVoidQuery(r, "broken.argument", get, lib.Argument)
 }
-`), "lib/lib.go": `package lib
+`), "vendor/example.test/lib/lib.go": `package lib
 
 import "github.com/befabri/trpcgo"
 
@@ -419,6 +423,7 @@ var More = 1, Options{nil}
 
 // A program that changes a builder in place has no builder that is known.
 func TestAnalyzeReportsBuildersThatAreOverwritten(t *testing.T) {
+	t.Parallel()
 	reportsWanted(t, map[string]string{"api.go": parserHeader, "overwritten.go": mayHold(`package api
 
 import "github.com/befabri/trpcgo"
@@ -523,6 +528,7 @@ func method(r *trpcgo.Router) {
 
 // Reading every call with its own arguments would take longer than any build.
 func TestAnalyzeReadsFunctionsThatCallEachOtherTwice(t *testing.T) {
+	t.Parallel()
 	source := "package api\n\nimport \"github.com/befabri/trpcgo\"\n\nfunc f0(option Option) Option { return option }\n"
 	const depth = 40
 	for i := range depth {
@@ -547,6 +553,7 @@ func twice(r *trpcgo.Router) {
 
 // Each of these functions passes its argument on, and has it from two callers.
 func TestAnalyzeReadsFunctionsThatForward(t *testing.T) {
+	t.Parallel()
 	source := "package api\n\nimport \"github.com/befabri/trpcgo\"\n\nfunc f0(option Option) Option { return option }\n"
 	const depth = 60
 	for i := range depth {
@@ -572,6 +579,7 @@ func forward(r *trpcgo.Router) {
 
 // A nil interface is a value that a parser of pointers takes.
 func TestAnalyzeReportsParsersThatTakeNil(t *testing.T) {
+	t.Parallel()
 	reportsWanted(t, map[string]string{"api.go": strings.Replace(parserHeader, "var Public = trpcgo.Procedure(trpcgo.OutputParser(public))", "", 1), "nil.go": mayHold(`package api
 
 import "github.com/befabri/trpcgo"
@@ -586,6 +594,7 @@ func takesNil(r *trpcgo.Router) {
 
 // Each of these functions may be nil where only one of its values is seen.
 func TestAnalyzeKeepsParserWhoseFunctionIsUnknown(t *testing.T) {
+	t.Parallel()
 	dir := writeModule(t, map[string]string{"api.go": parserHeader, "function.go": `package api
 
 import (
@@ -663,6 +672,7 @@ func Load() struct{ Load func(any) (any, error) } {
 
 // The parser is made where its types are named, and set where they are not.
 func TestAnalyzeReportsParsersMadeByAValue(t *testing.T) {
+	t.Parallel()
 	reportsWanted(t, map[string]string{"api.go": strings.Replace(parserHeader, "var Public = trpcgo.Procedure(trpcgo.OutputParser(public))", "", 1), "made.go": mayHold(`package api
 
 import "github.com/befabri/trpcgo"
@@ -676,6 +686,7 @@ func made(r *trpcgo.Router) {
 
 // WithOutputParser(nil) may remove a parser, and adds none.
 func TestAnalyzeReportsParsersThatMayBeRemoved(t *testing.T) {
+	t.Parallel()
 	reportsWanted(t, map[string]string{"api.go": strings.Replace(parserHeader, "var Public = trpcgo.Procedure(trpcgo.OutputParser(public))", "", 1), "removed.go": mayHold(`package api
 
 import "github.com/befabri/trpcgo"
@@ -690,6 +701,7 @@ func removed(r *trpcgo.Router) {
 
 // Any of these parsers may take the user that get returns.
 func TestAnalyzeReportsParsersThatMayTakeTheOutput(t *testing.T) {
+	t.Parallel()
 	for column, source := range map[string]string{
 		"21": `var Shared = trpcgo.OutputParser(func(any) (string, error) { return "", nil })`,
 		"45": `func Shared[T any]() Option { return trpcgo.OutputParser(func(T) (string, error) { return "", nil }) }`,
@@ -715,6 +727,7 @@ func lost(r *trpcgo.Router, options map[string]Option) {
 
 // What a parser of any value returns is not known.
 func TestAnalyzeReportsParsersOfAnyValue(t *testing.T) {
+	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
 	reportsWanted(t, map[string]string{"api.go": header, "lost.go": mayHold(`package api
 
@@ -729,6 +742,7 @@ func lost(r *trpcgo.Router) {
 
 // One of the calls gives the parser the type of the handler.
 func TestAnalyzeReportsParsersOfAGenericFunction(t *testing.T) {
+	t.Parallel()
 	reportsWanted(t, map[string]string{"api.go": parserHeader, "label.go": mayHold(`package api
 
 import "github.com/befabri/trpcgo"
@@ -766,6 +780,7 @@ func labels(r *trpcgo.Router) {
 
 // A package that knows nothing of trpcgo may call the method that makes it.
 func TestAnalyzeReportsParsersMadeThroughALibrary(t *testing.T) {
+	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
 	reportsWanted(t, map[string]string{"api.go": header, "provide/provide.go": `package provide
 
@@ -793,6 +808,7 @@ func factory(r *trpcgo.Router) {
 // So may one that has no type parameters at all, which calls the method that
 // registers the procedure.
 func TestAnalyzeReadsMethodsThatAnotherPackageCalls(t *testing.T) {
+	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
 	dir := writeModule(t, map[string]string{"api.go": header, "start/start.go": `package start
 
@@ -834,6 +850,7 @@ func setup(r *trpcgo.Router) {
 
 // Nothing here says which types the program has that is built from the package.
 func TestAnalyzeKeepsTypesOpenThatOnlyAnotherPackageGives(t *testing.T) {
+	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
 	dir := writeModule(t, map[string]string{"api.go": header, "profile.go": `package api
 
@@ -864,6 +881,7 @@ func install(r *trpcgo.Router, option Option) {
 
 // A method is called here with one option, and elsewhere with another.
 func TestAnalyzeReportsOptionsThatAnotherPackagePasses(t *testing.T) {
+	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
 	reportsWanted(t, map[string]string{"api.go": header, "start/start.go": `package start
 
@@ -896,6 +914,7 @@ func setup(r *trpcgo.Router) {
 
 // Only what the program uses can be the option that is not known.
 func TestAnalyzeIgnoresParsersThatNothingUses(t *testing.T) {
+	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
 	source := `package api
 
@@ -949,6 +968,7 @@ func Apply(t Transformer) { _, _ = t.Transform(nil, nil) }
 // Every route may have any of the parsers. That may not take much longer than
 // reading the same routes without them.
 func TestAnalyzeReadsManySharedParsers(t *testing.T) {
+	t.Parallel()
 	const routes = 400
 	header, _, _ := strings.Cut(parserHeader, "var Public")
 	analyze := func(option string) time.Duration {
@@ -989,6 +1009,7 @@ func routes(r *trpcgo.Router) {
 
 // A type that the search has not come to may be the one.
 func TestAnalyzeReportsParsersOfTooManyTypes(t *testing.T) {
+	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
 	var source strings.Builder
 	source.WriteString("package api\n\nimport \"github.com/befabri/trpcgo\"\n\nfunc keep[T any]() Option { return trpcgo.OutputParser(func(v T) (T, error) { return v, nil }) }\n\nfunc many(r *trpcgo.Router) {\n\toptions := []Option{\n")
@@ -1001,6 +1022,7 @@ func TestAnalyzeReportsParsersOfTooManyTypes(t *testing.T) {
 
 // The client tells apart what Go does not: a tag names the type parameter.
 func TestAnalyzeReportsParsersThatOnlyTagsTellApart(t *testing.T) {
+	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
 	names, options := "", ""
 	for i := range 30 {
@@ -1029,6 +1051,7 @@ func events(r *trpcgo.Router) {
 
 // So may the parser of one type take what a handler of any type returns.
 func TestAnalyzeReportsParsersThatMayTakeAnyOutput(t *testing.T) {
+	t.Parallel()
 	reportsWanted(t, map[string]string{"api.go": parserHeader, "lost.go": mayHold(`package api
 
 import (
@@ -1055,6 +1078,7 @@ func lost[T any](r *trpcgo.Router, options map[string]Option) {
 
 // Shared options may have parsers that no procedure here could have.
 func TestAnalyzeIgnoresParsersThatCannotTakeTheOutput(t *testing.T) {
+	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
 	dir := writeModule(t, map[string]string{"api.go": header, "options.go": `package api
 
@@ -1106,6 +1130,7 @@ func options(r *trpcgo.Router) {
 
 // A value of any type may be a string.
 func TestAnalyzeReportsParsersOfAConstraint(t *testing.T) {
+	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
 	reportsWanted(t, map[string]string{"api.go": header, "size.go": mayHold(`package api
 
@@ -1135,6 +1160,7 @@ func sizes(r *trpcgo.Router, options []Option) {
 
 // A function may call itself with a type that is always another one.
 func TestAnalyzeReadsEndlessTypeArguments(t *testing.T) {
+	t.Parallel()
 	dir := writeModule(t, map[string]string{"api.go": parserHeader, "endless.go": `package api
 
 import (
@@ -1189,6 +1215,7 @@ func endless(r *trpcgo.Router) {
 // A type that the function declares has its type parameters, and a tag may name
 // one.
 func TestAnalyzeReportsParserOfTypeParameter(t *testing.T) {
+	t.Parallel()
 	reportsWanted(t, map[string]string{"api.go": parserHeader, "generic.go": `package api
 
 import "github.com/befabri/trpcgo"
@@ -1227,6 +1254,7 @@ func generic(r *trpcgo.Router) {
 // Teach optionSearch.builtin what a new function does to the output parser, and
 // add it here.
 func TestEveryProcedureOptionIsKnown(t *testing.T) {
+	t.Parallel()
 	loaded, err := packages.Load(&packages.Config{Mode: analysis.LoadMode}, "github.com/befabri/trpcgo")
 	if err != nil {
 		t.Fatal(err)

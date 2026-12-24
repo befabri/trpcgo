@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/befabri/trpcgo/internal/modtest"
 	"github.com/befabri/trpcgo/internal/tstest"
 	"github.com/befabri/trpcgo/internal/typemap"
 	"github.com/befabri/trpcgo/zodconfig"
@@ -539,19 +540,7 @@ func watchAnalysisFixtureDir(t *testing.T, name string) string {
 
 func writeWatchAnalysisModule(t *testing.T, source string) string {
 	t.Helper()
-	dir := t.TempDir()
-	repoRoot, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	gomod := "module example.com/watched\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n\nreplace github.com/befabri/trpcgo => " + filepath.ToSlash(repoRoot) + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(gomod), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "router.go"), []byte(source), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return modtest.Write(t, map[string]string{"go.mod": modtest.GoMod(t, "example.com/watched"), "router.go": source})
 }
 
 func TestAbsPath(t *testing.T) {

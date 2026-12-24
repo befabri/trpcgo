@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/befabri/trpcgo/internal/analysis"
+	"github.com/befabri/trpcgo/internal/modtest"
 	"github.com/befabri/trpcgo/internal/typemap"
 )
 
@@ -410,6 +411,7 @@ func TestAnalyzeMustVariants(t *testing.T) {
 // does the analysis. Each procedure here is one the running router serves. The
 // Must functions of trpcgo hand their path on, which is no registration.
 func TestAnalyzeConstantPaths(t *testing.T) {
+	t.Parallel()
 	result, err := analysis.Analyze([]string{".", "github.com/befabri/trpcgo"}, testdataDir("constantpaths"), analysis.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -448,42 +450,20 @@ func TestAnalyzeConstantPaths(t *testing.T) {
 	}
 }
 
-// writeModule writes a module that uses trpcgo to a temporary directory.
+// writeModule writes a module that uses trpcgo to a temporary directory. The
+// user edits the module lib, which a directory replaces, but not the modules in
+// the directory vendor.
 func writeModule(t *testing.T, files map[string]string) string {
 	t.Helper()
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	write := func(name, content string) {
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
+	files = maps.Clone(files)
+	for name := range files {
+		if strings.HasPrefix(name, "vendor/") {
+			return modtest.WriteVendored(t, files)
 		}
 	}
-	write("go.mod", `module example.test/api
-
-go 1.26.12
-
-require (
-	example.test/lib v0.0.0
-	github.com/befabri/trpcgo v0.0.0
-)
-
-replace (
-	example.test/lib => ./lib
-	github.com/befabri/trpcgo => `+filepath.ToSlash(root)+`
-)
-`)
-	write("lib/go.mod", "module example.test/lib\n\ngo 1.26.12\n\nrequire github.com/befabri/trpcgo v0.0.0\n")
-	for name, content := range files {
-		write(name, content)
-	}
-	return dir
+	files["go.mod"] = modtest.GoMod(t, modtest.Module, "example.test/lib")
+	files["lib/go.mod"] = modtest.GoMod(t, "example.test/lib")
+	return modtest.Write(t, files)
 }
 
 // apiHeader starts the main file of a module whose package registers get.
@@ -515,7 +495,7 @@ var _ = other.Register
 var _ = lib.Known
 `
 
-// brokenLibrary is a package of another module that does not compile. Its
+// brokenLibrary is a package that nobody edits and that does not compile. Its
 // constant Unknown has the type string and no value.
 const brokenLibrary = `package lib
 
@@ -596,6 +576,7 @@ func reportsWanted(t *testing.T, files map[string]string) error {
 }
 
 func TestAnalyzeReportsEveryRegistrationItCannotGenerate(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{
 		"api.go": apiHeader + `
 func paths(r *trpcgo.Router, name string) error {
@@ -735,6 +716,7 @@ import (
 )
 
 func TestAPI(t *testing.T) {
+	t.Parallel()
 	path := "test.get"
 	trpcgo.MustQuery(trpcgo.NewRouter(), path, get)
 }
@@ -933,8 +915,8 @@ func almost(r *trpcgo.Router) {
 	trpcgo.MustQuery(r, "prose.commented", get)
 }
 `,
-		"lib/lib.go":     brokenLibrary,
-		"other/other.go": otherPackage,
+		"vendor/example.test/lib/lib.go": brokenLibrary,
+		"other/other.go":                 otherPackage,
 	}
 	err := reportsWanted(t, files)
 	if !strings.Contains(err.Error(), "//trpcgo:skip on the call") {
@@ -944,6 +926,7 @@ func almost(r *trpcgo.Router) {
 
 // The package other is not among the patterns, so nothing there is an error.
 func TestAnalyzeSkipsMarkedRegistrations(t *testing.T) {
+	t.Parallel()
 	dir := writeModule(t, map[string]string{
 		"api.go": apiHeader + `
 func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) (T, error)) error {
@@ -1017,8 +1000,8 @@ func register[T any](r *trpcgo.Router, name string, fn func(context.Context, T) 
 	)
 }
 `,
-		"lib/lib.go":     brokenLibrary,
-		"other/other.go": otherPackage,
+		"vendor/example.test/lib/lib.go": brokenLibrary,
+		"other/other.go":                 otherPackage,
 		"imports.go": `package api
 
 import (
@@ -1038,14 +1021,14 @@ import (
 	_ "github.com/befabri/trpcgo/trpc"
 )
 `,
-		"deep/deep.go":                 procedurePackage("deep", ""),
-		"hidden/hidden.go":             "package hidden\n\nimport \"github.com/befabri/trpcgo\"\n\nvar Register = trpcgo.MustVoidQuery[string]\n",
-		"known/known.go":               strings.Replace(procedurePackage("known", ""), "known.get", "kept.above", 1),
-		"marked/marked.go":             procedurePackage("marked", "//trpcgo:skip"),
-		"silent/silent.go":             "package silent\n\nimport \"github.com/befabri/trpcgo\"\n\nvar Router = trpcgo.NewRouter()\n",
-		"unimported/unimported.go":     procedurePackage("unimported", ""),
-		"lib/procedures/procedures.go": procedurePackage("procedures", ""),
-		"lib/broken/broken.go":         procedurePackage("broken", "var get = missing\n\ttrpcgo.MustQuery(r, \"broken.type\", get)"),
+		"deep/deep.go":             procedurePackage("deep", ""),
+		"hidden/hidden.go":         "package hidden\n\nimport \"github.com/befabri/trpcgo\"\n\nvar Register = trpcgo.MustVoidQuery[string]\n",
+		"known/known.go":           strings.Replace(procedurePackage("known", ""), "known.get", "kept.above", 1),
+		"marked/marked.go":         procedurePackage("marked", "//trpcgo:skip"),
+		"silent/silent.go":         "package silent\n\nimport \"github.com/befabri/trpcgo\"\n\nvar Router = trpcgo.NewRouter()\n",
+		"unimported/unimported.go": procedurePackage("unimported", ""),
+		"vendor/example.test/lib/procedures/procedures.go": procedurePackage("procedures", ""),
+		"vendor/example.test/lib/broken/broken.go":         procedurePackage("broken", "var get = missing\n\ttrpcgo.MustQuery(r, \"broken.type\", get)"),
 	})
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {
@@ -1065,7 +1048,7 @@ import (
 		"example.test/api/deep" + lacks + ": add it to the package patterns",
 		"example.test/api/hidden registers procedures whose paths cannot be read: " + filepath.Join(dir, "hidden", "hidden.go") + ":5:23: trpcgo.MustVoidQuery is used as a value, which hides the paths it registers",
 		"example.test/api/other" + lacks + " and that cannot be generated: " + filepath.Join(dir, "other", "other.go") + ":12:26: the path is not a constant string: name",
-		"example.test/lib/broken" + lacks + " and that cannot be generated: " + filepath.Join(dir, "lib", "broken", "broken.go") + ":10:12: undefined: missing",
+		"example.test/lib/broken" + lacks + " and that cannot be generated: " + filepath.Join(dir, "vendor", "example.test", "lib", "broken", "broken.go") + ":10:12: undefined: missing",
 		"example.test/lib/procedures" + lacks + ": add it to the package patterns",
 	}
 	if !slices.Equal(result.Warnings, warnings) {
