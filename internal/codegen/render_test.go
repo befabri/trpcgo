@@ -1,7 +1,6 @@
 package codegen_test
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -78,7 +77,7 @@ func TestRender(t *testing.T) {
 func TestRenderSaysWhichOutputFails(t *testing.T) {
 	gen := &codegen.GenerateResult{Defs: []typemap.TypeDef{{ID: "a.User", Name: "User"}, {ID: "b.User", Name: "User"}}}
 	rendered, err := codegen.Render(gen, codegen.RenderOptions{Zod: true, Enums: true})
-	if failed, ok := errors.AsType[*codegen.RenderError](err); !ok || failed.Output != codegen.Types || !strings.HasPrefix(err.Error(), "types: type name User is generated for both ") {
+	if err == nil || !strings.HasPrefix(err.Error(), "types: type name User is generated for both ") {
 		t.Errorf("error = %v, want one about the types", err)
 	}
 	if rendered != nil {

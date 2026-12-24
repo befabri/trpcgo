@@ -42,13 +42,6 @@ var (
 	errFlag  = errors.New("flag parse")
 )
 
-// outputNames are what the errors of the command call the outputs.
-var outputNames = map[codegen.Output]string{
-	codegen.Types:      "TypeScript output",
-	codegen.ZodSchemas: "Zod schemas",
-	codegen.EnumValues: "enum values",
-}
-
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		if errors.Is(err, errFlag) {
@@ -211,10 +204,8 @@ func generate(opts generateOptions) error {
 		Validation:         program,
 		Enums:              opts.enums != "",
 	})
-	if failed, ok := errors.AsType[*codegen.RenderError](err); ok {
-		return fmt.Errorf("generating %s: %w", outputNames[failed.Output], failed.Err)
-	} else if err != nil {
-		return err
+	if err != nil {
+		return fmt.Errorf("generating %w", err)
 	}
 	if opts.output == "" {
 		if _, err := opts.stdout.Write(rendered[codegen.Types]); err != nil {

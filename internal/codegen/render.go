@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"bytes"
+	"fmt"
 
 	"github.com/befabri/trpcgo/internal/typemap"
 )
@@ -15,16 +16,6 @@ const (
 	EnumValues Output = "enum values"
 )
 
-// RenderError is why [Render] cannot render Output.
-type RenderError struct {
-	Output Output
-	Err    error
-}
-
-func (e *RenderError) Error() string { return string(e.Output) + ": " + e.Err.Error() }
-
-func (e *RenderError) Unwrap() error { return e.Err }
-
 // RenderOptions says what [Render] renders besides the procedures.
 type RenderOptions struct {
 	ExportedTypes bool // whether the source was read for its exported types as well
@@ -37,7 +28,8 @@ type RenderOptions struct {
 }
 
 // Render renders every file of a generation, before any is written. One that is
-// not asked for is empty, and so are schemas that no input needs.
+// not asked for is empty, and so are schemas that no input needs. An error begins
+// with the output that it is about.
 func Render(gen *GenerateResult, opts RenderOptions) (map[Output][]byte, error) {
 	var types, zod, enums bytes.Buffer
 	var err error
@@ -49,7 +41,7 @@ func Render(gen *GenerateResult, opts RenderOptions) (map[Output][]byte, error) 
 		err = WriteAppRouter(&types, gen.Procs, gen.Defs)
 	}
 	if err != nil {
-		return nil, &RenderError{Types, err}
+		return nil, fmt.Errorf("%s: %w", Types, err)
 	}
 	if opts.Zod {
 		style := typemap.ZodStandard
@@ -57,12 +49,12 @@ func Render(gen *GenerateResult, opts RenderOptions) (map[Output][]byte, error) 
 			style = typemap.ZodMini
 		}
 		if err := WriteZodSchemas(&zod, gen.Procs, gen.Defs, style, ZodOptions{AllowUnknownFields: opts.AllowUnknownFields, Validation: opts.Validation, Roots: gen.Roots}); err != nil {
-			return nil, &RenderError{ZodSchemas, err}
+			return nil, fmt.Errorf("%s: %w", ZodSchemas, err)
 		}
 	}
 	if opts.Enums {
 		if err := WriteEnums(&enums, gen.Defs); err != nil {
-			return nil, &RenderError{EnumValues, err}
+			return nil, fmt.Errorf("%s: %w", EnumValues, err)
 		}
 	}
 	return map[Output][]byte{Types: types.Bytes(), ZodSchemas: zod.Bytes(), EnumValues: enums.Bytes()}, nil

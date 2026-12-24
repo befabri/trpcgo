@@ -552,7 +552,7 @@ func Setup(r *trpcgo.Router) {
 `})
 	types, zod := filepath.Join(dir, "trpc.ts"), filepath.Join(dir, "zod.ts")
 	err := run([]string{"generate", "--dir", dir, "-o", types, "--zod", zod}, io.Discard, io.Discard)
-	if err == nil || !strings.HasPrefix(err.Error(), "generating Zod schemas: ") || !strings.Contains(err.Error(), "Input.name") {
+	if err == nil || !strings.HasPrefix(err.Error(), "generating zod schemas: ") || !strings.Contains(err.Error(), "Input.name") {
 		t.Errorf("error = %v, want one about the field of the schemas", err)
 	}
 	if got, err := os.ReadFile(types); err != nil || string(got) != "previous types" {
