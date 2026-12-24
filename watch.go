@@ -162,7 +162,11 @@ func (w *devWatcher) regenerate() {
 	}
 	for _, warning := range result.Warnings {
 		if !slices.Contains(w.warned, warning) {
-			log.Printf("trpcgo: warning: %s", warning)
+			hint := ""
+			if strings.HasSuffix(warning, " package patterns") {
+				hint = watchPackagesHint
+			}
+			log.Printf("trpcgo: warning: %s%s", warning, hint)
 		}
 	}
 	w.warned = result.Warnings

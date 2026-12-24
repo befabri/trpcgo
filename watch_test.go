@@ -838,7 +838,9 @@ func Register(r *trpcgo.Router) {
 	for range 3 {
 		w.regenerate()
 	}
-	if got := strings.Count(logs.String(), "trpcgo: warning: example.com/watched/admin registers procedures"); got != 1 {
+	const warning = "trpcgo: warning: example.com/watched/admin registers procedures that the generated client lacks: add it to the package patterns" +
+		" (WithWatchPackages names the packages that register procedures)\n"
+	if got := strings.Count(logs.String(), warning); got != 1 {
 		t.Errorf("logged the warning %d times, want once:\n%s", got, logs)
 	}
 }
