@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/fsutil"
 	"golang.org/x/tools/go/packages"
 )
@@ -145,11 +146,10 @@ func (w *Watcher) locate() (needed, trees, files []string) {
 	if err == nil { // While go.mod does not parse, the last packages stay.
 		w.packages = nil
 		packages.Visit(pkgs, nil, func(pkg *packages.Package) {
-			m := pkg.Module
 			switch {
 			case pkg.Dir == "":
 				paths = append(slices.Clip(paths), pkg.PkgPath)
-			case m != nil && (m.Main || m.Replace != nil && m.Replace.Version == ""), pkg.PkgPath == "command-line-arguments":
+			case analysis.IsEditable(pkg.Module), pkg.PkgPath == "command-line-arguments":
 				w.packages = append(w.packages, pkg.Dir)
 			}
 		})
