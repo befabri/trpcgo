@@ -193,3 +193,81 @@ type List struct {
 		}
 	}
 }
+
+type graphBox[T any] struct{ Value T }
+
+type (
+	graphBase struct{ ID int }
+	GraphBase struct{ ID int }
+	graphName = graphBase
+)
+
+func TestInstanceIDsMatchReflection(t *testing.T) {
+	pkg := graphTypes(t, `
+        type graphBox[T any] struct{Value T}
+        type Alias = []byte
+        type Input struct{
+            A graphBox[any]
+            B graphBox[interface{}]
+            C graphBox[Alias]
+            D graphBox[[]uint8]
+            E graphBox[int8]
+            F graphBox[int16]
+            G graphBox[map[string]*[2]rune]
+            H graphBox[struct{X bool; Y []byte}]
+            I graphBox[func(a int, b ...string) (bool, error)]
+            J graphBox[interface{ F(a ...int) bool }]
+            K graphBox[chan int]
+            L graphBox[chan<- string]
+            M graphBox[<-chan []byte]
+            N graphBox[chan (<-chan int)]
+            O graphBox[struct{ graphBase }]
+            P graphBox[struct{ *GraphBase; N int }]
+            Q graphBox[struct{ graphName }]
+            R graphBox[struct{ graphBox[int8] }]
+            S graphBox[func()]
+            T graphBox[struct{}]
+        }
+        type graphBase struct{ ID int }
+        type GraphBase struct{ ID int }
+        type graphName = graphBase
+    `)
+	want := []reflect.Type{
+		reflect.TypeFor[graphBox[any]](), reflect.TypeFor[graphBox[[]byte]](),
+		reflect.TypeFor[graphBox[int8]](), reflect.TypeFor[graphBox[int16]](),
+		reflect.TypeFor[graphBox[map[string]*[2]rune]](), reflect.TypeFor[graphBox[struct {
+			X bool
+			Y []byte
+		}]](),
+		reflect.TypeFor[graphBox[func(int, ...string) (bool, error)]](),
+		reflect.TypeFor[graphBox[interface{ F(...int) bool }]](),
+		reflect.TypeFor[graphBox[chan int]](), reflect.TypeFor[graphBox[chan<- string]](),
+		reflect.TypeFor[graphBox[<-chan []byte]](), reflect.TypeFor[graphBox[chan (<-chan int)]](),
+		reflect.TypeFor[graphBox[struct{ graphBase }]](),
+		reflect.TypeFor[graphBox[struct {
+			*GraphBase
+			N int
+		}]](),
+		reflect.TypeFor[graphBox[struct{ graphName }]](),
+		reflect.TypeFor[graphBox[struct{ graphBox[int8] }]](),
+		reflect.TypeFor[graphBox[func()]](), reflect.TypeFor[graphBox[struct{}]](),
+	}
+	m := NewMapper(nil)
+	m.Tree(pkg.Scope().Lookup("Input").Type())
+	names := make(map[string]string)
+	for _, d := range m.Defs() {
+		for _, instance := range d.Specializations {
+			names[instance.ID] = instance.Name
+		}
+	}
+	if len(names) != len(want) {
+		t.Errorf("got %d distinct specializations, want %d", len(names), len(want))
+	}
+	own := reflect.TypeFor[graphBase]().PkgPath() + "."
+	for _, typ := range want {
+		id := pkg.Path() + "." + strings.ReplaceAll(typ.Name(), own, pkg.Path()+".")
+		if names[id] != specializationName("graphBox", id) {
+			t.Errorf("missing specialization for %s", id)
+		}
+	}
+}
