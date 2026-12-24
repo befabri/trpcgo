@@ -1028,7 +1028,8 @@ import (
 		"vendor/example.test/lib/broken/broken.go": procedurePackage("broken", `var get = missing
 	trpcgo.MustQuery(r, "broken.type", get)
 	trpcgo.MustQuery[string, string](r, "broken.input", func() (string, error) { return "", nil })
-	trpcgo.MustQuery[string, string](r, "broken.output", func(string, string) {})`),
+	trpcgo.MustQuery[string, string](r, "broken.output", func(string, string) {})
+	trpcgo.MustQuery[string, string](r, "broken.options", get...)`),
 	})
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {

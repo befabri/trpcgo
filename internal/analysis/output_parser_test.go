@@ -83,7 +83,7 @@ func failure(context.Context) (error, error) { return nil, nil }
 // mayHold writes out the comments "want: parser" and "want: parser at position",
 // for a registration that may have such a parser, by default the one in Public.
 func mayHold(source string) string {
-	spread := regexp.MustCompile(`, (\w+)\.\.\.\) //`)
+	spread := regexp.MustCompile(`, ([\w.]+)\.\.\.\) //`)
 	return regexp.MustCompile(`(?m)("[a-z.]+")(.*// want: )parser( at .*)?$`).ReplaceAllStringFunc(source, func(line string) string {
 		path := line[:strings.Index(line[1:], `"`)+2]
 		before, at, _ := strings.Cut(line, "// want: parser")

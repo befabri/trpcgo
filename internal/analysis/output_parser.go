@@ -140,7 +140,7 @@ func isNilable(t types.Type) bool {
 // client gets. It returns an error if the options of call leave more than one.
 func (f *optionFlow) setOutput(proc *Procedure, call *ast.CallExpr, info *types.Info) error {
 	s := newOptionSearch(f, new(findings))
-	s.none = s.settle(func() bool { return s.elements(source{call: call, first: 3, info: info}) }) || s.none
+	s.none = s.settle(func() bool { return s.option(rest(call, 3, info)) }) || s.none
 	if !s.none && len(s.list) == 0 { // Only a function that calls itself passes the option.
 		s.none, s.unknown = true, true
 	}
@@ -263,12 +263,12 @@ type optionSearch struct {
 	// belongs to the function that registers.
 	function *types.Func
 	caller   *optionSearch
-	passed   map[types.Object]argument
+	passed   map[*types.Var]argument
 	typeArgs typeArguments
 
-	mayKeep map[types.Object]bool // may leave the parser that an option before it set
-	visited map[types.Object]bool // false while its values are read
-	cyclic  bool                  // whether one of those was needed for itself
+	mayKeep map[*types.Var]bool // may leave the parser that an option before it set
+	visited map[*types.Var]bool // false while its values are read
+	cyclic  bool                // whether one of those was needed for itself
 	changed bool
 }
 
@@ -292,7 +292,7 @@ const (
 type argument struct{ keeps, isNil func() bool }
 
 func newOptionSearch(f *optionFlow, found *findings) *optionSearch {
-	return &optionSearch{optionFlow: f, findings: found, mayKeep: make(map[types.Object]bool), visited: make(map[types.Object]bool)}
+	return &optionSearch{optionFlow: f, findings: found, mayKeep: make(map[*types.Var]bool), visited: make(map[*types.Var]bool)}
 }
 
 // inner returns a search for what s has come to.
@@ -321,7 +321,7 @@ func (s *optionSearch) settle(search func() bool) (keeps bool) {
 // set adds p, or the possibility of no parser if p only removes the one set
 // before it.
 func (s *optionSearch) set(p outputParser) {
-	if p.takes == nil && s.isNil(p.parse, make(map[types.Object]bool)) {
+	if p.takes == nil && s.isNil(p.parse, make(map[*types.Var]bool)) {
 		s.none = true
 		return
 	}
@@ -335,61 +335,12 @@ func (s *optionSearch) set(p outputParser) {
 	}
 }
 
-// elements reports whether the options in a slice may leave the parser that was
-// set before them.
-func (s *optionSearch) elements(slice source) bool {
-	each := func(args []ast.Expr, read func(source) bool) bool {
-		for _, arg := range slices.Backward(args) {
-			if !read(source{expr: arg, info: slice.info}) {
-				return false
-			}
-		}
-		return true
-	}
-	if call := slice.call; call != nil {
-		if args := call.Args[slice.first:]; !call.Ellipsis.IsValid() {
-			return each(args, s.option)
-		}
-		slice.expr = call.Args[slice.first]
-	}
-	switch e := ast.Unparen(slice.expr).(type) {
-	case *ast.CompositeLit:
-		if elements, ok := sliceElements(e, slice.info); ok {
-			return each(elements, s.option)
-		}
-	case *ast.CallExpr:
-		switch fn := calledFunc(e, slice.info); {
-		case isBuiltin(e, "make", slice.info): // An option that is nil does nothing.
-			return true
-		case isBuiltin(e, "append", slice.info):
-			base := variableNamed(e.Args[0], slice.info)
-			done, reading := s.visited[base]
-			// What a variable gets itself is there when that is read.
-			if grows := reading && !done && !s.aliased[base]; base != nil && !grows && !s.isFull(base, make(map[types.Object]bool)) {
-				break
-			}
-			return s.elements(source{call: e, first: 1, info: slice.info}) && s.elements(source{expr: e.Args[0], info: slice.info})
-		case isSliceCopy(fn) && !e.Ellipsis.IsValid():
-			return each(e.Args, s.elements)
-		case slice.info.Types[e.Fun].IsType() && len(e.Args) == 1:
-			return s.elements(source{expr: e.Args[0], info: slice.info})
-		case fn != nil && !fromTrpcgo(fn):
-			return s.result(fn, e, slice.info)
-		}
-	case *ast.Ident, *ast.SelectorExpr:
-		if slice.info.Types[e].IsNil() {
-			return true
-		}
-		if variable := variableNamed(e, slice.info); variable != nil && !s.mayChange(variable, make(map[types.Object]bool)) {
-			return s.object(variable)
-		}
-	}
-	s.unknown = true
-	return true
-}
-
-// option is elements for a single option.
+// option reports whether value, an option or a slice of them, may leave the parser
+// that was set before it.
 func (s *optionSearch) option(value source) bool {
+	if value.call != nil || value.expr != nil && s.holdsOptions(value.typ()) {
+		return s.elements(value)
+	}
 	switch e := ast.Unparen(value.expr).(type) {
 	case *ast.CallExpr:
 		switch fn := calledFunc(e, value.info); {
@@ -397,8 +348,8 @@ func (s *optionSearch) option(value source) bool {
 			return s.option(source{expr: e.Args[0], info: value.info})
 		case fromTrpcgo(fn):
 			return s.builtin(e, fn, value.info)
-		case fn != nil:
-			return s.result(fn, e, value.info)
+		case fn != nil && value.result < fn.Signature().Results().Len():
+			return s.result(fn, value.result, e, value.info)
 		}
 	case *ast.Ident, *ast.SelectorExpr:
 		if value.info.Types[e].IsNil() {
@@ -412,6 +363,32 @@ func (s *optionSearch) option(value source) bool {
 	return true
 }
 
+// elements is option for a slice.
+func (s *optionSearch) elements(slice source) bool {
+	from := slice.origin()
+	switch {
+	case !from.known, from.base != nil && from.room && !s.keepsRoom(slice):
+		s.unknown = true
+		return true
+	case from.call != nil && from.variable != nil:
+		return s.result(calledFunc(from.call, slice.info), slice.result, from.call, slice.info)
+	case from.variable != nil:
+		if s.mayChange(from.variable) {
+			s.unknown = true
+			return true
+		}
+		return s.object(from.variable)
+	case from.base != nil && !from.room:
+		return s.option(source{expr: from.base, info: slice.info, to: slice.to})
+	}
+	for _, element := range slices.Backward(slices.Concat(from.slices, from.elements)) {
+		if !s.option(source{expr: element, info: slice.info}) {
+			return false
+		}
+	}
+	return true
+}
+
 // builtin is option for a call of trpcgo.
 func (s *optionSearch) builtin(call *ast.CallExpr, fn *types.Func, info *types.Info) bool {
 	switch fn.Name() {
@@ -419,7 +396,7 @@ func (s *optionSearch) builtin(call *ast.CallExpr, fn *types.Func, info *types.I
 		s.set(s.parserFrom(funcIdent(call.Fun), call.Args, info))
 		return false
 	case "Procedure", "With":
-		if !s.elements(source{call: call, info: info}) {
+		if !s.option(rest(call, 0, info)) {
 			return false
 		}
 	case "Use", "UseGuard", "WithMeta", "OutputValidator", "WithOutputValidator":
@@ -432,8 +409,9 @@ func (s *optionSearch) builtin(call *ast.CallExpr, fn *types.Func, info *types.I
 	return s.option(source{expr: ast.Unparen(call.Fun).(*ast.SelectorExpr).X, info: info})
 }
 
-// result is option for what call, a call of fn, returns.
-func (s *optionSearch) result(fn *types.Func, call *ast.CallExpr, info *types.Info) bool {
+// result is option for what call, a call of fn, returns as its i-th result.
+func (s *optionSearch) result(fn *types.Func, i int, call *ast.CallExpr, info *types.Info) bool {
+	result := fn.Signature().Results().At(i)
 	// Functions that each call the next one twice would be read without end. A
 	// variable may have a value for every procedure, but is read only once.
 	mostCalls := 1000
@@ -442,63 +420,49 @@ func (s *optionSearch) result(fn *types.Func, call *ast.CallExpr, info *types.In
 	}
 	switch {
 	case s.scope == anyCall:
-		return s.object(fn)
+		return s.object(result)
 	case s.isReading(fn), s.calls >= mostCalls:
-		return s.kept(fn, anyCall)
+		return s.kept(result, anyCall)
 	}
 	s.calls++
 	inner := s.inner(s.scope)
-	inner.function, inner.passed = fn, make(map[types.Object]argument)
+	inner.function, inner.passed = fn, make(map[*types.Var]argument)
 	for param, value := range arguments(call, fn, info) {
 		inner.passed[param] = argument{
-			sync.OnceValue(func() bool { return s.read(param, value) }),
-			sync.OnceValue(func() bool { return s.isNil(value, make(map[types.Object]bool)) }),
+			sync.OnceValue(func() bool { return s.option(value) }),
+			sync.OnceValue(func() bool { return s.isNil(value, make(map[*types.Var]bool)) }),
 		}
 	}
 	inner.typeArgs = argumentsOfTypes(funcIdent(call.Fun), info)
 	for param, arg := range inner.typeArgs { // of the function that calls
 		inner.typeArgs[param], _ = typemap.Substitute(arg, s.typeArgs)
 	}
-	return inner.settle(func() bool { return inner.object(fn) })
+	return inner.settle(func() bool { return inner.object(result) })
 }
 
-// read is option for a value of obj, a variable or the result of a function, or
-// elements if that holds a slice.
-func (s *optionSearch) read(obj types.Object, value source) bool {
-	t := obj.Type()
-	if fn, ok := obj.(*types.Func); ok && fn.Signature().Results().Len() == 1 {
-		t = fn.Signature().Results().At(0).Type()
-	}
-	if s.holdsOptions(t) {
-		return s.elements(value)
-	}
-	return s.option(value)
-}
-
-// object is read for every value that obj may have.
-func (s *optionSearch) object(obj types.Object) bool {
+// object is option for every value that obj may have.
+func (s *optionSearch) object(obj *types.Var) bool {
 	if done, seen := s.visited[obj]; seen {
 		s.cyclic = s.cyclic || !done
 		return s.mayKeep[obj]
 	}
 	s.visited[obj] = false
 	defer func() { s.visited[obj] = true }()
-	_, variable := obj.(*types.Var)
-	keeps := s.zero[obj] || isField(obj)
-	if _, isStruct := obj.Type().Underlying().(*types.Struct); variable && (s.overwritten || s.zero[obj] && isStruct) {
+	keeps := s.zero[obj] || obj.IsField()
+	if _, isStruct := obj.Type().Underlying().(*types.Struct); s.overwritten && !isResult(obj) || s.zero[obj] && isStruct {
 		s.unknown, keeps = true, true // Something may set a part of it.
 	}
 	if argument, ok := s.passed[obj]; ok {
 		keeps = argument.keeps() || keeps
 		for _, value := range s.sources[obj] {
-			keeps = s.read(obj, value) || keeps
+			keeps = s.option(value) || keeps
 		}
-	} else if variable && (!isLocal(obj) || s.arguments[obj] != nil) && (s.scope == theCall || s.passed != nil) {
+	} else if (!isLocal(obj) || s.arguments[obj] != nil) && (s.scope == theCall || s.passed != nil) {
 		// Another function, or another call of this one, may have set it.
 		keeps = s.kept(obj, anyUse) || keeps
 	} else {
 		for _, value := range s.values(obj) {
-			keeps = s.read(obj, value) || keeps
+			keeps = s.option(value) || keeps
 		}
 	}
 	if keeps && !s.mayKeep[obj] {
@@ -509,7 +473,7 @@ func (s *optionSearch) object(obj types.Object) bool {
 
 // kept is object for a scope in which nothing depends on the registration, so
 // that one search answers for all of them.
-func (s *optionSearch) kept(obj types.Object, scope scope) bool {
+func (s *optionSearch) kept(obj *types.Var, scope scope) bool {
 	answers := s.anyUse
 	if scope == anyCall {
 		answers = s.anyCall
@@ -531,12 +495,12 @@ func (s *optionSearch) kept(obj types.Object, scope scope) bool {
 }
 
 // isLocal reports whether obj is declared in a function.
-func isLocal(obj types.Object) bool {
-	return !isField(obj) && obj.Pkg() != nil && obj.Parent() != obj.Pkg().Scope()
+func isLocal(obj *types.Var) bool {
+	return !obj.IsField() && obj.Pkg() != nil && obj.Parent() != obj.Pkg().Scope()
 }
 
 // isNil reports whether value is nil whichever of its sources it has.
-func (s *optionSearch) isNil(value source, seen map[types.Object]bool) bool {
+func (s *optionSearch) isNil(value source, seen map[*types.Var]bool) bool {
 	expr := ast.Unparen(value.expr)
 	if expr == nil {
 		return false

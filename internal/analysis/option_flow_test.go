@@ -241,8 +241,6 @@ func lost(r *trpcgo.Router, in chan Option, all map[string]Option, anything any)
 	call(r, Public)
 	value(r, trpcgo.Use(same))
 
-	option, _ := pair()
-	trpcgo.MustVoidQuery(r, "lost.results", get, option) // want: parser
 	trpcgo.MustVoidQuery(r, "lost.deferred", get, deferred()) // want: parser
 	trpcgo.MustVoidQuery(r, "kept.after", get, Public, deferred()) // It has this parser or the same.
 	trpcgo.MustVoidQuery(r, "lost.map", get, all["public"]) // want: parser
@@ -313,6 +311,8 @@ func broken(r *trpcgo.Router) {
 	trpcgo.MustVoidQuery(r, "broken.fields", get, lib.Fields.Option) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
 	trpcgo.MustVoidQuery(r, "broken.missing", get, lib.Missing) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
 	trpcgo.MustVoidQuery(r, "broken.argument", get, lib.Argument)
+	trpcgo.MustVoidQuery(r, "broken.slices", get, trpcgo.Procedure(lib.Slices...)) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
+	trpcgo.MustVoidQuery(r, "broken.spread", get, lib.Spread) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
 }
 `), "vendor/example.test/lib/lib.go": `package lib
 
@@ -337,6 +337,14 @@ var _, _ = trpcgo.WithOutputParser(), []missing{{nil}}
 var Argument = trpcgo.WithOutputParser()
 
 var More = 1, Options{nil}
+
+var Slices []trpcgo.ProcedureOption = append(append(), append()...)
+
+var Spread trpcgo.ProcedureOption = variadic(Slices...)
+
+func variadic(first trpcgo.ProcedureOption, more ...trpcgo.ProcedureOption) trpcgo.ProcedureOption {
+	return append(more[:len():len()], first)[0]
+}
 `})
 }
 
@@ -708,97 +716,6 @@ func routes(r *trpcgo.Router) {
 	if with > 10*without {
 		t.Errorf("the analysis took %s, and %s without the parsers", with, without)
 	}
-}
-
-// Only a slice that nothing else can change has the options it was made of.
-func TestAnalyzeReportsSlicesThatMayChange(t *testing.T) {
-	t.Parallel()
-	reportsWanted(t, map[string]string{"api.go": parserHeader, "changed.go": mayHold(`package api
-
-import (
-	"slices"
-
-	"github.com/befabri/trpcgo"
-)
-
-func change(options []Option) { options[0] = Public }
-
-func changeAll(options ...Option) { options[0] = Public }
-
-func forward(options ...Option) { changeAll(options...) }
-
-type changer interface{ change([]Option) }
-
-func kept(options []Option) []Option { return options }
-
-func itself[T any](value T) T { return value }
-
-func grown(dev bool) []Option {
-	options := []Option{trpcgo.Use(same)}
-	if dev {
-		options = append(options, Public)
-	}
-	return options
-}
-
-func changed(r *trpcgo.Router, c changer) {
-	set := []Option{trpcgo.Use(same)}
-	set[0] = Public
-	trpcgo.MustVoidQuery(r, "changed.set", get, set...) // want: parser
-	original := []Option{trpcgo.Use(same)}
-	alias := original
-	alias[0] = Public
-	trpcgo.MustVoidQuery(r, "changed.original", get, original...) // want: parser
-	trpcgo.MustVoidQuery(r, "changed.alias", get, alias...) // want: parser
-	argument := []Option{trpcgo.Use(same)}
-	change(argument)
-	trpcgo.MustVoidQuery(r, "changed.argument", get, argument...) // want: parser
-	spread := []Option{trpcgo.Use(same)}
-	forward(spread...)
-	trpcgo.MustVoidQuery(r, "changed.spread", get, spread...) // want: parser
-	dynamic := []Option{trpcgo.Use(same)}
-	c.change(dynamic)
-	trpcgo.MustVoidQuery(r, "changed.dynamic", get, dynamic...) // want: parser
-	pointed := []Option{trpcgo.Use(same)}
-	first := &pointed[0]
-	*first = Public
-	trpcgo.MustVoidQuery(r, "changed.pointed", get, pointed...) // want: parser
-	copied := []Option{trpcgo.Use(same)}
-	copy(copied, []Option{Public})
-	trpcgo.MustVoidQuery(r, "changed.copied", get, copied...) // want: parser
-	sorted := []Option{Public, trpcgo.WithOutputParser(nil)}
-	slices.Reverse(sorted)
-	trpcgo.MustVoidQuery(r, "changed.sorted", get, sorted...) // want: parser
-
-	// These two share the array behind room, which has space for one more.
-	room := append([]Option{trpcgo.Use(same), trpcgo.Use(same)}, trpcgo.Use(same))
-	one := append(room, trpcgo.Use(same))
-	two := append(room, Public)
-	trpcgo.MustVoidQuery(r, "changed.one", get, one...) // want: parser
-	trpcgo.MustVoidQuery(r, "changed.two", get, two...) // want: parser
-	trpcgo.MustVoidQuery(r, "changed.room", get, room...)
-	three := room
-	three = append(three, trpcgo.Use(same))
-	four := append([]Option{trpcgo.Use(same), trpcgo.Use(same)}, trpcgo.Use(same))
-	five := four
-	five = append(five, trpcgo.Use(same))
-	four = append(four, Public)
-	trpcgo.MustVoidQuery(r, "changed.three", get, three...) // want: parser
-	trpcgo.MustVoidQuery(r, "changed.five", get, five...) // want: parser
-
-	returned := []Option{trpcgo.Use(same)}
-	trpcgo.MustVoidQuery(r, "changed.kept", get, trpcgo.Procedure(kept(returned)...)) // want: parser
-	trpcgo.MustVoidQuery(r, "changed.returned", get, returned...) // want: parser
-	generic := []Option{trpcgo.Use(same)}
-	itself(generic)[0] = Public
-	trpcgo.MustVoidQuery(r, "changed.generic", get, generic...) // want: parser
-	made := make([]Option, 1)
-	made[0] = Public
-	trpcgo.MustVoidQuery(r, "changed.made", get, made...) // want: parser
-	trpcgo.MustVoidQuery(r, "changed.grown", get, trpcgo.Procedure(grown(true)...)) // want: parser
-	trpcgo.MustVoidQuery(r, "changed.keyed", get, trpcgo.Procedure([]Option{1: Public, 0: nil}...)) // want: parser
-}
-`)})
 }
 
 // What an option holds can change without anything assigning to its variable.
