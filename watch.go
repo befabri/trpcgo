@@ -135,6 +135,8 @@ func absPath(p string) string {
 	return abs
 }
 
+const watchPackagesHint = " (WithWatchPackages names the packages that register procedures)"
+
 // regenerate rewrites the generated files from static analysis. Any failure
 // keeps every previous file, so the types and schemas always match.
 func (w *devWatcher) regenerate() {
@@ -151,7 +153,11 @@ func (w *devWatcher) regenerate() {
 		return
 	}
 	if err != nil {
-		log.Printf("trpcgo: cannot generate from source, keeping previous generated files: %v", err)
+		hint := ""
+		if strings.Contains(err.Error(), ": no Go files in ") { // The main package may be below the working directory.
+			hint = watchPackagesHint
+		}
+		log.Printf("trpcgo: cannot generate from source, keeping previous generated files: %v%s", err, hint)
 		return
 	}
 	for _, warning := range result.Warnings {
@@ -168,7 +174,7 @@ func (w *devWatcher) regenerate() {
 		// they have matched something, its removal is an edit like any other.
 		if !w.idle {
 			w.idle = true
-			log.Printf("trpcgo: no procedure registrations found in %s, keeping previous generated files (WithWatchPackages names the packages that register them)", strings.Join(w.patterns, ", "))
+			log.Printf("trpcgo: no procedure registrations found in %s, keeping previous generated files%s", strings.Join(w.patterns, ", "), watchPackagesHint)
 		}
 		return
 	}

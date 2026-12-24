@@ -804,6 +804,28 @@ func Setup(r *trpcgo.Router, name string) {
 	}
 }
 
+// The main package is often below the directory that the server starts in, which
+// is what a watcher without patterns reads.
+func TestWatcherSaysHowToNameThePackages(t *testing.T) {
+	const hint = " (WithWatchPackages names the packages that register procedures)\n"
+	for _, tc := range []struct{ name, file, source, want string }{
+		{"no Go file", "srv/main.go", registration("main", "get"), "no Go files in {dir}" + hint},
+		{"files for another system", "router.go", "//go:build ignore\n\npackage watched\n", "build constraints exclude all Go files in {dir}\n"},
+		{"no procedure", "router.go", "package watched\n", "no procedure registrations found in ., keeping previous generated files" + hint},
+		{"broken source", "router.go", "package watched\n\nvar x = y\n", "undefined: y"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLog(t)
+			dir := modtest.Write(t, map[string]string{tc.file: tc.source})
+			regenerateFromSource(watchOpts{dir: dir, patterns: []string{"."}, output: filepath.Join(t.TempDir(), "router.ts")})
+			want := strings.ReplaceAll(tc.want, "{dir}", dir)
+			if !strings.Contains(logs.String(), want) || strings.Contains(logs.String(), "WithWatchPackages") != strings.HasSuffix(want, hint) {
+				t.Errorf("logs = %q, want %q", logs, want)
+			}
+		})
+	}
+}
+
 func TestWatcherLogsAWarningOnce(t *testing.T) {
 	logs := captureLog(t)
 	moduleDir := writeWatchAnalysisModule(t, "package watched\n\nimport _ \"example.com/watched/admin\"\n")
