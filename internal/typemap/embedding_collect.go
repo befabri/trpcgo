@@ -202,18 +202,19 @@ func fieldTypes(t types.Type) []types.Type {
 // shownTypes returns the types that the declaration of the struct t is written
 // with: those of the fields that a client sees, and those that it extends.
 func shownTypes(t *types.Struct) []types.Type {
-	var list []types.Type
-	fields, _, _, _ := collectJSONFields(t, fieldCollector{
+	of := func(t types.Type) Prim { return Prim{Go: &GoInfo{Type: t}} }
+	fields, extends, _, _ := collectJSONFields(t, fieldCollector{
 		mapField: func(owner types.Type, index int, name string, _ bool, _ tsTypeTag, _ bool) Field {
-			return Field{Name: name, Tree: Prim{Go: &GoInfo{Type: owner.Underlying().(*types.Struct).Field(index).Type()}}}
+			return Field{Name: name, Tree: of(owner.Underlying().(*types.Struct).Field(index).Type())}
 		},
-		base: func(t types.Type) Type {
-			list = append(list, t)
-			return Ref{}
-		},
+		base: func(t types.Type) Type { return of(t) },
 	}, true)
+	var list []types.Type
 	for _, field := range fields {
 		list = append(list, field.Go().Type)
+	}
+	for _, ext := range extends {
+		list = append(list, Info(ext.Base).Type)
 	}
 	return list
 }

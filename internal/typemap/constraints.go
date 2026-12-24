@@ -73,7 +73,7 @@ func typeParamBounds(params *types.TypeParamList, body types.Type) []Type {
 		param := params.At(i)
 		if set := constraintTypeSet(param.Constraint()); set.exact() {
 			bounds[i] = set.typeScript()
-		} else if usesAsMapKey(body, param, tagsNeed(body, param), make(map[keyUse]bool)) {
+		} else if usesAsMapKey(body, param, false, make(map[keyUse]bool)) {
 			bounds[i] = Union{Members: []Type{Prim{Name: "string"}, Prim{Name: "number"}}}
 		}
 	}
@@ -194,7 +194,7 @@ func basicTypeScript(t types.Type) string {
 	return ""
 }
 
-// keyUse is a question that usesAsMapKey has asked already.
+// keyUse is a question about param in t that was asked already.
 type keyUse struct {
 	t      types.Type
 	param  *types.TypeParam
@@ -202,10 +202,9 @@ type keyUse struct {
 }
 
 // usesAsMapKey reports whether t uses param as a map key, directly or as the
-// argument of an instantiation whose own parameter is one. A field that the
-// client does not see counts only if hidden is set.
+// argument of an instance whose own parameter is one. A field that the client
+// does not see counts only if hidden is set.
 func usesAsMapKey(t types.Type, param *types.TypeParam, hidden bool, seen map[keyUse]bool) bool {
-	t = types.Unalias(t)
 	use := keyUse{t, param, hidden}
 	if seen[use] {
 		return false
@@ -215,46 +214,56 @@ func usesAsMapKey(t types.Type, param *types.TypeParam, hidden bool, seen map[ke
 	switch t := t.(type) {
 	case *types.Chan, *types.Signature: // JSON has neither.
 		return false
+	case *types.Alias:
+		parts = append(parts, types.Unalias(t))
 	case *types.Map:
 		if types.Identical(t.Key(), param) {
 			return true
 		}
 	case *types.Struct:
-		if !hidden {
+		// The text of a tag may use the parameter as a key, as Record<K, V> does. Then
+		// the maps say whether it can be one, also those that only Go sees.
+		if hidden = hidden || isNamedByTag(t, param, make(map[keyUse]bool)); !hidden {
 			parts = shownTypes(t)
 		}
-	case *types.Named:
-		origin := t.Origin()
-		for i, arg := range slices.Collect(t.TypeArgs().Types()) {
-			if own := origin.TypeParams().At(i); types.Identical(arg, param) && usesAsMapKey(origin.Underlying(), own, hidden || tagsNeed(origin.Underlying(), own), seen) {
+	}
+	return anyParameter(t, param, func(body types.Type, own *types.TypeParam) bool { return usesAsMapKey(body, own, hidden, seen) }) ||
+		slices.ContainsFunc(parts, func(part types.Type) bool { return usesAsMapKey(part, param, hidden, seen) })
+}
+
+// isNamedByTag reports whether a tstype tag names param, one of a struct in t or
+// of one that such a struct embeds.
+func isNamedByTag(t types.Type, param *types.TypeParam, seen map[keyUse]bool) bool {
+	use := keyUse{t: t, param: param}
+	if seen[use] {
+		return false
+	}
+	seen[use] = true
+	if st, ok := t.(*types.Struct); ok {
+		if tagsName(st, map[string]bool{typeScriptIdentifier(param.Obj().Name()): true}) {
+			return true
+		}
+		for field := range st.Fields() {
+			base, _, _ := embeddedStruct(field.Type())
+			if field.Embedded() && anyParameter(base, param, func(body types.Type, own *types.TypeParam) bool { return isNamedByTag(body, own, seen) }) {
 				return true
 			}
 		}
 	}
-	return slices.ContainsFunc(parts, func(part types.Type) bool { return usesAsMapKey(part, param, hidden, seen) })
+	return slices.ContainsFunc(partsOf(t), func(part types.Type) bool { return isNamedByTag(part, param, seen) })
 }
 
-// tagsNeed reports whether a tstype tag names param, one of the struct t or of a
-// struct that it embeds. The text may use it as a key, as in Record<K, V>. Then
-// the maps of the struct say whether it can be one, also those that only Go sees.
-func tagsNeed(t types.Type, param *types.TypeParam) bool {
-	st, ok := t.(*types.Struct)
-	if ok && tagsName(st, map[string]bool{typeScriptIdentifier(param.Obj().Name()): true}) {
-		return true
+// anyParameter reports whether match holds for the body of the declaration that t
+// is an instance of, and a parameter of that declaration for which t has param.
+func anyParameter(t types.Type, param *types.TypeParam, match func(body types.Type, own *types.TypeParam) bool) bool {
+	owner, ok := t.(genericOwner)
+	if !ok {
+		return false
 	}
-	if ok {
-		for field := range st.Fields() {
-			base, _, _ := embeddedStruct(field.Type())
-			named, generic := types.Unalias(base).(*types.Named)
-			if !field.Embedded() || !generic {
-				continue
-			}
-			for i, arg := range slices.Collect(named.TypeArgs().Types()) {
-				if types.Identical(arg, param) && tagsNeed(named.Origin().Underlying(), named.Origin().TypeParams().At(i)) {
-					return true
-				}
-			}
+	for i := range owner.TypeArgs().Len() {
+		if types.Identical(owner.TypeArgs().At(i), param) && match(genericBody(t), owner.TypeParams().At(i)) {
+			return true
 		}
 	}
-	return slices.ContainsFunc(partsOf(t), func(part types.Type) bool { return tagsNeed(part, param) })
+	return false
 }

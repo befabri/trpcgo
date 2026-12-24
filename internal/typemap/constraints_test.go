@@ -53,6 +53,31 @@ type Extends[K comparable] struct {
 	Name string
 }
 type Func[K comparable] struct{ Calls func(map[K]int) `+"`json:\"-\"`"+` }
+type Rows[K comparable, V any] = struct {
+	rows map[K]V
+	Rows any `+"`tstype:\"Record<K, V>\"`"+`
+}
+type HoldsAlias[A comparable, B comparable] struct{ Rows []Rows[B, A] }
+type EmbedsAlias[K comparable] struct {
+	Rows[K, int]
+	Name string
+}
+type HidesBase[K comparable] struct {
+	counts[K] `+"`tstype:\",extends\"`"+`
+	ByKey int
+}
+type Loop[T comparable] struct {
+	*Loop[T]
+	Value T
+}
+type Author[T comparable] struct {
+	Name T
+	*Book[T]
+}
+type Book[T comparable] struct {
+	Sold map[T]int
+	*Author[T]
+}
 `)
 	tests := []struct {
 		name string
@@ -77,6 +102,11 @@ type Func[K comparable] struct{ Calls func(map[K]int) `+"`json:\"-\"`"+` }
 		{"Hides", []string{""}},
 		{"Extends", []string{"string | number"}},
 		{"Func", []string{""}},
+		{"HoldsAlias", []string{"", "string | number"}},
+		{"EmbedsAlias", []string{"string | number"}},
+		{"HidesBase", []string{""}},
+		{"Loop", []string{""}},
+		{"Author", []string{"string | number"}},
 	}
 	for _, tt := range tests {
 		named := pkg.Scope().Lookup(tt.name).Type().(*types.Named)
