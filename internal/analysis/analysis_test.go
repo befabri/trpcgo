@@ -1025,7 +1025,10 @@ import (
 		"silent/silent.go":         "package silent\n\nimport \"github.com/befabri/trpcgo\"\n\nvar Router = trpcgo.NewRouter()\n",
 		"unimported/unimported.go": procedurePackage("unimported", ""),
 		"vendor/example.test/lib/procedures/procedures.go": procedurePackage("procedures", ""),
-		"vendor/example.test/lib/broken/broken.go":         procedurePackage("broken", "var get = missing\n\ttrpcgo.MustQuery(r, \"broken.type\", get)"),
+		"vendor/example.test/lib/broken/broken.go": procedurePackage("broken", `var get = missing
+	trpcgo.MustQuery(r, "broken.type", get)
+	trpcgo.MustQuery[string, string](r, "broken.input", func() (string, error) { return "", nil })
+	trpcgo.MustQuery[string, string](r, "broken.output", func(string, string) {})`),
 	})
 	result, err := analysis.Analyze([]string{"."}, dir, analysis.Options{})
 	if err != nil {

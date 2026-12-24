@@ -391,8 +391,11 @@ func readProcedure(call *ast.CallExpr, path string, info *types.Info) (proc Proc
 		written.InputType = args.At(0)
 	}
 	handler, ok := info.TypeOf(call.Args[2]).Underlying().(*types.Signature)
-	if !ok { // nil
+	switch {
+	case !ok: // nil
 		return written, true
+	case handler.Params().Len() < args.Len(), handler.Results().Len() == 0:
+		return proc, false
 	}
 	// The names in the handler come first. A tag may refer to an alias that only
 	// one of the two names.
