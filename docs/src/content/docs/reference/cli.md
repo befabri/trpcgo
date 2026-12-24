@@ -90,7 +90,9 @@ path := "user.get"
 trpcgo.MustQuery(router, path, getUser) // error
 ```
 
-Register each procedure where its path and types are known, and share options with [`Procedure()`](/procedures/#base-procedures) instead of a helper that registers. Generate two routers that disagree on a path one at a time, with narrower patterns.
+Register each procedure where its path and types are known, and share options with [`Procedure()`](/procedures/#base-procedures) instead of a helper that registers.
+
+The patterns name packages, not a router. If a program has two routers, register the procedures of each in packages of its own and generate one client at a time. In one package, each client would get the procedures of both.
 
 The analyzer follows [options](/procedures/#procedure-options) through variables, parameters, struct fields, slices, and the results of functions. If an option may have several values, all of them have to lead to the same output type. A struct field may always be nil, so a parser in one is an error. The analyzer cannot follow the values of a map, or a call through an interface or a function value. Nor can it follow a slice whose elements are assigned, or that may share its array with another one after `append`; `append(slices.Clip(options), more)` copies the array. A registration with such an option is an error if an output parser that is written elsewhere could change its output type. The error names the option. It knows the matched packages and those they import. If another package passes options or type arguments to them, match it too.
 

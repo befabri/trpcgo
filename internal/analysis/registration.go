@@ -84,7 +84,7 @@ func onePerPath(procedures []Procedure) ([]Procedure, []problem) {
 			continue
 		}
 		if kept := first[i]; p.Type != kept.Type || !typemap.SameClient(p.InputType, kept.InputType) || !sameOutput(p.Type, p.OutputType, kept.OutputType) {
-			problems = append(problems, problem{pos: p.Pos, message: fmt.Sprintf("%q has another kind or other types at %s: narrow the patterns or skip one of the two", p.Path, kept.Pos)})
+			problems = append(problems, problem{pos: p.Pos, message: fmt.Sprintf("%q has another kind or other types at %s: narrow the patterns, move one to another package or skip one of the two", p.Path, kept.Pos)})
 		}
 		first[i].Others = append(append(first[i].Others, p), p.Others...)
 	}
@@ -116,7 +116,7 @@ func unreachable(procedures []Procedure) []problem {
 		}
 		for i, char := range p.Path {
 			if parent, taken := positions[p.Path[:i]]; char == '.' && taken {
-				problems = append(problems, problem{pos: p.Pos, message: fmt.Sprintf("%q is below the procedure %q at %s, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two", p.Path, p.Path[:i], parent)})
+				problems = append(problems, problem{pos: p.Pos, message: fmt.Sprintf("%q is below the procedure %q at %s, where a tRPC client cannot reach it: rename one, narrow the patterns, move one to another package or skip one of the two", p.Path, p.Path[:i], parent)})
 				break
 			}
 		}

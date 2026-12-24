@@ -762,21 +762,21 @@ func twice(r *trpcgo.Router, dev bool) {
 		trpcgo.MustVoidSubscribe(r, "twice.event", event)
 	} else {
 		trpcgo.MustQuery(r, "twice.same", get)
-		trpcgo.MustMutation(r, "twice.kind", get) // want: "twice.kind" has another kind or other types at twice.go:31:3: narrow the patterns or skip one of the two
-		trpcgo.MustQuery(r, "twice.input", get) // want: "twice.input" has another kind or other types at twice.go:32:3: narrow the patterns or skip one of the two
-		trpcgo.MustVoidQuery(r, "twice.output", text) // want: "twice.output" has another kind or other types at twice.go:33:3: narrow the patterns or skip one of the two
+		trpcgo.MustMutation(r, "twice.kind", get) // want: "twice.kind" has another kind or other types at twice.go:31:3: narrow the patterns, move one to another package or skip one of the two
+		trpcgo.MustQuery(r, "twice.input", get) // want: "twice.input" has another kind or other types at twice.go:32:3: narrow the patterns, move one to another package or skip one of the two
+		trpcgo.MustVoidQuery(r, "twice.output", text) // want: "twice.output" has another kind or other types at twice.go:33:3: narrow the patterns, move one to another package or skip one of the two
 		// The two events have one Go type, and the client names their arguments.
-		trpcgo.MustVoidQuery(r, "twice.tag", logout) // want: "twice.tag" has another kind or other types at twice.go:34:3: narrow the patterns or skip one of the two
+		trpcgo.MustVoidQuery(r, "twice.tag", logout) // want: "twice.tag" has another kind or other types at twice.go:34:3: narrow the patterns, move one to another package or skip one of the two
 	}
 	trpcgo.MustVoidQuery(r, "twice.alias", texts)
 	trpcgo.MustQuery(r, "twice.pointer", func(context.Context, *Input) (*Alias, error) { return nil, nil })
 	// The method of the pointer writes text, and the plain value is an object.
-	trpcgo.MustVoidQuery(r, "twice.method", pointer) // want: "twice.method" has another kind or other types at twice.go:37:3: narrow the patterns or skip one of the two
+	trpcgo.MustVoidQuery(r, "twice.method", pointer) // want: "twice.method" has another kind or other types at twice.go:37:3: narrow the patterns, move one to another package or skip one of the two
 	trpcgo.MustVoidSubscribe(r, "twice.event", oneEvent)
 	trpcgo.MustVoidSubscribe(r, "twice.event", embeddedEvent)
 	// An event behind two pointers is not unwrapped.
-	trpcgo.MustVoidSubscribe(r, "twice.event", deepEvent) // want: "twice.event" has another kind or other types at twice.go:38:3: narrow the patterns or skip one of the two
-	trpcgo.MustQuery(r, "twice.packages", get) // want: "twice.packages" has another kind or other types at other/other.go:9:35: narrow the patterns or skip one of the two
+	trpcgo.MustVoidSubscribe(r, "twice.event", deepEvent) // want: "twice.event" has another kind or other types at twice.go:38:3: narrow the patterns, move one to another package or skip one of the two
+	trpcgo.MustQuery(r, "twice.packages", get) // want: "twice.packages" has another kind or other types at other/other.go:9:35: narrow the patterns, move one to another package or skip one of the two
 }
 `,
 		"parents.go": `package api
@@ -786,13 +786,13 @@ import "github.com/befabri/trpcgo"
 const parent = "parent"
 
 func parents(r *trpcgo.Router) {
-	trpcgo.MustQuery(r, parent+".far.below", get) // want: "parent.far.below" is below the procedure "parent" at parents.go:13:2, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two
+	trpcgo.MustQuery(r, parent+".far.below", get) // want: "parent.far.below" is below the procedure "parent" at parents.go:13:2, where a tRPC client cannot reach it: rename one, narrow the patterns, move one to another package or skip one of the two
 	trpcgo.MustQuery(r, "parental", get)
 	trpcgo.MustQuery(r, "other.then", get) // want: "other.then" has the name "then", which a tRPC client keeps for promises, so it cannot reach the procedure: rename it or skip the procedure
 	trpcgo.MustQuery(r, "then.get", get) // want: "then.get" has the name "then", which a tRPC client keeps for promises, so it cannot reach the procedure: rename it or skip the procedure
 	trpcgo.MustQuery(r, "other.thenable", get)
 	trpcgo.MustQuery(r, parent, get)
-	trpcgo.MustQuery(r, "parent.child", get) // want: "parent.child" is below the procedure "parent" at parents.go:13:2, where a tRPC client cannot reach it: rename one, narrow the patterns or skip one of the two
+	trpcgo.MustQuery(r, "parent.child", get) // want: "parent.child" is below the procedure "parent" at parents.go:13:2, where a tRPC client cannot reach it: rename one, narrow the patterns, move one to another package or skip one of the two
 }
 `,
 		"comments.go": `package api
@@ -1237,6 +1237,20 @@ func TestAnalyzeSaysHowToAddAMissingModule(t *testing.T) {
 			t.Errorf("error for %s = %v, want how to add the module", pattern, err)
 		}
 	}
+
+	// If the module is missing at the end of a chain of imports as well as at its
+	// start, the type checker only says that the name trpcgo is undefined.
+	dir = t.TempDir()
+	modtest.WriteFiles(t, dir, map[string]string{
+		"go.mod":         "module example.test/api\n\ngo 1.26.12\n",
+		"api.go":         "package api\n\nimport (\n\t_ \"example.test/api/users\"\n\t\"github.com/befabri/trpcgo\"\n)\n\nvar router *trpcgo.Router\n",
+		"users/users.go": "package users\n\nimport _ \"example.test/api/procs\"\n",
+		"procs/procs.go": "package procs\n\nimport \"github.com/befabri/trpcgo\"\n\nvar Base *trpcgo.ProcedureBuilder\n",
+	})
+	_, err := analysis.Analyze([]string{"./..."}, dir, analysis.Options{})
+	if err == nil || !strings.Contains(err.Error(), "no required module provides package github.com/befabri/trpcgo; to add it:\n\tgo get github.com/befabri/trpcgo") {
+		t.Errorf("error = %v, want how to add trpcgo", err)
+	}
 }
 
 func shortTypeName(t types.Type) string {
@@ -1266,20 +1280,6 @@ func TestAnalyzeExportedTypes(t *testing.T) {
 		names = append(names, exported.Name)
 		if want := "example.com/protocol." + exported.Name; exported.ID != want || exported.Type == nil {
 			t.Errorf("exported type %s has ID %q and type %v, want ID %q", exported.Name, exported.ID, exported.Type, want)
-
-			// If the module is missing at the end of a chain of imports as well as at its
-			// start, the type checker only says that the name trpcgo is undefined.
-			dir = t.TempDir()
-			modtest.WriteFiles(t, dir, map[string]string{
-				"go.mod":         "module example.test/api\n\ngo 1.26.12\n",
-				"api.go":         "package api\n\nimport (\n\t_ \"example.test/api/users\"\n\t\"github.com/befabri/trpcgo\"\n)\n\nvar router *trpcgo.Router\n",
-				"users/users.go": "package users\n\nimport _ \"example.test/api/procs\"\n",
-				"procs/procs.go": "package procs\n\nimport \"github.com/befabri/trpcgo\"\n\nvar Base *trpcgo.ProcedureBuilder\n",
-			})
-			_, err := analysis.Analyze([]string{"./..."}, dir, analysis.Options{})
-			if err == nil || !strings.Contains(err.Error(), "no required module provides package github.com/befabri/trpcgo; to add it:\n\tgo get github.com/befabri/trpcgo") {
-				t.Errorf("error = %v, want how to add trpcgo", err)
-			}
 		}
 	}
 	// Sorted by ID, without the unexported routing.
