@@ -29,7 +29,17 @@ func untyped(parse func(any) (any, error)) trpcgo.ProcedureOption {
 	return trpcgo.WithOutputParser(parse)
 }
 
+type parsed[P any] struct{ Items []P }
+
+func each[T, P any](parse func(T) (P, error)) trpcgo.ProcedureOption {
+	return trpcgo.OutputParser(func([]T) (parsed[P], error) { return parsed[P]{}, nil })
+}
+
+func manyUsers(context.Context) ([]User, error) { return nil, nil }
+
 func Setup(router *trpcgo.Router) {
+	trpcgo.MustVoidQuery(router, "user.generic", manyUsers, trpcgo.Procedure().With(each(func(User) (int, error) { return 0, nil })))
+
 	// Each call of a function has its own arguments.
 	typed := trpcgo.OutputParser(func(u User) (PublicUser, error) { return PublicUser{ID: u.ID}, nil })
 	trpcgo.MustVoidQuery(router, "user.calledwithnil", listUsers, typed, untyped(nil))

@@ -1,6 +1,7 @@
 package typemap
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"go/token"
@@ -229,10 +230,17 @@ func (m *Mapper) element(t types.Type) Type {
 // an instantiation inside a generic declaration's body may be.
 func ContainsTypeParameter(t types.Type) bool { return holdsTypeParameter(t, nil) }
 
-// mentionsTypeParameter reports whether anything that t refers to is a type
-// parameter, whether or not the generated files show it.
-func mentionsTypeParameter(t types.Type) bool {
-	return refersTo(t, func(t types.Type) bool { _, ok := t.(*types.TypeParam); return ok }, true, make(map[types.Type]bool))
+// TypeParameters returns the type parameters that anything t refers to is,
+// whether or not the generated files show it.
+func TypeParameters(t types.Type) []*types.TypeParam {
+	var params []*types.TypeParam
+	refersTo(t, func(t types.Type) bool {
+		if param, ok := t.(*types.TypeParam); ok {
+			params = append(params, param)
+		}
+		return false
+	}, true, make(map[types.Type]bool))
+	return params
 }
 
 // WritesTypeParameter reports whether the client type for t, one that is declared
@@ -241,7 +249,7 @@ func mentionsTypeParameter(t types.Type) bool {
 // that another hides, or in a type that a method writes, and a client type none
 // behind a tag.
 func WritesTypeParameter(t types.Type, input bool, metas map[string]TypeMeta) bool {
-	if t == nil || !mentionsTypeParameter(t) {
+	if t == nil || len(TypeParameters(t)) == 0 {
 		return false
 	}
 	m := NewMapper(metas)
@@ -394,6 +402,15 @@ func withoutAlias(t types.Type) types.Type {
 	}
 }
 
+// bindsTags reports whether t says somewhere what the parameters are that the
+// tags of a struct name, as []Event[User] does. The Go type of an event does not.
+func bindsTags(t types.Type) bool {
+	return refersTo(t, func(t types.Type) bool {
+		alias, ok := t.(*types.Alias)
+		return ok && tagNamesParameter(alias.Origin())
+	}, true, make(map[types.Type]bool))
+}
+
 func tagNamesParameter(alias *types.Alias) bool {
 	names := make(map[string]bool)
 	for param := range alias.TypeParams().TypeParams() {
@@ -401,19 +418,21 @@ func tagNamesParameter(alias *types.Alias) bool {
 	}
 	return len(names) > 0 && refersTo(alias.Rhs(), func(t types.Type) bool {
 		st, ok := t.(*types.Struct)
-		if !ok {
-			return false
-		}
-		for i := range st.NumFields() {
-			tag, _ := ParseTSTypeTag(st.Tag(i))
-			for name := range (Opaque{Source: tag.Type}).References() {
-				if names[name] {
-					return true
-				}
+		return ok && tagsName(st, names)
+	}, false, make(map[types.Type]bool))
+}
+
+// tagsName reports whether a tstype tag of a field of st has one of names.
+func tagsName(st *types.Struct, names map[string]bool) bool {
+	for i := range st.NumFields() {
+		tag, _ := ParseTSTypeTag(st.Tag(i))
+		for name := range (Opaque{Source: tag.Type}).References() {
+			if names[name] {
+				return true
 			}
 		}
-		return false
-	}, false, make(map[types.Type]bool))
+	}
+	return false
 }
 
 // holdsTypeParameter reports whether the Go type t stands for refers to
@@ -466,6 +485,33 @@ func refersTo(t types.Type, match func(types.Type) bool, deep bool, seen map[typ
 	case *types.Struct:
 		for field := range t.Fields() {
 			if refersTo(field.Type(), match, deep, seen) {
+				return true
+			}
+		}
+	case *types.Chan:
+		return refersTo(t.Elem(), match, deep, seen)
+	case *types.Signature:
+		for _, tuple := range []*types.Tuple{t.Params(), t.Results()} {
+			for v := range tuple.Variables() {
+				if refersTo(v.Type(), match, deep, seen) {
+					return true
+				}
+			}
+		}
+	case *types.Interface:
+		for method := range t.ExplicitMethods() {
+			if refersTo(method.Type(), match, deep, seen) {
+				return true
+			}
+		}
+		for embedded := range t.EmbeddedTypes() {
+			if refersTo(embedded, match, deep, seen) {
+				return true
+			}
+		}
+	case *types.Union:
+		for term := range t.Terms() {
+			if refersTo(term.Type(), match, deep, seen) {
 				return true
 			}
 		}
@@ -554,33 +600,79 @@ func (m *Mapper) sharedArgument(t types.Type) (types.Type, bool) {
 	case *types.Named:
 		shared := m.sharedInstance(t)
 		return shared, shared != t
+	}
+	return mapParts(t, m.sharedArgument)
+}
+
+// mapParts returns t with the types that it consists of changed, and whether
+// that differs from t.
+func mapParts(t types.Type, change func(types.Type) (types.Type, bool)) (types.Type, bool) {
+	switch t := t.(type) {
+	case interface { // an alias or a defined type
+		types.Type
+		TypeArgs() *types.TypeList
+		Obj() *types.TypeName
+	}:
+		args, changed := make([]types.Type, t.TypeArgs().Len()), false
+		for i := range args {
+			arg, ok := change(t.TypeArgs().At(i))
+			args[i], changed = arg, changed || ok
+		}
+		if changed {
+			if instance, err := types.Instantiate(nil, t.Obj().Type(), args, false); err == nil {
+				return instance, true
+			}
+		}
 	case *types.Pointer:
-		elem, changed := m.sharedArgument(t.Elem())
+		elem, changed := change(t.Elem())
 		if changed {
 			return types.NewPointer(elem), true
 		}
 	case *types.Slice:
-		elem, changed := m.sharedArgument(t.Elem())
+		elem, changed := change(t.Elem())
 		if changed {
 			return types.NewSlice(elem), true
 		}
 	case *types.Array:
-		elem, changed := m.sharedArgument(t.Elem())
+		elem, changed := change(t.Elem())
 		if changed {
 			return types.NewArray(elem, t.Len()), true
 		}
 	case *types.Map:
-		key, keyChanged := m.sharedArgument(t.Key())
-		elem, changed := m.sharedArgument(t.Elem())
+		key, keyChanged := change(t.Key())
+		elem, changed := change(t.Elem())
 		if changed || keyChanged {
 			return types.NewMap(key, elem), true
+		}
+	case *types.Chan:
+		elem, changed := change(t.Elem())
+		if changed {
+			return types.NewChan(t.Dir(), elem), true
+		}
+	case *types.Tuple:
+		vars, changed := make([]*types.Var, t.Len()), false
+		for i := range vars {
+			v := t.At(i)
+			vars[i] = v
+			if typ, ok := change(v.Type()); ok {
+				vars[i], changed = types.NewParam(v.Pos(), v.Pkg(), v.Name(), typ), true
+			}
+		}
+		if changed {
+			return types.NewTuple(vars...), true
+		}
+	case *types.Signature:
+		params, paramsChanged := mapParts(t.Params(), change)
+		results, changed := mapParts(t.Results(), change)
+		if changed || paramsChanged {
+			return types.NewSignatureType(nil, nil, nil, params.(*types.Tuple), results.(*types.Tuple), t.Variadic()), true
 		}
 	case *types.Struct:
 		fields, tags, changed := make([]*types.Var, t.NumFields()), make([]string, t.NumFields()), false
 		for i := range fields {
 			f := t.Field(i)
 			fields[i], tags[i] = f, t.Tag(i)
-			if typ, ok := m.sharedArgument(f.Type()); ok {
+			if typ, ok := change(f.Type()); ok {
 				fields[i], changed = types.NewField(f.Pos(), f.Pkg(), f.Name(), typ, f.Embedded()), true
 			}
 		}
@@ -589,6 +681,78 @@ func (m *Mapper) sharedArgument(t types.Type) (types.Type, bool) {
 		}
 	}
 	return t, false
+}
+
+// Substitute returns t with args in the place of the type parameters that it is
+// written with, and whether that differs from t. It leaves t alone if the tag of
+// a struct in it names one of them, as no client type says what that is then. A
+// type or an alias that a function declares keeps the parameters of the function.
+func Substitute(t types.Type, args map[*types.TypeParam]types.Type) (types.Type, bool) {
+	names := make(map[string]bool, len(args))
+	for param := range args {
+		names[typeScriptIdentifier(param.Obj().Name())] = true
+	}
+	tagged := false
+	var change func(t types.Type) (types.Type, bool)
+	change = func(t types.Type) (types.Type, bool) {
+		switch t := t.(type) {
+		case *types.TypeParam:
+			arg, ok := args[t]
+			return cmp.Or(arg, types.Type(t)), ok
+		case *types.Struct:
+			tagged = tagged || tagsName(t, names)
+		}
+		return mapParts(t, change)
+	}
+	substituted, changed := change(t)
+	if tagged || !changed {
+		return t, false
+	}
+	return substituted, true
+}
+
+// BindTags returns a with the parts of b that say what the parameters are that
+// the tags of a struct name, as Event[User] does, where a does not say it. Both
+// are one Go type, which does not hold that.
+func BindTags(a, b types.Type) types.Type { return bindTags(a, b, make(map[[2]types.Type]types.Type)) }
+
+// bindTags is BindTags, with the results so far in done.
+func bindTags(a, b types.Type, done map[[2]types.Type]types.Type) (bound types.Type) {
+	pair := [2]types.Type{a, b}
+	if known := done[pair]; known != nil {
+		return known
+	}
+	defer func() { done[pair] = bound }()
+	if !bindsTags(b) {
+		return a
+	}
+	from, to := withoutAlias(b), withoutAlias(a)
+	x, tagged := to.(*types.Alias)
+	y, both := from.(*types.Alias)
+	switch {
+	case tagged && !(both && x.Origin() == y.Origin()):
+		return a
+	case both && !tagged:
+		return b
+	}
+	var parts []types.Type
+	mapParts(from, func(part types.Type) (types.Type, bool) {
+		parts = append(parts, part)
+		return part, false
+	})
+	bound, changed := mapParts(to, func(part types.Type) (types.Type, bool) {
+		other := parts[0]
+		parts = parts[1:]
+		if tagged && !types.Identical(part, other) { // an argument that only the tags name
+			return part, false
+		}
+		bound := bindTags(part, other, done)
+		return bound, bound != part
+	})
+	if !changed {
+		return a
+	}
+	return bound
 }
 
 // openParameter returns a type that stands for every argument the parameter at

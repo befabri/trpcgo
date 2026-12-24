@@ -440,6 +440,7 @@ func registrations(pkg *packages.Package, metas map[string]typemap.TypeMeta, opt
 				for _, p := range parsers {
 					at = append(at, p.pos.String())
 				}
+				at = slices.Compact(at) // A generic function makes several at one place.
 				report(call.Pos(), "the options of %q may hold the output parser at %s: write the parser on the registration, or trpcgo.WithOutputParser(nil) last if it has none", path, strings.Join(at, " and at "))
 				continue
 			}

@@ -53,6 +53,16 @@ func Setup(r *trpcgo.Router) {
 	trpcgo.MustVoidQuery(r, "function.deep.none", getUser, outer(shared.Viewer))
 	trpcgo.MustVoidQuery(r, "function.deep.parser", getUser, outer(shared.Public))
 	trpcgo.MustVoidQuery(r, "function.recursive", getUser, again(shared.Public, 3))
+	trpcgo.MustVoidQuery(r, "function.generic", getUser, scrub(func(u *shared.User) { u.Password = "" }))
+	trpcgo.MustVoidQuery(r, "function.generic2", getComment, scrubbed(func(c *shared.Comment) { c.Text = "" }))
+	users := policy[shared.User]{func(u *shared.User) { u.Password = "" }}
+	trpcgo.MustVoidQuery(r, "function.method", getUser, users.parser())
+	trpcgo.MustVoidQuery(r, "function.method2", getUser, struct{ policy[shared.User] }{users}.again())
+	trpcgo.MustVoidQuery(r, "function.method3", getUser, users.shared())
+	pass(r, func(*shared.User) {})
+	var filled keeper
+	keep(&filled, func(*shared.User) {})
+	trpcgo.MustVoidQuery(r, "function.filled", getUser, filled.option)
 	trpcgo.MustVoidQuery(r, "function.other", getComment, trpcgo.Procedure(shared.Viewer, with(trpcgo.Use(same))))
 	trpcgo.MustVoidQuery(r, "function.reassigned", getUser, replaced(shared.Public))
 	trpcgo.MustVoidQuery(r, "function.type", getStamp, trpcgo.Procedure().With(twice(shared.Text)))
@@ -87,6 +97,8 @@ func Setup(r *trpcgo.Router) {
 	number := new(counter)
 	*number = counter{1} // changes no builder
 	increment(&number.n)
+	one := 1
+	update(&number.n, &one)
 	event := new(trpcgo.TrackedEvent[int])
 	*event = trpcgo.Tracked("id", 1)
 	_ = struct{ viewer int }{number.n} // holds no option
@@ -126,7 +138,6 @@ func Setup(r *trpcgo.Router) {
 	options := []trpcgo.ProcedureOption{shared.Public}
 	trpcgo.MustVoidQuery(r, "unknown.typed", getUser, options[0], trpcgo.OutputParser(func(shared.User) (int, error) { return 0, nil }))
 	trpcgo.MustVoidQuery(r, "unknown.untyped", getUser, trpcgo.Procedure(options...).WithOutputParser(func(v any) (any, error) { return v, nil }))
-	trpcgo.MustVoidQuery(r, "unknown.after", getUser, shared.Public, named())
 	trpcgo.MustVoidQuery(r, "unknown.cleared", getUser, options[0], trpcgo.WithOutputParser(nil))
 	trpcgo.MustVoidQuery(r, "unknown.list", listUsers, []trpcgo.ProcedureOption{shared.Viewer}...)
 	trpcgo.MustVoidQuery(r, "unknown.checked", getPost, []trpcgo.ProcedureOption{shared.Checked()}...)
@@ -170,6 +181,8 @@ type pointer struct{ held *trpcgo.ProcedureBuilder }
 
 type counter struct{ n int }
 
+func update[T any](target, value *T) { *target = *value }
+
 func increment[T ~int](n *T) { *n++; *n = *n + 1 }
 
 type box[T any] struct{ held T }
@@ -190,6 +203,32 @@ func optional(r *trpcgo.Router, viewer *trpcgo.ProcedureBuilder, _ ...trpcgo.Pro
 type stamp int
 
 func (stamp) String() string { return "" }
+
+// scrub returns a parser that keeps the type.
+func scrub[T any](hide func(*T)) trpcgo.ProcedureOption {
+	return trpcgo.OutputParser(func(v T) (T, error) { hide(&v); return v, nil })
+}
+
+// policy makes the parser of one type in a method.
+type policy[T any] struct{ hide func(*T) }
+
+func (p policy[T]) parser() trpcgo.ProcedureOption { return scrub(p.hide) }
+
+func (p *policy[T]) shared() trpcgo.ProcedureOption { return scrub(p.hide) }
+
+func (p policy[U]) again() trpcgo.ProcedureOption { return p.parser() }
+
+func pass[T any](r *trpcgo.Router, hide func(*T)) { passed(r, scrub(hide)) }
+
+func passed(r *trpcgo.Router, option trpcgo.ProcedureOption) {
+	trpcgo.MustVoidQuery(r, "function.passed", getUser, option)
+}
+
+type keeper struct{ option trpcgo.ProcedureOption }
+
+func keep[T any](k *keeper, hide func(*T)) { k.option = scrub(hide) }
+
+func scrubbed[V any](hide func(*V)) trpcgo.ProcedureOption { return trpcgo.Procedure(scrub(hide)) }
 
 func with(option trpcgo.ProcedureOption) *trpcgo.ProcedureBuilder { return trpcgo.Procedure(option) }
 
@@ -214,5 +253,3 @@ func inner() trpcgo.ProcedureOption {
 	use(func() trpcgo.ProcedureOption { return shared.Public })
 	return shared.Viewer
 }
-
-func named() (option trpcgo.ProcedureOption) { return nil }
