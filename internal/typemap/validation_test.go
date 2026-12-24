@@ -1,6 +1,7 @@
 package typemap
 
 import (
+	"go/types"
 	"reflect"
 	"strconv"
 	"strings"
@@ -237,5 +238,37 @@ func TestZodFieldOptionalRequiredOverride(t *testing.T) {
 	}
 	if got := ZodMissingValuePredicate(Field{Required: true, ValidateOmitempty: true}); got != "false" {
 		t.Fatalf("missing explicit required field predicate=%s,want false", got)
+	}
+}
+
+// The rule of a struct makes omitempty matter for its fields. That must not depend
+// on which of its names the configuration has.
+func TestStructRulesByEveryName(t *testing.T) {
+	pkg := graphTypes(t, "type User struct{}; type Page[T any] struct{}; type Holder struct { User User; Page Page[User] }")
+	holder := pkg.Scope().Lookup("Holder").Type().Underlying().(*types.Struct)
+	for _, tc := range []struct {
+		key        string
+		user, page bool
+	}{
+		{"User", true, false},
+		{"example.com/graph.User", true, false},
+		{"User2", true, false},
+		{"example.com/graph.User2", true, false},
+		{"ExampleComGraphUser", true, false},
+		{"Page_0123456789abcdef", false, true},
+		{"GraphPage_0123456789abcdef2", false, true},
+		{"example.com/graph.Page[example.com/graph.User]", false, true},
+		{"UserInput", false, false},
+		{"Page_of", false, false},
+	} {
+		program, err := CompileValidation(zodconfig.Config{StructRules: map[string][]zodconfig.StructRule{tc.key: {{Predicate: "v => true"}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := NewMapper(nil)
+		m.SetValidation(program)
+		if user, page := Info(m.Tree(holder.Field(0).Type())).HasRules, Info(m.Tree(holder.Field(1).Type())).HasRules; user != tc.user || page != tc.page {
+			t.Errorf("%s: User has rules %t and Page[User] %t, want %t and %t", tc.key, user, page, tc.user, tc.page)
+		}
 	}
 }

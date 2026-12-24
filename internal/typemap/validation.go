@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/types"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -372,10 +373,21 @@ func (p *ValidationProgram) tagName() string {
 	return cmp.Or(p.Config.TagName, "validate")
 }
 
-// hasStructRule reports whether the configuration has a rule for the struct
-// that one of names identifies.
-func (p *ValidationProgram) hasStructRule(names []string) bool {
-	return p != nil && slices.ContainsFunc(names, func(name string) bool { return len(p.Config.StructRules[name]) > 0 })
+// hasStructRule reports whether the configuration can have a rule for t. The
+// name that the generated files give t depends on types still to come. It can
+// have packages before the Go name, and a digest or a number behind it.
+func (p *ValidationProgram) hasStructRule(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+	if !ok || p == nil || len(p.Config.StructRules) == 0 {
+		return false
+	}
+	generated := regexp.MustCompile(regexp.QuoteMeta(typeScriptIdentifier(named.Obj().Name())) + `(_[0-9a-f]{16})?[0-9]*$`)
+	for key, rules := range p.Config.StructRules {
+		if len(rules) > 0 && (key == InstanceID(named) || generated.MatchString(key)) {
+			return true
+		}
+	}
+	return false
 }
 
 // hasRules reports whether validator finds rules in the struct t, on a field
@@ -385,7 +397,7 @@ func hasRules(t types.Type, p *ValidationProgram, known map[types.Type]bool) boo
 	if has, ok := known[t]; ok {
 		return has
 	}
-	has := p.hasStructRule(ruleNames(t))
+	has := p.hasStructRule(t)
 	fields := t.Underlying().(*types.Struct)
 	for i := 0; i < fields.NumFields() && !has; i++ {
 		f := fields.Field(i)
@@ -403,13 +415,4 @@ func hasRules(t types.Type, p *ValidationProgram, known map[types.Type]bool) boo
 	}
 	known[t] = has
 	return has
-}
-
-// ruleNames returns what a configured struct rule can call t.
-func ruleNames(t types.Type) []string {
-	named, ok := types.Unalias(t).(*types.Named)
-	if !ok {
-		return nil
-	}
-	return []string{named.Obj().Name(), TypeID(named.Obj()), InstanceID(named)}
 }
