@@ -18,6 +18,7 @@ import (
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/fsutil"
+	"github.com/befabri/trpcgo/internal/sourcewatch"
 	"github.com/befabri/trpcgo/internal/typemap"
 	"github.com/befabri/trpcgo/zodconfig"
 )
@@ -125,7 +126,7 @@ func watchGenerate(ctx context.Context, opts generateOptions) error {
 	if opts.zodConfig != "" {
 		files = append(files, opts.zodConfig)
 	}
-	source, err := fsutil.WatchSource(opts.dir, opts.patterns, func(format string, args ...any) {
+	source, err := sourcewatch.New(opts.dir, opts.patterns, func(format string, args ...any) {
 		log.Printf("Watcher: "+format, args...)
 	}, files...)
 	if err != nil {

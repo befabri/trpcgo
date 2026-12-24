@@ -1,0 +1,271 @@
+package sourcewatch
+
+import (
+	"errors"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/befabri/trpcgo/internal/fsutil"
+	"golang.org/x/tools/go/packages"
+)
+
+// followed is what the patterns load now. Its paths have no symlinks, as one
+// directory reached in two ways has one watch, which reports one path.
+type followed struct {
+	source  map[string]bool // directories whose Go files count
+	trees   []string        // roots below which a new directory counts
+	files   map[string]bool // other files that count
+	entries map[string]bool // the directories and links that lead to these
+	watched map[string]bool // the directories to watch for all of it
+	fresh   []string        // those of them that have no watch yet
+	added   map[string]bool // the paths that addPath has seen
+}
+
+// forget ends the watches of dir and below it, and reports whether there were
+// any. The watch of a directory goes along when one above it is renamed, and
+// keeps reporting the old path.
+func (w *Watcher) forget(dir string) (watched bool) {
+	for _, path := range w.watcher.WatchList() {
+		if fsutil.IsWithin(dir, path) {
+			_ = w.watcher.Remove(path)
+			watched = true
+		}
+	}
+	gone := func(path string, _ bool) bool { return fsutil.IsWithin(dir, path) }
+	maps.DeleteFunc(w.watched, gone)
+	maps.DeleteFunc(w.source, gone)
+	return watched
+}
+
+// follow watches what the patterns load now, and reports whether the watcher
+// is still open. An edit in a directory that was not watched yet may have
+// changed that since it was read, so it goes on until none with source is new.
+func (w *Watcher) follow() (open bool) {
+	w.unsettled = true
+	for try := 0; w.unsettled && try < 3; try++ {
+		watched := w.watcher.WatchList()
+		if !w.watch(w.locate()) {
+			return false
+		}
+		holdsFile := make(map[string]bool)
+		for file := range w.files {
+			holdsFile[filepath.Dir(file)] = true
+		}
+		w.unsettled = slices.ContainsFunc(w.watcher.WatchList(), func(dir string) bool {
+			return !slices.Contains(watched, dir) && (holdsFile[dir] || w.source[dir] && holdsSource(dir))
+		})
+	}
+	return true
+}
+
+// holdsSource reports whether dir has a Go file.
+func holdsSource(dir string) bool {
+	entries, _ := os.ReadDir(dir)
+	return slices.ContainsFunc(entries, func(entry fs.DirEntry) bool { return isGoFile(entry.Name()) })
+}
+
+// watch watches what the packages in the needed directories, those below the
+// trees and the files consist of, and nothing else. It does nothing if the
+// watcher is closed.
+func (w *Watcher) watch(needed, trees, files []string) (open bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ctx.Err() != nil {
+		return false
+	}
+	w.followed = followed{source: make(map[string]bool), files: make(map[string]bool), entries: make(map[string]bool), watched: make(map[string]bool), added: make(map[string]bool)}
+	for _, dir := range slices.Concat(needed, trees) {
+		w.addPath(dir)
+	}
+	for _, dir := range needed {
+		if dir, err := filepath.EvalSymlinks(dir); err == nil {
+			w.addSource(dir)
+		}
+	}
+	for _, root := range trees {
+		if root, err := filepath.EvalSymlinks(root); err == nil {
+			w.trees = append(w.trees, root)
+			w.addTree(root)
+		}
+	}
+	for _, file := range files {
+		w.addFile(file)
+	}
+	// The others end first: the watch of a directory that was renamed would serve
+	// for its new path as well, and report the old one.
+	for _, path := range w.watcher.WatchList() {
+		if !w.watched[path] {
+			_ = w.watcher.Remove(path)
+		}
+	}
+	w.watchFresh()
+	return true
+}
+
+// add makes dir one of the directories to watch.
+func (w *Watcher) add(dir string) {
+	if !w.watched[dir] {
+		w.watched[dir] = true
+		w.fresh = append(w.fresh, dir)
+	}
+}
+
+// watchFresh watches the directories that have no watch yet.
+func (w *Watcher) watchFresh() {
+	fresh := w.fresh
+	w.fresh = nil
+	for _, dir := range fresh {
+		err := w.watcher.Add(dir)
+		if err == nil || !w.source[dir] || errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		key := err.Error()
+		if errors.Is(err, fs.ErrPermission) {
+			key += dir // Any other error, such as too many watches, is that of every directory.
+		}
+		w.logOnce(key, "cannot watch %s, so its edits are not noticed: %v", dir, err)
+	}
+}
+
+// locate lists the packages and returns the directories that the patterns
+// need, the roots below which they match any directory, and the files that count
+// wherever they are.
+func (w *Watcher) locate() (needed, trees, files []string) {
+	pkgs, err := packages.Load(&packages.Config{
+		Context: w.ctx,
+		Dir:     w.dir,
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule,
+	}, w.patterns...)
+	paths := w.dirPatterns
+	if err == nil { // While go.mod does not parse, the last packages stay.
+		w.packages = nil
+		packages.Visit(pkgs, nil, func(pkg *packages.Package) {
+			m := pkg.Module
+			switch {
+			case pkg.Dir == "":
+				paths = append(slices.Clip(paths), pkg.PkgPath)
+			case m != nil && (m.Main || m.Replace != nil && m.Replace.Version == ""), pkg.PkgPath == "command-line-arguments":
+				w.packages = append(w.packages, pkg.Dir)
+			}
+		})
+	}
+	files = slices.Clone(w.extra)
+	workspace := ""
+	for i, file := range goOutput(w.ctx, w.dir, "env", "GOMOD", "GOWORK") {
+		if filepath.IsAbs(file) && file != os.DevNull {
+			files = append(files, file)
+			if i == 1 {
+				workspace = file
+			}
+		}
+	}
+	needed = slices.Clone(w.packages)
+	modules := sync.OnceValue(func() []module { return editableModules(w.ctx, w.dir, workspace) })
+	if workspace != "" { // Every module of it may replace one.
+		for _, m := range modules() {
+			files = append(files, filepath.Join(m.dir, "go.mod"))
+		}
+	}
+	for i, path := range paths {
+		dirs, tree := patternDirs(path, w.dir, modules)
+		if tree {
+			trees = append(trees, dirs...)
+		} else {
+			needed = append(needed, dirs...)
+		}
+		if i >= len(w.patterns) {
+			continue // A missing import is an error of the source, which reports it.
+		}
+		for _, dir := range dirs {
+			if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+				w.logOnce(path+dir, "%s matches no package: %s does not exist", w.patterns[i], dir)
+			}
+		}
+	}
+	return needed, trees, files
+}
+
+// addPath adds what leads to path: the entries of the directories around it, of
+// which only those tell when path is replaced or does not exist yet, and where
+// links among them lead. Beyond the module of the working directory, and the
+// directory that holds any other module, only the links count.
+func (w *Watcher) addPath(path string) {
+	beyond := false
+	for parent := filepath.Dir(path); parent != path && !w.added[path]; path, parent = parent, filepath.Dir(parent) {
+		_, err := os.Stat(filepath.Join(path, "go.mod"))
+		isModule := err == nil
+		beyond = beyond || isModule && fsutil.IsWithin(path, w.dir)
+		if !beyond {
+			w.added[path] = true
+		}
+		dir, err := filepath.EvalSymlinks(parent)
+		if err != nil {
+			continue
+		}
+		entry := filepath.Join(dir, filepath.Base(path))
+		link, notLink := os.Readlink(entry)
+		if beyond && notLink != nil {
+			continue
+		}
+		known := w.entries[entry]
+		w.entries[entry] = true
+		w.add(dir)
+		if notLink == nil && !known {
+			if target, err := fsutil.LinkTarget(entry, strings.TrimRight(link, string(filepath.Separator))); err == nil {
+				w.addPath(target)
+			}
+		}
+		beyond = beyond || isModule
+	}
+}
+
+// addFile adds the file at path, which may not be there yet.
+func (w *Watcher) addFile(path string) {
+	w.addPath(path)
+	if file, err := filepath.EvalSymlinks(path); err == nil {
+		w.files[file] = true
+	}
+}
+
+// addSource adds the Go files in dir, and those elsewhere that they link to.
+func (w *Watcher) addSource(dir string) {
+	w.source[dir] = true
+	w.add(dir)
+	entries, _ := os.ReadDir(dir) // watchFresh reports an error
+	for _, entry := range entries {
+		if entry.Type()&fs.ModeSymlink != 0 && isGoFile(entry.Name()) {
+			w.addFile(filepath.Join(dir, entry.Name()))
+		}
+	}
+}
+
+// addTree adds root and the directories below it in which a /... pattern looks
+// for packages. It reports whether they hold a Go file.
+func (w *Watcher) addTree(root string) (hasSource bool) {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil: // watchFresh reports it
+		case !d.IsDir():
+			hasSource = hasSource || isGoFile(path)
+		case path != root && skipsDir(d.Name()):
+			return filepath.SkipDir
+		default:
+			w.addSource(path)
+		}
+		return nil
+	})
+	return hasSource
+}
+
+// inTree reports whether addTree reaches path from the root of a tree.
+func (w *Watcher) inTree(path string) bool {
+	return slices.ContainsFunc(w.trees, func(root string) bool {
+		rel, err := filepath.Rel(root, path)
+		return err == nil && filepath.IsLocal(rel) && !slices.ContainsFunc(strings.Split(rel, string(filepath.Separator)), skipsDir)
+	})
+}

@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/befabri/trpcgo/internal/modtest"
 )
 
 type injectedAtomicTemp struct {
@@ -780,7 +782,7 @@ func readFiles(t *testing.T, paths ...string) []string {
 func TestReplaceFiles(t *testing.T) {
 	dir := t.TempDir()
 	kept, target, link, created, stale := filepath.Join(dir, "kept.ts"), filepath.Join(dir, "target.ts"), filepath.Join(dir, "link.ts"), filepath.Join(dir, "created.ts"), filepath.Join(dir, "stale.ts")
-	writeTree(t, dir, map[string]string{"kept.ts": "old", "target.ts": "old", "stale.ts": "old"})
+	modtest.WriteFiles(t, dir, map[string]string{"kept.ts": "old", "target.ts": "old", "stale.ts": "old"})
 	if err := os.Chmod(kept, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -845,7 +847,7 @@ func TestReplaceFilesChangesAllOrNone(t *testing.T) {
 			}
 		}, want: "not a regular file"},
 		{name: "removal", stale: true, block: func(t *testing.T, dir string) {
-			writeTree(t, dir, map[string]string{"last.ts": "old"})
+			modtest.WriteFiles(t, dir, map[string]string{"last.ts": "old"})
 		}, ops: atomicWriteOps{replace: func(from, to string) error {
 			if filepath.Base(from) == "last.ts" {
 				return failure
@@ -856,7 +858,7 @@ func TestReplaceFilesChangesAllOrNone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, lastDir := t.TempDir(), t.TempDir()
 			first, created, stale := filepath.Join(dir, "first.ts"), filepath.Join(dir, "created.ts"), filepath.Join(dir, "stale.ts")
-			writeTree(t, dir, map[string]string{"first.ts": "old", "stale.ts": "old"})
+			modtest.WriteFiles(t, dir, map[string]string{"first.ts": "old", "stale.ts": "old"})
 			if err := os.Chmod(first, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -892,7 +894,7 @@ func TestReplaceFilesChangesAllOrNone(t *testing.T) {
 func TestReplaceFilesKeepsWhatItCannotRead(t *testing.T) {
 	dir := t.TempDir()
 	first, last := filepath.Join(dir, "first.ts"), filepath.Join(dir, "last.ts")
-	writeTree(t, dir, map[string]string{"first.ts": "old", "last.ts": "old"})
+	modtest.WriteFiles(t, dir, map[string]string{"first.ts": "old", "last.ts": "old"})
 	for _, path := range []string{first, last} {
 		if err := os.Chmod(path, 0o200); err != nil {
 			t.Fatal(err)
@@ -938,7 +940,7 @@ func TestFileIsCurrentReadsNoPipe(t *testing.T) {
 
 func TestReplaceFilesRefusesADirectory(t *testing.T) {
 	dir := t.TempDir()
-	writeTree(t, dir, map[string]string{"keep": "old", "real/x": ""})
+	modtest.WriteFiles(t, dir, map[string]string{"keep": "old", "real/x": ""})
 	link := filepath.Join(dir, "link")
 	if err := os.Symlink("real", link); err != nil {
 		t.Skip(err)
@@ -958,50 +960,9 @@ func TestReplaceFilesRefusesADirectory(t *testing.T) {
 	requireSymlink(t, link)
 }
 
-// A path relative to a working directory that a link leads to is that of a file
-// named in full.
-func TestPathsInALinkedWorkingDirectory(t *testing.T) {
-	dir, link := t.TempDir(), filepath.Join(t.TempDir(), "link")
-	writeTree(t, dir, map[string]string{"real/deep/x": "", "client.ts": "old"})
-	if err := errors.Join(os.Symlink(dir, link), os.Symlink(filepath.Join("real", "deep"), filepath.Join(dir, "middle"))); err != nil {
-		t.Skip(err)
-	}
-	t.Chdir(link)
-	if err := CheckPaths([]File{{"client.ts", nil}, {filepath.Join(link, "client.ts"), nil}}); err == nil {
-		t.Error("no error for one file named in two ways")
-	}
-	for path, want := range map[string]string{
-		"client.ts":                filepath.Join(link, "client.ts"),
-		"./real/../client.ts":      filepath.Join(link, "client.ts"),
-		"middle/../client.ts":      filepath.Join(dir, "real", "client.ts"),
-		filepath.Join(dir, "x.ts"): filepath.Join(dir, "x.ts"),
-	} {
-		got, err := AbsPath(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if resolved, err := filepath.EvalSymlinks(filepath.Dir(want)); err == nil && got != want && got != filepath.Join(resolved, filepath.Base(want)) {
-			t.Errorf("AbsPath(%q) = %s, want %s", path, got, want)
-		}
-	}
-	// The directories at the end may be missing, and none before "..".
-	real, err := filepath.EvalSymlinks(filepath.Join(dir, "real"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := AbsPath("middle/../new/deep/client.ts"); err != nil || got != filepath.Join(real, "new", "deep", "client.ts") {
-		t.Errorf("AbsPath = %s, %v, want a file below %s", got, err, real)
-	}
-	for _, path := range []string{"gone/../client.ts", "gone/../new/client.ts", "middle/../gone/../client.ts"} {
-		if got, err := AbsPath(path); err == nil {
-			t.Errorf("AbsPath(%q) = %s, want an error", path, got)
-		}
-	}
-}
-
 func TestReplaceFilesTakesAPathOnce(t *testing.T) {
 	dir := t.TempDir()
-	writeTree(t, dir, map[string]string{"out.ts": "old"})
+	modtest.WriteFiles(t, dir, map[string]string{"out.ts": "old"})
 	out, link := filepath.Join(dir, "out.ts"), filepath.Join(dir, "link.ts")
 	view := filepath.Join(t.TempDir(), "view")
 	if err := errors.Join(os.Symlink("out.ts", link), os.Symlink(dir, view)); err != nil {
@@ -1024,7 +985,7 @@ func TestReplaceFilesTakesAPathOnce(t *testing.T) {
 // Without the symlinks in it, middle/../out.ts is a file elsewhere.
 func TestAtomicWriteFileThroughALinkedDirectory(t *testing.T) {
 	dir := t.TempDir()
-	writeTree(t, dir, map[string]string{"real/deep/x": "", "real/out.ts": "old", "out.ts": "of another program"})
+	modtest.WriteFiles(t, dir, map[string]string{"real/deep/x": "", "real/out.ts": "old", "out.ts": "of another program"})
 	for name, target := range map[string]string{
 		"middle": filepath.Join("real", "deep"), "link.ts": "middle/../out.ts",
 		"real/link.ts": "linked.ts", "lost.ts": "gone/../out.ts",

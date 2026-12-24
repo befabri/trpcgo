@@ -13,6 +13,7 @@ import (
 	"github.com/befabri/trpcgo/internal/analysis"
 	"github.com/befabri/trpcgo/internal/codegen"
 	"github.com/befabri/trpcgo/internal/fsutil"
+	"github.com/befabri/trpcgo/internal/sourcewatch"
 	"github.com/befabri/trpcgo/internal/typemap"
 	"github.com/befabri/trpcgo/zodconfig"
 )
@@ -34,7 +35,7 @@ type watchOpts struct {
 // changes.
 type devWatcher struct {
 	watchOpts
-	source *fsutil.SourceWatcher
+	source *sourcewatch.Watcher
 
 	mu     sync.Mutex // held by a pass once it has read the source
 	closed bool
@@ -69,7 +70,7 @@ func (r *Router) startWatcher() {
 	if r.closed {
 		return
 	}
-	source, err := fsutil.WatchSource(cwd, patterns, func(format string, args ...any) {
+	source, err := sourcewatch.New(cwd, patterns, func(format string, args ...any) {
 		log.Printf("trpcgo: watcher: "+format, args...)
 	})
 	if err != nil {

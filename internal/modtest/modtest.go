@@ -36,7 +36,22 @@ func WriteTo(t testing.TB, dir string, files map[string]string) {
 	t.Helper()
 	all := map[string]string{"go.mod": GoMod(t, Module), "go.sum": read(t, "go.sum")}
 	maps.Copy(all, files)
-	write(t, dir, all)
+	WriteFiles(t, dir, all)
+}
+
+// WriteFiles writes files below dir and nothing else. Their names have slashes on
+// every system.
+func WriteFiles(t testing.TB, dir string, files map[string]string) {
+	t.Helper()
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), fs.ModePerm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // WriteVendored is Write for a module whose dependencies are in its directory
@@ -67,7 +82,7 @@ func WriteVendored(t testing.TB, files map[string]string) string {
 		"vendor/modules.txt": list.String(),
 	}
 	maps.Copy(all, files)
-	write(t, dir, all)
+	WriteFiles(t, dir, all)
 	link := filepath.Join(dir, "vendor", filepath.FromSlash(trpcgo))
 	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 		t.Fatal(err)
@@ -138,17 +153,4 @@ func read(t testing.TB, name string) string {
 		t.Fatal(err)
 	}
 	return string(content)
-}
-
-func write(t testing.TB, dir string, files map[string]string) {
-	t.Helper()
-	for name, content := range files {
-		path := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), fs.ModePerm); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
