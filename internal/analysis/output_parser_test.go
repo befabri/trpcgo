@@ -82,16 +82,22 @@ func failure(context.Context) (error, error) { return nil, nil }
 
 // mayHold writes out the comments "want: parser" and "want: parser at position",
 // for a registration that may have such a parser, by default the one in Public.
+// What cannot be followed comes after a semicolon, or need not be said.
 func mayHold(source string) string {
 	spread := regexp.MustCompile(`, ([\w.]+)\.\.\.\) //`)
-	return regexp.MustCompile(`(?m)("[a-z.]+")(.*// want: )parser( at .*)?$`).ReplaceAllStringFunc(source, func(line string) string {
+	return regexp.MustCompile(`(?m)("[a-z.]+")(.*// want: )parser(.*)?$`).ReplaceAllStringFunc(source, func(line string) string {
 		path := line[:strings.Index(line[1:], `"`)+2]
-		before, at, _ := strings.Cut(line, "// want: parser")
+		before, after, _ := strings.Cut(line, "// want: parser")
+		at, lost, _ := strings.Cut(after, "; ")
+		held := " the output parser" + cmp.Or(at, " at api.go:25:38")
+		if lost != "" {
+			held = " an output parser, such as the one" + cmp.Or(at, " at api.go:25:38") + ", as " + lost
+		}
 		advice := "write the parser on the registration, or trpcgo.WithOutputParser(nil) last if it has none"
 		if options := spread.FindStringSubmatch(line); options != nil {
 			advice = fmt.Sprintf("pass trpcgo.Procedure(%[1]s...).With and the parser, or trpcgo.Procedure(%[1]s...).WithOutputParser(nil) if it has none", options[1])
 		}
-		return before + "// want: the options of " + path + " may hold the output parser" + cmp.Or(at, " at api.go:25:38") + ": " + advice
+		return before + "// want: the options of " + path + " may hold" + held + ": " + advice
 	})
 }
 
@@ -358,23 +364,26 @@ func install(r *trpcgo.Router, option Option) {
 func TestAnalyzeReportsParsersThatNothingCalls(t *testing.T) {
 	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
-	reportsWanted(t, map[string]string{"api.go": header, "unused.go": mayHold(`package api
+	for _, unused := range []string{
+		`func Unused[T any]() Option { return trpcgo.
+OutputParser(func(v T) (string, error) { return "", nil }) }`,
+		`func Unused() ([]Option, error) { return []Option{trpcgo.
+OutputParser(name)}, nil }`,
+	} {
+		reportsWanted(t, map[string]string{"api.go": header, "unused.go": mayHold(`package api
 
 import "github.com/befabri/trpcgo"
 
-func Unused() Option { return trpcgo.OutputParser(name) }
-
-func UnusedToo[T any]() ([]Option, error) {
-	return []Option{trpcgo.OutputParser(func(v T) (string, error) { return "", nil })}, nil
-}
+` + unused + `
 
 var Options = map[string]Option{}
 
 func Setup(r *trpcgo.Router, option func() Option) {
-	trpcgo.MustVoidQuery(r, "called", get, option()) // want: parser at unused.go:5:38 and at unused.go:8:25
-	trpcgo.MustVoidQuery(r, "exported", get, Options["user"]) // want: parser at unused.go:5:38 and at unused.go:8:25
+	trpcgo.MustVoidQuery(r, "called", get, option()) // want: parser at unused.go:6:1
+	trpcgo.MustVoidQuery(r, "exported", get, Options["user"]) // want: parser at unused.go:6:1
 }
 `)})
+	}
 }
 
 // A type that the search has not come to may be the one.
@@ -422,7 +431,13 @@ func events(r *trpcgo.Router) {
 // So may the parser of one type take what a handler of any type returns.
 func TestAnalyzeReportsParsersThatMayTakeAnyOutput(t *testing.T) {
 	t.Parallel()
-	reportsWanted(t, map[string]string{"api.go": parserHeader, "lost.go": mayHold(`package api
+	header, _, _ := strings.Cut(parserHeader, "var Public")
+	for parser, list := range map[string]string{
+		"OutputParser(public)": "",
+		"OutputParser(func(Text[int]) (int, error) { return 0, nil })":    "",
+		"OutputParser(func(list []T) (T, error) { return list[0], nil })": "// want: parser at lost.go:14:1",
+	} {
+		reportsWanted(t, map[string]string{"api.go": header, "lost.go": mayHold(`package api
 
 import (
 	"context"
@@ -434,16 +449,16 @@ type Text[T any] struct{ value T }
 
 func (Text[T]) MarshalText() ([]byte, error) { return nil, nil }
 
-var _ = trpcgo.OutputParser(func(Text[int]) (int, error) { return 0, nil })
-
-func first[T any]() Option { return trpcgo.OutputParser(func(list []T) (T, error) { return list[0], nil }) }
+func first[T any]() Option { return trpcgo.
+` + parser + ` }
 
 func lost[T any](r *trpcgo.Router, options map[string]Option) {
-	trpcgo.MustVoidQuery(r, "lost.list", func(context.Context) ([]User, error) { return nil, nil }, options["get"]) // want: parser at lost.go:15:44
-	trpcgo.MustVoidQuery(r, "lost.interface", func(context.Context) (any, error) { return nil, nil }, options["get"]) // want: parser at api.go:25:38 and at lost.go:13:16 and at lost.go:15:44
-	trpcgo.MustVoidQuery(r, "lost.parameter", func(context.Context) (Text[T], error) { panic("") }, options["get"]) // want: parser at api.go:25:38 and at lost.go:13:16 and at lost.go:15:44
+	trpcgo.MustVoidQuery(r, "lost.list", func(context.Context) ([]User, error) { return nil, nil }, options["get"]) ` + list + `
+	trpcgo.MustVoidQuery(r, "lost.interface", func(context.Context) (any, error) { return nil, nil }, options["get"]) // want: parser at lost.go:14:1
+	trpcgo.MustVoidQuery(r, "lost.parameter", func(context.Context) (Text[T], error) { panic("") }, options["get"]) // want: parser at lost.go:14:1
 }
 `)})
+	}
 }
 
 // Shared options may have parsers that no procedure here could have.
@@ -493,7 +508,11 @@ func options(r *trpcgo.Router) {
 func TestAnalyzeReportsParsersOfAConstraint(t *testing.T) {
 	t.Parallel()
 	header, _, _ := strings.Cut(parserHeader, "var Public")
-	reportsWanted(t, map[string]string{"api.go": header, "size.go": mayHold(`package api
+	for constraint, version := range map[string]string{
+		"~string":                     "",
+		"interface{ Compare(T) int }": "// want: parser at size.go:14:1",
+	} {
+		reportsWanted(t, map[string]string{"api.go": header, "size.go": mayHold(`package api
 
 import (
 	"context"
@@ -501,22 +520,20 @@ import (
 	"github.com/befabri/trpcgo"
 )
 
-func Size[T ~string]() Option { return trpcgo.OutputParser(func(v T) (int, error) { return len(v), nil }) }
-
-func Compare[T interface{ Compare(T) int }]() Option {
-	return trpcgo.OutputParser(func(v T) (int, error) { return v.Compare(v), nil })
-}
-
 type Version struct{}
 
 func (Version) Compare(Version) int { return 0 }
 
+func Size[T ` + constraint + `]() Option { return trpcgo.
+OutputParser(func(v T) (int, error) { return 0, nil }) }
+
 func sizes(r *trpcgo.Router, options []Option) {
-	trpcgo.MustVoidQuery(r, "size.any", func(context.Context) (any, error) { return nil, nil }, options...) // want: parser at size.go:9:47 and at size.go:12:16
-	trpcgo.MustVoidQuery(r, "size.text", func(context.Context) (string, error) { return "", nil }, options...) // want: parser at size.go:9:47 and at size.go:12:16
-	trpcgo.MustVoidQuery(r, "size.version", func(context.Context) (Version, error) { return Version{}, nil }, options...) // want: parser at size.go:12:16
+	trpcgo.MustVoidQuery(r, "size.any", func(context.Context) (any, error) { return nil, nil }, options...) // want: parser at size.go:14:1
+	trpcgo.MustVoidQuery(r, "size.text", func(context.Context) (string, error) { return "", nil }, options...) // want: parser at size.go:14:1
+	trpcgo.MustVoidQuery(r, "size.version", func(context.Context) (Version, error) { return Version{}, nil }, options...) ` + version + `
 }
 `)})
+	}
 }
 
 // A function may call itself with a type that is always another one.

@@ -305,14 +305,14 @@ import (
 )
 
 func broken(r *trpcgo.Router) {
-	trpcgo.MustVoidQuery(r, "broken.conversion", get, lib.Conversion) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
-	trpcgo.MustVoidQuery(r, "broken.result", get, lib.Result()) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
-	trpcgo.MustVoidQuery(r, "broken.results", get, lib.Results()) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
-	trpcgo.MustVoidQuery(r, "broken.fields", get, lib.Fields.Option) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
-	trpcgo.MustVoidQuery(r, "broken.missing", get, lib.Missing) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
+	trpcgo.MustVoidQuery(r, "broken.conversion", get, lib.Conversion) // want: parser
+	trpcgo.MustVoidQuery(r, "broken.result", get, lib.Result()) // want: parser
+	trpcgo.MustVoidQuery(r, "broken.results", get, lib.Results()) // want: parser
+	trpcgo.MustVoidQuery(r, "broken.fields", get, lib.Fields.Option) // want: parser
+	trpcgo.MustVoidQuery(r, "broken.missing", get, lib.Missing) // want: parser
 	trpcgo.MustVoidQuery(r, "broken.argument", get, lib.Argument)
-	trpcgo.MustVoidQuery(r, "broken.slices", get, trpcgo.Procedure(lib.Slices...)) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
-	trpcgo.MustVoidQuery(r, "broken.spread", get, lib.Spread) // want: parser at api.go:25:38 and at vendor/example.test/lib/lib.go:19:19 and at vendor/example.test/lib/lib.go:21:23
+	trpcgo.MustVoidQuery(r, "broken.slices", get, trpcgo.Procedure(lib.Slices...)) // want: parser
+	trpcgo.MustVoidQuery(r, "broken.spread", get, lib.Spread) // want: parser
 }
 `), "vendor/example.test/lib/lib.go": `package lib
 
@@ -716,6 +716,52 @@ func routes(r *trpcgo.Router) {
 	if with > 10*without {
 		t.Errorf("the analysis took %s, and %s without the parsers", with, without)
 	}
+}
+
+// A message names the first option that is lost, where the program has it.
+func TestAnalyzeSaysWhatCannotBeFollowed(t *testing.T) {
+	t.Parallel()
+	reportsWanted(t, map[string]string{"api.go": parserHeader, "lost.go": mayHold(`package api
+
+import "github.com/befabri/trpcgo"
+
+type auth interface{ protected() Builder }
+
+type held struct{ Option }
+
+type server struct{ options []Option }
+
+func (s *server) use(option Option) { s.options[0] = option }
+
+func register(r *trpcgo.Router, option Option) {
+	trpcgo.MustVoidQuery(r, "lost.parameter", get, option) // want: parser; option at lost.go:13:33 cannot be followed
+}
+
+func pick(all map[string]Option) Option { return all["user"] }
+
+func lost(r *trpcgo.Router, a auth, all map[string]Option, more []Option) {
+	call := register
+	call(r, Public)
+	trpcgo.MustVoidQuery(r, "lost.expression", get, all["user"]) // want: parser; all["user"] at lost.go:22:50 cannot be followed
+	trpcgo.MustVoidQuery(r, "lost.last", get, all["a"], all["b"]) // want: parser; all["b"] at lost.go:23:54 cannot be followed
+	trpcgo.MustVoidQuery(r, "lost.inside", get, pick(all)) // want: parser; all["user"] at lost.go:17:50 cannot be followed
+	trpcgo.MustVoidQuery(r, "lost.call", get, a.protected()) // want: parser; a.protected() at lost.go:25:44 cannot be followed
+	var h held
+	trpcgo.MustVoidQuery(r, "lost.struct", get, h) // want: parser; h at lost.go:26:6 may change in place
+	s := &server{options: []Option{trpcgo.Use(same)}}
+	s.use(Public)
+	trpcgo.MustVoidQuery(r, "lost.elements", get, s.options...) // want: parser; s.options at lost.go:30:48 may get other elements
+	room := append([]Option{nil}, nil)
+	one, two := append(room, nil), append(room, Public)
+	trpcgo.MustVoidQuery(r, "lost.one", get, one...) // want: parser; append(room, nil) at lost.go:32:14 may share its array with another slice
+	trpcgo.MustVoidQuery(r, "lost.two", get, two...) // want: parser; append(room, Public) at lost.go:32:33 may share its array with another slice
+	first := trpcgo.Use(same)
+	if len(one) == 0 {
+		first = Public
+	}
+	trpcgo.MustVoidQuery(r, "seen", get, first) // want: parser
+}
+`)})
 }
 
 // What an option holds can change without anything assigning to its variable.
