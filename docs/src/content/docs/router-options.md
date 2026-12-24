@@ -145,7 +145,7 @@ A stream's writes fail one ping interval after its maximum duration, so a client
 | `WithZodMini(bool)` | Uses `zod/mini` functional syntax. |
 | `WithZodValidation(config)` | Adds [custom validation rules](/zod-schemas/#custom-validation-rules) to generated schemas. |
 | `WithEnumsOutput(path)` | Writes runtime enum value objects in dev mode. |
-| `WithWatchPackages(patterns...)` | Restricts dev watcher analysis to package patterns like `./cmd/api` or `./internal/...`. |
+| `WithWatchPackages(patterns...)` | Names the packages that the dev watcher reads, such as `./cmd/api` or `./internal/...`. Defaults to `.`. |
 | `WithExportTypes(bool)` | Makes the dev watcher also generate the [exported types](/code-generation/#exported-types) of the watched packages, as `--export-types` does. |
 
 Dev generation starts when `trpc.NewHandler` is constructed and `WithDev(true)` plus `WithTypeOutput(...)` are set. Zod and enum output also require `WithTypeOutput(...)`. Call `router.Close()` during shutdown to stop the watcher.

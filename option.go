@@ -154,6 +154,8 @@ func WithSSEMaxConnections(n int) Option {
 
 // WithDev enables development mode. When true, error responses include
 // Go stack traces in the data.stack field, matching tRPC's isDev behavior.
+// With [WithTypeOutput], creating a handler also starts a watcher that writes
+// the generated files again whenever the Go source changes.
 func WithDev(enabled bool) Option {
 	return func(o *routerOptions) {
 		o.isDev = enabled

@@ -58,7 +58,7 @@
 //   - [WithOnError] — error callback for logging
 //   - [WithSSEPingInterval], [WithSSEMaxDuration], [WithSSEMaxConnections] — SSE tuning
 //   - [WithTypeOutput], [WithZodOutput], [WithZodMini], [WithExportTypes] — code generation
-//   - [WithWatchPackages] — restrict dev watcher to specific package patterns
+//   - [WithWatchPackages] — packages that the dev watcher reads (default the working directory)
 //
 // # Guards and Middleware
 //
