@@ -921,6 +921,8 @@ type Out = inferRouterOutputs<AppRouter>;
 export const first: [In['first'], Out['first']] = [{ ID: 1 }, { Items: [{ Number: 1 }], Status: 'any text' }];
 export const second: [In['second'], Out['second']] = [{ Name: '' }, { Items: [{ Text: '' }], Status: 'any text' }];
 export const outside: [In['outside'], Out['outside']] = [{ Flag: true }, { Items: [{ Flag: true }], Status: 'open' }];
+export const firstRows: Out['firstRows'] = { Items: [{ Key: '', Value: { Number: 1 } }] };
+export const secondRows: Out['secondRows'] = { Items: [{ Key: '', Value: { Text: '' } }] };
 `}, nil)
 	for _, schema := range []string{"InputSchema", "Input2Schema", "Input3Schema"} {
 		if !strings.Contains(schemas.String(), "export const "+schema+" = ") {

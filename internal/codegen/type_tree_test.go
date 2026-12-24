@@ -2,6 +2,8 @@ package codegen_test
 
 import (
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/befabri/trpcgo/internal/analysis"
@@ -28,10 +30,42 @@ func TestTypeTreesHoldTheTypesOfEveryFixture(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", dir, err)
 		}
-		gen := codegen.Prepare(result, nil)
+		prepare := func() *codegen.GenerateResult { return codegen.Prepare(result, nil) }
+		gen := prepare()
 		corpus.check(t, dir, gen.Procs, gen.Defs)
+		checkSameFiles(t, dir, prepare)
 	}
 	corpus.finish(t)
+}
+
+// checkSameFiles generates the files of a fixture again and again. Go maps have
+// another order each time, which must not show.
+func checkSameFiles(t *testing.T, fixture string, prepare func() *codegen.GenerateResult) {
+	t.Helper()
+	generate := func() []string {
+		gen := prepare()
+		var files strings.Builder
+		if err := codegen.WriteAppRouter(&files, gen.Procs, gen.Defs); err != nil {
+			t.Fatalf("%s: %v", fixture, err)
+		}
+		if err := codegen.WriteZodSchemas(&files, gen.Procs, gen.Defs, typemap.ZodStandard, codegen.ZodOptions{Roots: gen.Roots}); err != nil {
+			t.Fatalf("%s: %v", fixture, err)
+		}
+		return strings.Split(files.String(), "\n")
+	}
+	first := generate()
+	for run := range 60 {
+		again := generate()
+		if slices.Equal(again, first) {
+			continue
+		}
+		line := 0
+		for again[line] == first[line] {
+			line++
+		}
+		t.Errorf("%s: line %d of run %d is\n%s\nand was\n%s", fixture, line+1, run+2, again[line], first[line])
+		return
+	}
 }
 
 // typeCorpus counts what the type trees of the fixtures hold, so that a check

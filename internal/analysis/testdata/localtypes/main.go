@@ -18,11 +18,23 @@ type Page[T, S any] struct {
 	Status S
 }
 
+type Keyed[T any] = struct {
+	Key   string
+	Value T
+}
+
+// List has a tag that names its argument. The client has an instance of Keyed
+// written out there if a pointer makes its field optional.
+type List[T any] struct {
+	Items []T `tstype:"ReadonlyArray<T>"`
+}
+
 func First(r *trpcgo.Router) {
 	type Input struct{ ID int }
 	type Row struct{ Number int }
 	type Status string
 	trpcgo.MustQuery(r, "first", func(context.Context, Input) (Page[Row, Status], error) { return Page[Row, Status]{}, nil })
+	trpcgo.MustVoidQuery(r, "firstRows", func(context.Context) (List[Keyed[*Row]], error) { return List[Keyed[*Row]]{}, nil })
 }
 
 func Second(r *trpcgo.Router) {
@@ -30,6 +42,7 @@ func Second(r *trpcgo.Router) {
 	type Row struct{ Text string }
 	type Status string
 	trpcgo.MustQuery(r, "second", func(context.Context, Input) (Page[Row, Status], error) { return Page[Row, Status]{}, nil })
+	trpcgo.MustVoidQuery(r, "secondRows", func(context.Context) (List[Keyed[*Row]], error) { return List[Keyed[*Row]]{}, nil })
 }
 
 func Outside(r *trpcgo.Router) {

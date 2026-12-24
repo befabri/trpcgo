@@ -782,9 +782,10 @@ func bindTags(a, b types.Type, done map[[2]types.Type]types.Type) (bound types.T
 // openParameter returns a type that stands for every argument the parameter at
 // index i can have. It is mapped to what each of them is in TypeScript.
 func (m *Mapper) openParameter(params *types.TypeParamList, i int, body types.Type) types.Type {
-	name := types.NewTypeName(token.NoPos, nil, "any "+params.At(i).Obj().Name(), nil)
-	open := types.NewTypeParam(name, types.NewInterfaceType(nil, nil))
-	m.open[open] = parameterBound(params, i, body)
+	bound := parameterBound(params, i, body)
+	// The name tells instances of an alias apart, as typeIDs writes it.
+	open := types.NewTypeParam(types.NewTypeName(token.NoPos, nil, "any "+Print(bound), nil), types.NewInterfaceType(nil, nil))
+	m.open[open] = bound
 	return open
 }
 

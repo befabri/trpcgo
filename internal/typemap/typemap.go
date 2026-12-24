@@ -413,7 +413,8 @@ func (m *Mapper) Resolve(tree Type) Type { return ResolveType(tree, m.displayNam
 // its meaning.
 func (m *Mapper) shared(origins map[string]TypeDef, display map[string]string) (schemas map[string]TypeDef, expansions map[string]Ref) {
 	schemas = make(map[string]TypeDef, len(m.specializations))
-	for id, instance := range m.specializations {
+	for _, id := range slices.Sorted(maps.Keys(m.specializations)) {
+		instance := m.specializations[id]
 		origin, declared := origins[instance.Instance.(Ref).ID]
 		if !declared {
 			continue
@@ -789,7 +790,7 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 		}
 		if written && meta.IsAlias {
 			ref := m.ref(id, name, m.typeArguments(t.TypeArgs())...)
-			ref.Alias, ref.Instance = true, aliasInstanceID(t)
+			ref.Alias, ref.Instance = true, m.aliasInstanceID(t)
 			return ref
 		}
 		declared := m.Tree(origin.Rhs())
@@ -798,7 +799,7 @@ func (m *Mapper) aliasTree(t *types.Alias, written bool) Type {
 			return rhs
 		}
 		ref := m.ref(id, name, m.typeArguments(t.TypeArgs())...)
-		ref.Alias, ref.Instance = true, aliasInstanceID(t)
+		ref.Alias, ref.Instance = true, m.aliasInstanceID(t)
 		ref.Zod = rhs
 		return ref
 	}

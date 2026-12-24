@@ -12,21 +12,26 @@ import (
 // and ignore aliases even inside composite arguments. The spelling is the one
 // the Go compiler records in reflect.Type.Name, which the names of schemas are
 // made from and by which tests find a type of the running program.
-func InstanceID(t *types.Named) string { return typeIDs(TypeID).instance(t) }
+func InstanceID(t *types.Named) string { return typeIDs{declared: TypeID}.of(t) }
 
-// typeIDs identifies types whose declarations it identifies.
-type typeIDs func(types.Object) string
+// typeIDs identifies types by the declarations in them.
+type typeIDs struct {
+	// declared identifies a declaration.
+	declared func(types.Object) string
+	// written leaves an alias by its name, as the source has it.
+	written bool
+}
 
-func (declared typeIDs) instance(t *types.Named) string {
-	id := declared(t.Obj())
-	if t.TypeArgs().Len() == 0 {
+func (ids typeIDs) instance(obj *types.TypeName, args *types.TypeList) string {
+	id := ids.declared(obj)
+	if args.Len() == 0 {
 		return id
 	}
-	var args []string
-	for a := range t.TypeArgs().Types() {
-		args = append(args, declared.argument(a))
+	var list []string
+	for a := range args.Types() {
+		list = append(list, ids.of(a))
 	}
-	return id + "[" + strings.Join(args, ",") + "]"
+	return id + "[" + strings.Join(list, ",") + "]"
 }
 
 // typeID is TypeID, but tells apart two types of one name that functions of a
@@ -46,32 +51,35 @@ func (m *Mapper) typeID(obj types.Object) string {
 	return id
 }
 
-func (m *Mapper) instanceID(t *types.Named) string { return typeIDs(m.typeID).instance(t) }
+func (m *Mapper) instanceID(t *types.Named) string { return typeIDs{declared: m.typeID}.of(t) }
 
 // aliasInstanceID identifies an instantiation of a generic alias by its Go
 // type arguments as written. Unlike InstanceID it leaves an alias among them
 // by its name: an alias of a struct that holds its argument twice would
 // double the identity at every level of nesting.
-func aliasInstanceID(t *types.Alias) string {
-	return types.TypeString(t, func(p *types.Package) string { return p.Path() })
+func (m *Mapper) aliasInstanceID(t *types.Alias) string {
+	return typeIDs{declared: m.typeID, written: true}.of(t)
 }
 
-func (declared typeIDs) argument(t types.Type) string {
+func (ids typeIDs) of(t types.Type) string {
+	if alias, ok := t.(*types.Alias); ok && ids.written {
+		return ids.instance(alias.Obj(), alias.TypeArgs())
+	}
 	switch t := types.Unalias(t).(type) {
 	case *types.Named:
-		return declared.instance(t)
+		return ids.instance(t.Obj(), t.TypeArgs())
 	case *types.Basic:
 		return types.Typ[t.Kind()].String()
 	case *types.Pointer:
-		return "*" + declared.argument(t.Elem())
+		return "*" + ids.of(t.Elem())
 	case *types.Slice:
-		return "[]" + declared.argument(t.Elem())
+		return "[]" + ids.of(t.Elem())
 	case *types.Array:
-		return "[" + strconv.FormatInt(t.Len(), 10) + "]" + declared.argument(t.Elem())
+		return "[" + strconv.FormatInt(t.Len(), 10) + "]" + ids.of(t.Elem())
 	case *types.Map:
-		return "map[" + declared.argument(t.Key()) + "]" + declared.argument(t.Elem())
+		return "map[" + ids.of(t.Key()) + "]" + ids.of(t.Elem())
 	case *types.Chan:
-		elem := declared.argument(t.Elem())
+		elem := ids.of(t.Elem())
 		switch t.Dir() {
 		case types.SendOnly:
 			return "chan<- " + elem
@@ -83,18 +91,18 @@ func (declared typeIDs) argument(t types.Type) string {
 		}
 		return "chan " + elem
 	case *types.Signature:
-		return "func" + declared.signature(t)
+		return "func" + ids.signature(t)
 	case *types.Interface:
 		var methods []string
 		for m := range t.Methods() {
-			methods = append(methods, memberID(m)+declared.signature(m.Type().(*types.Signature)))
+			methods = append(methods, memberID(m)+ids.signature(m.Type().(*types.Signature)))
 		}
 		return compositeID("interface", methods)
 	case *types.Struct:
 		var fields []string
 		for i := range t.NumFields() {
 			f := t.Field(i)
-			name, typ := memberID(f), declared.argument(f.Type())
+			name, typ := memberID(f), ids.of(f.Type())
 			if f.Embedded() {
 				// The compiler retains the embedded name when it differs
 				// from the type's name (an alias or generic instance).
@@ -104,7 +112,7 @@ func (declared typeIDs) argument(t types.Type) string {
 				}
 				if n, ok := base.(*types.Named); ok && n.TypeArgs().Len() == 0 && memberID(n.Obj()) == name {
 					name = ""
-				} else if name == declared.argument(base) {
+				} else if name == ids.of(base) {
 					name = ""
 				} else {
 					name += " ="
@@ -138,12 +146,12 @@ func compositeID(kind string, members []string) string {
 	return kind + " { " + strings.Join(members, "; ") + " }"
 }
 
-func (declared typeIDs) signature(t *types.Signature) string {
+func (ids typeIDs) signature(t *types.Signature) string {
 	tuple := func(list *types.Tuple, variadic bool) string {
 		var args []string
 		for i := range list.Len() {
 			v := list.At(i)
-			arg := declared.argument(v.Type())
+			arg := ids.of(v.Type())
 			if variadic && i == list.Len()-1 {
 				arg = "..." + strings.TrimPrefix(arg, "[]")
 			}
@@ -156,7 +164,7 @@ func (declared typeIDs) signature(t *types.Signature) string {
 	case 0:
 		return sig
 	case 1:
-		return sig + " " + declared.argument(t.Results().At(0).Type())
+		return sig + " " + ids.of(t.Results().At(0).Type())
 	default:
 		return sig + " " + tuple(t.Results(), false)
 	}
