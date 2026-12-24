@@ -160,11 +160,17 @@ func (w *Watcher) wait() bool {
 	if w.unsettled {
 		rested = time.After(debounceInterval)
 	}
+	dropped := false
 	for {
 		select {
 		case <-w.reports.ended:
 			return false
 		case <-rested:
+			if dropped { // A rename may be among it, after which watches report old paths.
+				for _, dir := range w.watcher.WatchList() {
+					_ = w.watcher.Remove(dir)
+				}
+			}
 			return true
 		case <-w.reports.ready:
 		}
@@ -175,7 +181,7 @@ func (w *Watcher) wait() bool {
 		}
 		for _, err := range errs {
 			if errors.Is(err, fsnotify.ErrEventOverflow) {
-				changed = true // The events that were dropped may have been edits.
+				changed, dropped = true, true // What was dropped may be an edit.
 			} else {
 				w.logOnce(err.Error(), "%v", err)
 			}

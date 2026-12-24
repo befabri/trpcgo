@@ -203,6 +203,36 @@ func TestWatcherAfterDroppedEvents(t *testing.T) {
 	}
 }
 
+// The events that were dropped may tell that two directories have each other's
+// names now. The watches below them still report the old ones.
+func TestWatcherAfterDroppedRenames(t *testing.T) {
+	for _, parent := range []string{"services/user", "more/user"} {
+		t.Run(parent, func(t *testing.T) {
+			dir := writeSourceModules(t)
+			at := func(path string) string { return filepath.Join(dir, filepath.FromSlash(path)) }
+			modtest.WriteFiles(t, dir, map[string]string{"more/user/api/api.go": "package api\n"})
+			w, _ := watchSource(t, dir, "./...")
+			if err := errors.Join(os.Rename(at("services"), at("tmp")), os.Rename(at("more"), at("services")), os.Rename(at("tmp"), at("more"))); err != nil {
+				t.Fatal(err)
+			}
+			for quiet := 0; quiet < 10; quiet++ {
+				if events, _ := w.reports.take(); len(events) > 0 {
+					quiet = 0
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			go func() { w.watcher.Errors <- fsnotify.ErrEventOverflow }()
+			next(t, w, "an overflow")
+			go func() {
+				_ = os.Mkdir(at(parent+"/new"), 0o755)
+				time.Sleep(100 * time.Millisecond) // until it has a watch
+				_ = os.WriteFile(at(parent+"/new/x.go"), []byte("package x\n"), 0o644)
+			}()
+			next(t, w, "source in a directory that is new after it")
+		})
+	}
+}
+
 func TestWatcherClose(t *testing.T) {
 	w, _ := watchSource(t, writeSourceModules(t), "./...")
 	ended := make(chan bool)
