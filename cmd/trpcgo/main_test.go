@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +251,61 @@ func TestRunGenerateWritesToStdout(t *testing.T) {
 	}
 }
 
+// A wrong pattern must not cost a project its client. Watch mode, which has seen
+// the registrations, does follow the removal of the last one.
+func TestRunGenerateKeepsAClientThatThePatternsMiss(t *testing.T) {
+	dir := modtest.Write(t, map[string]string{
+		"api/api.go": `package api
+
+import (
+	"context"
+
+	"github.com/befabri/trpcgo"
+)
+
+type Input struct{ ID string }
+
+func Register(r *trpcgo.Router) {
+	trpcgo.MustQuery(r, "user.get", func(context.Context, Input) (string, error) { return "", nil })
+}
+`,
+		"web/web.go": "package web\n",
+	})
+	files := []string{filepath.Join(dir, "trpc.ts"), filepath.Join(dir, "zod.ts")}
+	read := func() (contents []string) {
+		for _, file := range files {
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			contents = append(contents, string(data))
+		}
+		return contents
+	}
+	generate := func(pattern string) error {
+		return run([]string{"generate", "-dir", dir, "-o", files[0], "-zod", files[1], pattern}, new(bytes.Buffer), new(bytes.Buffer))
+	}
+	if err := generate("./..."); err != nil {
+		t.Fatal(err)
+	}
+	good := read()
+	if err := generate("./web/..."); err == nil || !strings.Contains(err.Error(), "keeping "+files[0]+", as ./web/... may be the wrong packages") {
+		t.Errorf("error = %v, want that the client is kept", err)
+	}
+	if got := read(); !slices.Equal(got, good) {
+		t.Errorf("the files changed to %q", got)
+	}
+
+	if err := os.Remove(files[0]); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // The second one finds the client that the first one wrote.
+		if err := generate("./web/..."); err != nil {
+			t.Errorf("without a client to lose: %v", err)
+		}
+	}
+}
+
 func TestRunGenerateWarnsWhenNoProceduresFound(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/empty\n\ngo 1.26.12\n"), 0o644); err != nil {
@@ -436,6 +492,14 @@ func Setup(r *trpcgo.Router) {
 		t.Fatal(err)
 	}
 	waitFor(opts.zod, "22")
+	write(api, "package api\n")
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		if data, err := os.ReadFile(opts.output); err == nil && !strings.Contains(string(data), "third") {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("the client still has the procedure that was removed: %v\n%s", err, data)
+		}
+	}
 	cancel()
 	if err := <-ended; err != nil {
 		t.Errorf("the end of the watcher is an error: %v", err)

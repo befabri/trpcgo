@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -33,6 +34,7 @@ type generateOptions struct {
 	enums                 string
 	exportTypes           bool
 	keepCurrent           bool // whether to leave a file alone that would not change
+	found                 bool // whether the patterns have matched a registration before
 	stdout                io.Writer
 	stderr                io.Writer
 }
@@ -140,6 +142,7 @@ func watchGenerate(ctx context.Context, opts generateOptions) error {
 	if err := generate(opts); err != nil {
 		return err
 	}
+	opts.found = true // From here on, removing the last registration is an edit like any other.
 	log.Printf("Watching the source of %s...", strings.Join(opts.patterns, ", "))
 	for source.Next() {
 		log.Println("Change detected, regenerating...")
@@ -192,7 +195,8 @@ func generate(opts generateOptions) error {
 			fmt.Fprintf(opts.stderr, "Warning: no schema for exported type %s: %s\n", skipped.Name, skipped.Reason)
 		}
 	}
-	if len(gen.Procs) == 0 && len(gen.Roots) == 0 {
+	empty := len(gen.Procs) == 0 && len(gen.Roots) == 0
+	if empty {
 		fmt.Fprintln(opts.stderr, "Warning: no tRPC procedure registrations found")
 	}
 
@@ -206,6 +210,12 @@ func generate(opts generateOptions) error {
 	})
 	if err != nil {
 		return fmt.Errorf("generating %w", err)
+	}
+	if empty && !opts.found && opts.output != "" {
+		// The patterns may be wrong, which must not empty a good client.
+		if current, err := os.ReadFile(opts.output); err == nil && len(current) > 0 && !bytes.Equal(current, rendered[codegen.Types]) {
+			return fmt.Errorf("keeping %s, as %s may be the wrong packages: delete it to generate a client without procedures", opts.output, strings.Join(opts.patterns, " "))
+		}
 	}
 	if opts.output == "" {
 		if _, err := opts.stdout.Write(rendered[codegen.Types]); err != nil {
