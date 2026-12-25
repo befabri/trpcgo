@@ -423,7 +423,7 @@ func (g *generator) rules(e Expr, before []Field) []string {
 	k := kindOf(e)
 	// The rules that ask whether an array is all zero fail generation there.
 	// zod-validation.md says so.
-	if k == array && holdsRaw(e, nil) {
+	if k == array && holdsRaw(e, true, nil) {
 		return nil
 	}
 	if k == param || k == other {
@@ -438,7 +438,7 @@ func (g *generator) rules(e Expr, before []Field) []string {
 	} else if g.chance(30) {
 		rules = append(rules, pick(g, "omitempty", "omitempty", "omitzero", "omitnil"))
 	}
-	if k == structure && holdsRaw(e, nil) {
+	if k == structure && holdsRaw(e, false, nil) {
 		// Whether such a struct is zero, only Go can tell. The schema says so in
 		// a comment, as zod-validation.md describes. See OmittedUUIDInput.
 		rules = nil
@@ -483,8 +483,9 @@ func (g *generator) rules(e Expr, before []Field) []string {
 }
 
 // holdsRaw reports whether a value of e holds JSON that the generator cannot
-// tell from a zero value: a json.RawMessage or a type that writes itself.
-func holdsRaw(e Expr, seen []*Decl) bool {
+// tell from a zero value: a json.RawMessage or a type that writes itself. With
+// bases, one behind an embedded pointer counts, as its fields are those of e.
+func holdsRaw(e Expr, bases bool, seen []*Decl) bool {
 	switch n := e.(type) {
 	case Param:
 		return true // whatever takes its place
@@ -496,11 +497,18 @@ func holdsRaw(e Expr, seen []*Decl) bool {
 			return false
 		}
 		seen = append(seen, n.Decl)
-		return holdsRaw(n.Decl.Body, seen) || slices.ContainsFunc(n.Args, func(arg Expr) bool { return holdsRaw(arg, seen) })
+		return holdsRaw(n.Decl.Body, bases, seen) || slices.ContainsFunc(n.Args, func(arg Expr) bool { return holdsRaw(arg, bases, seen) })
+	case Struct:
+		return slices.ContainsFunc(n.Fields, func(f Field) bool {
+			if base, ok := f.Type.(Pointer); ok && bases && f.Embedded && f.JSON == "" {
+				return holdsRaw(base.Elem, bases, seen)
+			}
+			return holdsRaw(f.Type, bases, seen)
+		})
 	case Pointer, Slice, Map:
 		return false
 	}
-	return slices.ContainsFunc(children(e), func(child Expr) bool { return holdsRaw(child, seen) })
+	return slices.ContainsFunc(children(e), func(child Expr) bool { return holdsRaw(child, bases, seen) })
 }
 
 func sameName(a, b Expr) bool {
